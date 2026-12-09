@@ -30,7 +30,7 @@
         { "pattern": "oyafactory.com/auth/*", "zone_name": "oyafactory.com" },
         { "pattern": "oyafactory.com/api/*", "zone_name": "oyafactory.com" }
       ],
-      "vars": { "ORIGIN": "https://oyafactory.com", "SELLING": "true", "GITHUB_APP_ID": "6092128", "GITHUB_APP_SLUG": "oya-factory","APPLE_SANDBOX_GITHUB_IDS": "7027988", "APPLE_BUNDLE_ID": "ai.oya.factory.mobile", "APPLE_PRODUCT": "ai.oya.factory.4g.monthly", "SUPABASE_URL": "https://ygwwaxvkzejzzfqudlqn.supabase.co", "SUPABASE_PUBLISHABLE_KEY": "sb_publishable_Vjt_s59eZQp-KHZ6W35ftw_kucTTL1u" },
+      "vars": { "ORIGIN": "https://oyafactory.com", "SELLING": "true", "GITHUB_APP_ID": "6138056", "GITHUB_APP_SLUG": "oya-factory","APPLE_SANDBOX_GITHUB_IDS": "7027988", "APPLE_BUNDLE_ID": "ai.oya.factory.mobile", "APPLE_PRODUCT": "ai.oya.factory.4g.monthly", "SUPABASE_URL": "https://ygwwaxvkzejzzfqudlqn.supabase.co", "SUPABASE_PUBLISHABLE_KEY": "sb_publishable_Vjt_s59eZQp-KHZ6W35ftw_kucTTL1u" },
       "d1_databases": [{ "binding": "DB", "database_name": "oya-factory-account", "database_id": "6a87a96d-1776-406a-a54a-06f42d178cc2", "migrations_dir": "migrations" }],
       "ratelimits": [{ "name": "CLAIMS", "namespace_id": "7788002", "simple": { "limit": 20, "period": 60 } }, { "name": "ACTIONS", "namespace_id": "7788012", "simple": { "limit": 30, "period": 60 } }]
     }
