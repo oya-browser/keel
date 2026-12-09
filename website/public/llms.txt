@@ -11,5 +11,5 @@
 
 ## Get Oya Factory
 
-- [Download for macOS, Windows and Linux](https://github.com/OyadotAI/keel-releases/releases/latest)
-- [Source code (MIT)](https://github.com/OyadotAI/keel)
+- [Download for macOS, Windows and Linux](https://github.com/oya-browser/keel-releases/releases/latest)
+- [Source code (MIT)](https://github.com/oya-browser/keel)

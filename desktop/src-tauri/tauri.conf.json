@@ -81,7 +81,7 @@
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEM2MzNBRjE5NDNDQ0Y3QTUKUldTbDk4eERHYTh6eHM2WnJ3TEVZMDhpKzFBWXlWWHNBdDdDL2lNN01lN0haaWJ6N0tJcjQvejUK",
       "endpoints": [
-        "https://github.com/OyadotAI/keel-releases/releases/latest/download/latest.json"
+        "https://github.com/oya-browser/keel-releases/releases/latest/download/latest.json"
       ],
       "windows": {
         "installMode": "passive"

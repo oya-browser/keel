@@ -1,7 +1,7 @@
 //! A focused review of a branch before its pull request opens.
 //!
 //! The pipeline in a repository's `CLAUDE.md` says a reviewer runs before a change is done, and
-//! it is prose: the session that opened OyadotAI/oya-browser#43 ran `gh pr create` with no
+//! it is prose: the session that opened oya-browser/oya-browser#43 ran `gh pr create` with no
 //! subagent at all, and the team's findings first appeared on GitHub, after the push. So Keel
 //! runs the review itself — the same `ci::local` review the pull request gets in CI — whether the
 //! person pressed Pull request or the agent ran `gh pr create`, and the person opens the pull

@@ -14,14 +14,14 @@ Oya Factory is made by Oya (https://oya.dev). It drives the agent CLIs you alrea
 
 ## Get it
 
-- [Download for macOS, Windows and Linux](https://github.com/OyadotAI/keel-releases/releases/latest)
-- [macOS disk image](https://github.com/OyadotAI/keel-releases/releases/latest/download/OyaFactory.dmg)
-- [Windows installer](https://github.com/OyadotAI/keel-releases/releases/latest/download/OyaFactory-setup.exe)
-- [Linux .rpm, Fedora, x86_64](https://github.com/OyadotAI/keel-releases/releases/latest/download/OyaFactory.rpm)
-- [Linux .deb, Ubuntu and Debian, x86_64](https://github.com/OyadotAI/keel-releases/releases/latest/download/OyaFactory.deb)
-- [Linux AppImage, x86_64](https://github.com/OyadotAI/keel-releases/releases/latest/download/OyaFactory.AppImage)
-- [Source code (MIT)](https://github.com/OyadotAI/keel)
-- [Privacy](https://github.com/OyadotAI/keel/blob/main/docs/privacy.md)
+- [Download for macOS, Windows and Linux](https://github.com/oya-browser/keel-releases/releases/latest)
+- [macOS disk image](https://github.com/oya-browser/keel-releases/releases/latest/download/OyaFactory.dmg)
+- [Windows installer](https://github.com/oya-browser/keel-releases/releases/latest/download/OyaFactory-setup.exe)
+- [Linux .rpm, Fedora, x86_64](https://github.com/oya-browser/keel-releases/releases/latest/download/OyaFactory.rpm)
+- [Linux .deb, Ubuntu and Debian, x86_64](https://github.com/oya-browser/keel-releases/releases/latest/download/OyaFactory.deb)
+- [Linux AppImage, x86_64](https://github.com/oya-browser/keel-releases/releases/latest/download/OyaFactory.AppImage)
+- [Source code (MIT)](https://github.com/oya-browser/keel)
+- [Privacy](https://github.com/oya-browser/keel/blob/main/docs/privacy.md)
 
 ## Optional
 

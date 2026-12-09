@@ -8,7 +8,7 @@ a keyboard improvement, or a better setup instruction is a useful contribution.
 
 ## Choose a contribution
 
-- Report bugs and propose features through the [issue forms](https://github.com/OyadotAI/keel/issues/new/choose).
+- Report bugs and propose features through the [issue forms](https://github.com/oya-browser/keel/issues/new/choose).
 - Send small, focused fixes directly as pull requests against `main`.
 - Discuss new dependencies, larger features, architecture changes, and changes to permissions or
   data handling before investing in an implementation.

@@ -16,7 +16,7 @@ const review = (outcome?: Review["outcome"]): Review => ({
   id: "review-l", revision: 1, lane: "l", sha: "abc1234def", base: "origin/main", started: 0, phase: "reviewing",
   opening: { title: "", body: "", draft: false, base: "main" }, by_agent: false, outcome,
 });
-const url = "https://github.com/OyadotAI/oya-browser/pull/44";
+const url = "https://github.com/oya-browser/oya-browser/pull/44";
 const opened = (result: "done" | "failed") => ({ running: false, state: { lines: ["pushing", url], result } });
 const buttons = (html: string) => [...html.matchAll(/<button[^>]*>([\s\S]*?)<\/button>/g)].map((m) => m[1].replace(/<[^>]+>/g, "").trim());
 
@@ -32,7 +32,7 @@ describe("the review dock", () => {
   it("once a pull request is open, offers no other — only its link", () => {
     const html = renderToStaticMarkup(<PullRequestLine {...base} run={opened("done")} r={review({ kind: "none", cause: "cancelled", line: "", took: 10 })} />);
     expect(html).toContain("Pull request opened");
-    expect(html).toContain("OyadotAI/oya-browser#44");
+    expect(html).toContain("oya-browser/oya-browser#44");
     for (const offer of ["Open pull request", "Open without review", "Open anyway", "Review again"]) expect(buttons(html)).not.toContain(offer);
   });
 
@@ -81,7 +81,7 @@ describe("the review dock", () => {
   });
 
   it("names a pull request as owner/repo#n, from gh's output whatever its result", () => {
-    expect(prLabel(url)).toBe("OyadotAI/oya-browser#44");
+    expect(prLabel(url)).toBe("oya-browser/oya-browser#44");
     expect(prLink({ state: { lines: ["a pull request for branch x already exists:", url], result: "failed" } })).toBe(url);
     expect(prLink({ state: { lines: ["nothing"] } })).toBeUndefined();
   });

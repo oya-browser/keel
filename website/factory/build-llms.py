@@ -22,8 +22,8 @@ index.write_text(re.sub(r"(It's |datetime=\")\d{4}", lambda m: m.group(1) + str(
 home = index.read_text()
 out = ["# Oya Factory: full description", "",
        "> " + text(re.search(r'<meta name="description" content="(.*?)"', home).group(1)), "",
-       "Website: https://oyafactory.com/", "Download: https://github.com/OyadotAI/keel-releases/releases/latest",
-       "Source: https://github.com/OyadotAI/keel (MIT licence)", "Made by: Oya (https://oya.dev)", "",
+       "Website: https://oyafactory.com/", "Download: https://github.com/oya-browser/keel-releases/releases/latest",
+       "Source: https://github.com/oya-browser/keel (MIT licence)", "Made by: Oya (https://oya.dev)", "",
        "## In one line", "", text(re.search(r'<h1 id="hero-title">(.*?)</h1>', home, re.S).group(1)), "",
        text(re.search(r'<p class="lede">(.*?)</p>', home, re.S).group(1)), "",
        "Used by engineers from " + ", ".join(text(n) for n in re.findall(r"<li[^>]*>(?:<svg.*?</svg>)?([^<]+)</li>", re.search(r'<div class="logos">(.*?)</div>', home, re.S).group(1)) if "more" not in n) + " and other companies.", "",

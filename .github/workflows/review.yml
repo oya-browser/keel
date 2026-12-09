@@ -18,7 +18,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  FEED: OyadotAI/keel-releases
+  FEED: oya-browser/keel-releases
 
 jobs:
   publish:
@@ -56,4 +56,4 @@ jobs:
           done
           gh release create "$GITHUB_REF_NAME" out/keel-linux-x64.tar.gz -R "$FEED" \
             --target "$commit" --latest=false --title "Keel review ${GITHUB_REF_NAME#review-}" \
-            --notes "The pull request review action. Use it as \`OyadotAI/keel-releases/review@$GITHUB_REF_NAME\`."
+            --notes "The pull request review action. Use it as \`oya-browser/keel-releases/review@$GITHUB_REF_NAME\`."

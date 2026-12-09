@@ -1358,11 +1358,11 @@ fn clock(d: Duration) -> String {
 }
 
 /// The app's own icon, from the public repository, at the size of the heading's text.
-const LOGO: &str = r#"<img src="https://raw.githubusercontent.com/OyadotAI/keel/main/desktop/src-tauri/icons/64x64.png" width="22" height="22" alt="Keel" align="top">"#;
+const LOGO: &str = r#"<img src="https://raw.githubusercontent.com/oya-browser/keel/main/desktop/src-tauri/icons/64x64.png" width="22" height="22" alt="Keel" align="top">"#;
 
 /// Under every review, verdict or not. `latest` is always the app: review releases are
 /// published with `--latest=false` for exactly this reason.
-const DOWNLOAD: &str = "\n<sub>Reviewed by [Keel](https://github.com/OyadotAI/keel), the agentic development environment · Download the app: [macOS](https://github.com/OyadotAI/keel-releases/releases/latest/download/OyaFactory.dmg) · [Windows](https://github.com/OyadotAI/keel-releases/releases/latest/download/OyaFactory-setup.exe)</sub>\n";
+const DOWNLOAD: &str = "\n<sub>Reviewed by [Keel](https://github.com/oya-browser/keel), the agentic development environment · Download the app: [macOS](https://github.com/oya-browser/keel-releases/releases/latest/download/OyaFactory.dmg) · [Windows](https://github.com/oya-browser/keel-releases/releases/latest/download/OyaFactory-setup.exe)</sub>\n";
 
 /// GitHub refuses a comment past 65,536 characters; this leaves room for everything but the body.
 const COMMENT_MAX: usize = 60_000;
@@ -1916,7 +1916,7 @@ mod tests {
             0
         );
         let text = std::fs::read_to_string(root.join("report.md")).unwrap();
-        assert!(text.starts_with("<!-- keel-review -->\n## ✅ <img src=\"https://raw.githubusercontent.com/OyadotAI/keel/main/desktop/src-tauri/icons/64x64.png\" width=\"22\" height=\"22\" alt=\"Keel\" align=\"top\"> Keel review: Ship\n"));
+        assert!(text.starts_with("<!-- keel-review -->\n## ✅ <img src=\"https://raw.githubusercontent.com/oya-browser/keel/main/desktop/src-tauri/icons/64x64.png\" width=\"22\" height=\"22\" alt=\"Keel\" align=\"top\"> Keel review: Ship\n"));
         assert!(text.contains("$0.42"));
 
         // The report quotes the PR saying "Verdict: ship", and `result` says it too.

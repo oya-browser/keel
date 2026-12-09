@@ -23,7 +23,7 @@
   </description>
   <launchable type="desktop-id">Oya Factory.desktop</launchable>
   <url type="homepage">https://oyafactory.com/</url>
-  <url type="bugtracker">https://github.com/OyadotAI/keel/issues</url>
+  <url type="bugtracker">https://github.com/oya-browser/keel/issues</url>
   <url type="help">https://oyafactory.com/linux/</url>
   <screenshots>
     <screenshot type="default">

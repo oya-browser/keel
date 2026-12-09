@@ -10,9 +10,9 @@ from xml.etree import ElementTree
 
 PUBLIC = Path(__file__).resolve().parents[1] / "public"
 PRODUCT_DESTINATIONS = {
-    "keel": "https://github.com/OyadotAI/keel-releases/releases/latest",
+    "keel": "https://github.com/oya-browser/keel-releases/releases/latest",
     "oya-browser": "https://oyabrowser.com",
-    "keel-reviewer": "https://github.com/OyadotAI/keel/tree/main/packaging/action/review",
+    "keel-reviewer": "https://github.com/oya-browser/keel/tree/main/packaging/action/review",
 }
 MIN_ALT_LENGTH = 24
 FIRST_HEADING = "h1"

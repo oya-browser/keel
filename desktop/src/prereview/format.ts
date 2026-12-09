@@ -12,7 +12,7 @@ export function prLink(run?: { state: PrRun }): string | undefined {
   return run?.state.link ?? run?.state.lines.map((l) => l.match(/https:\/\/github\.com\/[^/\s]+\/[^/\s]+\/pull\/\d+/)?.[0]).find(Boolean);
 }
 
-/// `OyadotAI/oya-browser#44` for a pull request's address.
+/// `oya-browser/oya-browser#44` for a pull request's address.
 export function prLabel(link: string): string {
   const m = link.match(/github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)/);
   return m ? `${m[1]}#${m[2]}` : link;

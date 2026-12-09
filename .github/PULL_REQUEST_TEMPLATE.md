@@ -27,7 +27,7 @@ Claude protocol compatibility, or dependencies? Explain failure handling and rec
 
 <!-- Leave unchecked items explained below rather than claiming checks you did not perform. -->
 
-- [ ] I read [CONTRIBUTING.md](https://github.com/OyadotAI/keel/blob/main/CONTRIBUTING.md) and kept this PR focused.
+- [ ] I read [CONTRIBUTING.md](https://github.com/oya-browser/keel/blob/main/CONTRIBUTING.md) and kept this PR focused.
 - [ ] I added relevant tests, or explained why no test is needed.
 - [ ] I reported verification results and anything still unverified.
 - [ ] I updated affected documentation and the Unreleased changelog where applicable.

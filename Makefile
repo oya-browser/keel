@@ -131,7 +131,7 @@ release-review:
 	git push -q origin HEAD; \
 	git tag -a "$$next" -m "Keel review $$next"; \
 	git push -q origin "$$next"; \
-	echo "    tagged $$next — review.yml publishes it as OyadotAI/keel-releases/review@$$next"
+	echo "    tagged $$next — review.yml publishes it as oya-browser/keel-releases/review@$$next"
 
 # One-time: the updater's signing key pair. The private half stays in ~/.tauri and goes into the
 # repository's TAURI_SIGNING_PRIVATE_KEY secret; the public half is in tauri.conf.json already.

@@ -1,7 +1,7 @@
 # Keel review: one focused reviewer inspects a pull request and posts one comment.
 #
-# Published to OyadotAI/keel-releases at `review/action.yml` by release.yml, so it is used as
-# `OyadotAI/keel-releases/review@<tag>` and downloads the `keel` of that same release: a
+# Published to oya-browser/keel-releases at `review/action.yml` by release.yml, so it is used as
+# `oya-browser/keel-releases/review@<tag>` and downloads the `keel` of that same release: a
 # `review-v*` tag (review.yml, the review alone) or an app release `v*` (release.yml).
 # Everything that decides anything is `keel review-pr`; this only installs, runs and posts.
 #
@@ -72,7 +72,7 @@ runs:
         esac
         dir="$RUNNER_TEMP/keel-bin"
         mkdir -p "$dir"
-        gh release download "$VERSION" -R OyadotAI/keel-releases -p keel-linux-x64.tar.gz -D "$dir" --clobber
+        gh release download "$VERSION" -R oya-browser/keel-releases -p keel-linux-x64.tar.gz -D "$dir" --clobber
         tar -xzf "$dir/keel-linux-x64.tar.gz" -C "$dir"
         echo "$dir" >> "$GITHUB_PATH"
         npm install -g --silent "@anthropic-ai/claude-code@$CLAUDE_VERSION"

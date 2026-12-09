@@ -12,11 +12,11 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/OyadotAI/keel-releases/releases/latest"><img src="https://img.shields.io/badge/macOS%20%7C%20Windows%20%7C%20Linux-black?style=flat" alt="macOS, Windows and Linux"></a>
-  <a href="https://github.com/OyadotAI/keel/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg?style=flat" alt="MIT license"></a>
+  <a href="https://github.com/oya-browser/keel-releases/releases/latest"><img src="https://img.shields.io/badge/macOS%20%7C%20Windows%20%7C%20Linux-black?style=flat" alt="macOS, Windows and Linux"></a>
+  <a href="https://github.com/oya-browser/keel/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg?style=flat" alt="MIT license"></a>
   <a href="https://oyabrowser.com"><img src="https://img.shields.io/badge/sponsored%20by-OyaBrowser.com-7928CA?style=flat" alt="Sponsored by OyaBrowser.com"></a>
-  <a href="https://github.com/OyadotAI/keel-releases/releases/latest/download/OyaFactory.dmg"><img src="https://img.shields.io/badge/download-macOS-007AFF?style=flat" alt="Download Oya Factory for macOS"></a>
-  <a href="https://github.com/OyadotAI/keel-releases/releases/latest/download/OyaFactory-setup.exe"><img src="https://img.shields.io/badge/download-Windows-007AFF?style=flat" alt="Download Oya Factory for Windows"></a>
+  <a href="https://github.com/oya-browser/keel-releases/releases/latest/download/OyaFactory.dmg"><img src="https://img.shields.io/badge/download-macOS-007AFF?style=flat" alt="Download Oya Factory for macOS"></a>
+  <a href="https://github.com/oya-browser/keel-releases/releases/latest/download/OyaFactory-setup.exe"><img src="https://img.shields.io/badge/download-Windows-007AFF?style=flat" alt="Download Oya Factory for Windows"></a>
   <a href="https://oyafactory.com/linux/"><img src="https://img.shields.io/badge/download-Linux-007AFF?style=flat" alt="Download Oya Factory for Linux"></a>
 </p>
 
@@ -26,8 +26,8 @@ Used daily by engineers at Oya.ai and Jumpermedia.co.</p>
 <p align="center">Sponsored by <a href="https://oyabrowser.com">OyaBrowser.com</a>.</p>
 
 <p align="center">
-  <a href="https://github.com/OyadotAI/keel-releases/releases/latest/download/OyaFactory.dmg"><b>Download for macOS</b></a>
-  · <a href="https://github.com/OyadotAI/keel-releases/releases/latest/download/OyaFactory-setup.exe"><b>Download for Windows</b></a>
+  <a href="https://github.com/oya-browser/keel-releases/releases/latest/download/OyaFactory.dmg"><b>Download for macOS</b></a>
+  · <a href="https://github.com/oya-browser/keel-releases/releases/latest/download/OyaFactory-setup.exe"><b>Download for Windows</b></a>
   · <a href="https://oyafactory.com/linux/"><b>Download for Linux</b></a>
   · <a href="#see-it-in-action">Watch the demo</a>
   · <a href="#why-engineers-switch-from-cli--vs-code">Why switch</a>
@@ -183,7 +183,7 @@ Never take your hands off the keyboard. Press `⌘K` to search actions, files, a
 
 ## Get started in 60 seconds
 
-1. **Download Oya Factory** for [macOS](https://github.com/OyadotAI/keel-releases/releases/latest/download/OyaFactory.dmg) [Windows](https://github.com/OyadotAI/keel-releases/releases/latest/download/OyaFactory-setup.exe) or [Linux](https://oyafactory.com/linux/) (.rpm, .deb or AppImage, x86_64), or build from source below. It updates itself after that; on Linux the AppImage does, and a .rpm or .deb tells you when a new package is out.
+1. **Download Oya Factory** for [macOS](https://github.com/oya-browser/keel-releases/releases/latest/download/OyaFactory.dmg) [Windows](https://github.com/oya-browser/keel-releases/releases/latest/download/OyaFactory-setup.exe) or [Linux](https://oyafactory.com/linux/) (.rpm, .deb or AppImage, x86_64), or build from source below. It updates itself after that; on Linux the AppImage does, and a .rpm or .deb tells you when a new package is out.
 2. **Connect Claude.** Already signed in? Oya Factory detects your setup instantly. Otherwise, **Install Claude Code** and **Log in** from Settings (`⌘,`), via Anthropic's official installer and browser flow.
 3. **Open any repository.** Readiness offers **Add the team**, then start a lane, inspect past sessions, or follow an active terminal agent.
 
@@ -213,7 +213,7 @@ Oya Factory is a **Tauri 2** desktop app (React page, `desktop/`) over a **Rust*
 
 ```sh
 # Clone repository
-git clone https://github.com/OyadotAI/keel.git && cd keel
+git clone https://github.com/oya-browser/keel.git && cd keel
 
 # Run the complete test gate (cargo test + desktop type-check, tests, bundle budget)
 make check
@@ -257,7 +257,7 @@ cargo run -- serve .
 Oya Factory is free and open source, and will always be free to use. Contributions of all kinds are welcome!
 
 - Check out the [Contribution Guide](CONTRIBUTING.md) for setup rules and testing.
-- See open issues on the [Issue Tracker](https://github.com/OyadotAI/keel/issues).
+- See open issues on the [Issue Tracker](https://github.com/oya-browser/keel/issues).
 - Review our [Code of Conduct](CODE_OF_CONDUCT.md), [Support Guide](SUPPORT.md), and [Security Policy](SECURITY.md).
 
 ---

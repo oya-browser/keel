@@ -28,7 +28,7 @@ permissions:
 # publish altogether.
 
 env:
-  FEED: OyadotAI/keel-releases
+  FEED: oya-browser/keel-releases
 
 jobs:
   draft:
@@ -500,7 +500,7 @@ jobs:
           Windows is not code-signed yet: on first run SmartScreen asks, and **More info → Run anyway** opens it.
           NOTES
 
-      # `uses: OyadotAI/keel-releases/review@<tag>` resolves the action from the tag's commit, and
+      # `uses: oya-browser/keel-releases/review@<tag>` resolves the action from the tag's commit, and
       # publishing below is what creates the tag, on the feed's default branch. So the action is
       # written there first, and every release tag carries the action that matches its binary.
       - name: Put the review action on the feed
@@ -539,7 +539,7 @@ jobs:
           cat > out/feed-readme.md <<README
           # Oya Factory
 
-          Signed builds of [Oya Factory](https://github.com/OyadotAI/keel), the agentic development environment.
+          Signed builds of [Oya Factory](https://github.com/oya-browser/keel), the agentic development environment.
           The current version is **$v**.
 
           - **macOS** (Apple silicon and Intel, macOS 13+): [Download OyaFactory.dmg]($latest/OyaFactory.dmg)

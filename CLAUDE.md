@@ -610,7 +610,7 @@ fields; Keel makes no usage API calls and shows tokens rather than a guessed per
 
 ## Shipping it: never crash, know when it does, update itself
 
-**Updates are the Tauri updater** against `latest.json` on the public `OyadotAI/keel-releases`
+**Updates are the Tauri updater** against `latest.json` on the public `oya-browser/keel-releases`
 repository (this one is private, and an app on a tester's machine has no token). It checks at
 launch and every six hours, downloads in the background, and installs only on **Restart to
 update** — a restart ends every agent the app runs, so the status bar asks first when a lane is

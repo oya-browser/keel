@@ -3,7 +3,7 @@
 
 Oya Factory is a Tauri app (`desktop/`) with the Rust daemon (`keel`) bundled inside it, one daemon per
 open project. A release is a universal macOS app (DMG plus an updater archive) and a Windows NSIS
-installer, published to the public `OyadotAI/keel-releases` repository. Installed copies update
+installer, published to the public `oya-browser/keel-releases` repository. Installed copies update
 themselves from there.
 
 The shared display name is **Oya Factory**. Windows keeps `productName: "Keel"` in
@@ -78,7 +78,7 @@ The workflow needs these repository secrets:
 | `TAURI_SIGNING_PRIVATE_KEY` | `~/.tauri/keel-updater.key`, from `make updater-keys` |
 | `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | Empty unless the key was made with one |
 | `SPARKLE_PRIVATE_KEY` | The Swift app's Sparkle key, for the migration appcast above |
-| `RELEASES_TOKEN` | A token with `contents: write` on `OyadotAI/keel-releases`, since the default token cannot reach another repository |
+| `RELEASES_TOKEN` | A token with `contents: write` on `oya-browser/keel-releases`, since the default token cannot reach another repository |
 
 **Windows is not Authenticode-signed yet.** There is no certificate, so SmartScreen warns on
 first run. Updates are still verified by the updater's own signature before they install.

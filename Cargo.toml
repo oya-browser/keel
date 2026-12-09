@@ -14,7 +14,7 @@ resolver = "3"
 version = "0.4.127"
 edition = "2024"
 license = "MIT"
-repository = "https://github.com/OyadotAI/keel"
+repository = "https://github.com/oya-browser/keel"
 
 [workspace.dependencies]
 keel-harness = { path = "crates/keel-harness" }

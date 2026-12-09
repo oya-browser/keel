@@ -27,7 +27,7 @@ class ReleaseBrandingTests(unittest.TestCase):
         self.assertEqual(APP_IDENTIFIER, config["identifier"])
         self.assertEqual(["binaries/keel", "binaries/keel-node"], config["bundle"]["externalBin"])
         self.assertEqual(
-            ["https://github.com/OyadotAI/keel-releases/releases/latest/download/latest.json"],
+            ["https://github.com/oya-browser/keel-releases/releases/latest/download/latest.json"],
             config["plugins"]["updater"]["endpoints"],
         )
 

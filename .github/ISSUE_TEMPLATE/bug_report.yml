@@ -6,7 +6,7 @@ body:
     attributes:
       value: |
         Please search existing issues first. Do not post secrets, complete transcripts, or private code.
-        For vulnerabilities, follow our [security policy](https://github.com/OyadotAI/keel/security/policy)
+        For vulnerabilities, follow our [security policy](https://github.com/oya-browser/keel/security/policy)
         or email mk@getoya.ai instead of opening a public report.
   - type: textarea
     id: behavior

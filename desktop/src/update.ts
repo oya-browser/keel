@@ -56,7 +56,7 @@ export async function check(): Promise<void> {
 let pending: { install(): Promise<void> } | undefined;
 
 /// Where a copy that cannot update itself gets the next one.
-export const DOWNLOAD_PAGE = "https://github.com/OyadotAI/keel-releases/releases/latest";
+export const DOWNLOAD_PAGE = "https://github.com/oya-browser/keel-releases/releases/latest";
 
 /// Whether this copy replaces itself, asked of the shell (`self_update`), which reads how it was
 /// packaged. An answer that is not a plain `false` means it does, as every build before did.

@@ -209,8 +209,8 @@ mod tests {
     /// a browser can post to, so "it came from our own API" is not something this can assume.
     #[test]
     fn a_clone_url_that_is_not_github_over_https_is_refused() {
-        assert!(is_github_https("https://github.com/OyadotAI/keel.git"));
-        assert!(is_github_https("https://www.github.com/OyadotAI/keel"));
+        assert!(is_github_https("https://github.com/oya-browser/keel.git"));
+        assert!(is_github_https("https://www.github.com/oya-browser/keel"));
 
         assert!(!is_github_https("https://github.com.evil.example/x/y.git"));
         assert!(!is_github_https("https://evil.example/x/y.git"));
