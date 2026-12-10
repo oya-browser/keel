@@ -96,7 +96,7 @@ pub(crate) async fn cancel_for_open(dir: &Utf8Path) -> Result<(), String> {
                     .collect()
             };
             if active.iter().any(|id| !ids.contains(id)) {
-                return Err("The review changed while stopping. Refresh its status before opening the pull request.".into());
+                return Err("Another review started while this one was stopping. Nothing was opened. Open the pull request again.".into());
             }
             if active.is_empty() {
                 return Ok(());

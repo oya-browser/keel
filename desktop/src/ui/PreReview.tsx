@@ -4,7 +4,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import type { Endpoint } from "../api";
 import { useIde } from "../ide";
 import { useStore } from "../store";
-import { baseOf, clock, dismissReview, openPullRequest, prLabel, prLink, prSaved, sorted, navigable, refreshReview, startReview, stopReview, sendFindings, useReview, usePrRun, prForTarget, type Review, type Finding, type PrRun } from "../prereview";
+import { baseOf, cancelOpening, clock, dismissReview, openPullRequest, prLabel, prLink, prSaved, sorted, navigable, refreshReview, startReview, stopReview, sendFindings, useReview, usePrRun, prForTarget, type Review, type Finding, type PrRun } from "../prereview";
 import { ApprovalStrip } from "./Approvals";
 import { Banner, focusTerminal } from "./kit";
 import { Icon } from "./icons";
@@ -13,6 +13,7 @@ import { deliverFindings, PreReviewFeedback, reviewFailure } from "./PreReviewFe
 import { verdictPresentation } from "../prereview";
 import { ShipCard } from "./Ship";
 import { prepare, shipTitle } from "../ship";
+import type { Waiting } from "../delivery";
 
 const MAX_ROWS = 50;
 const short = (sha: string) => sha.slice(0, 7);
@@ -170,10 +171,39 @@ function NotReady({ why, busy, again, ...p }: Props & { why: string; busy: boole
     {!fixable && <div className="actions"><button className="primary" disabled={busy} onClick={again}>Review again</button></div>}<Close {...p} /></>;
 }
 
+/** Who an Open is waiting on, in the person's words. The daemon knows a kind and a lane id;
+ *  the page knows which lane is this one and what the others are called. */
+export function holderWords(waiting: Waiting, lane: string, title?: (id: string) => string | undefined): string {
+  if (waiting.kind === "lane") {
+    if (waiting.lane === lane) return "this lane’s turn";
+    const name = waiting.lane ? title?.(waiting.lane) : undefined;
+    return name ? `the lane “${name.length > HOLDER_TITLE ? `${name.slice(0, HOLDER_TITLE)}…` : name}”` : "another lane";
+  }
+  return HOLDERS[waiting.kind] ?? "another Oya Factory window";
+}
+const HOLDER_TITLE = 32;
+const HOLDERS: Record<string, string> = { terminal: "the terminal session in this checkout", keel: "Oya Factory’s own work in this checkout", window: "another Oya Factory window" };
+
+/** Open was clicked while a turn holds the checkout: it opens by itself when that turn ends. */
+function WaitingForCheckout({ since, ...p }: Props & { since: number }) {
+  const snapshot = useReview(p.lane, p.ep, p.wt), now = useNow(), wait = snapshot?.waiting;
+  const title = (id: string) => useStore.getState().lanes[id]?.title;
+  if (!wait) return null;
+  return <><Head eyebrow="Pull request" title={`Opens when ${holderWords(wait.waiting, p.lane, title)} finishes`} meta={clock(Math.max(0, Math.floor((now - since) / 1000)))} />
+    <p className="review-body" role="status">Nothing to do here. Stopping that turn opens it too.</p>
+    <div className="actions"><button onClick={() => void cancelOpening(p.lane, p.ep, p.wt)}>Cancel</button></div></>;
+}
+function useWaitStart(waiting: boolean) {
+  const [since, setSince] = useState(0);
+  useEffect(() => { setSince(waiting ? Date.now() : 0); }, [waiting]);
+  return since || Date.now();
+}
+
 /** An existing/created link wins over a lost response; retry first reconciles the immutable target. */
 export function PullRequestLine({ run, r, ...p }: Props & { run: { state: PrRun; running: boolean }; r?: Review | null }) {
   const { busy, snapshot, again } = useControls(p, r), link = prLink(run), o = r?.outcome;
-  const retry = () => void openPullRequest(p.ep, p.wt, { title: snapshot?.form.title ?? "", draft: !!snapshot?.form.draft, ...run.state.target }, p.lane);
+  // Not the failed run's target: after "the branch moved" that would refuse identically for ever.
+  const retry = () => void openPullRequest(p.ep, p.wt, { title: snapshot?.form.title ?? "", draft: !!snapshot?.form.draft, base: run.state.target?.base }, p.lane);
   if (link) return <><Head icon="check-circle" color="var(--add)" title={run.state.existing || run.state.result === "failed" ? "Pull request already open" : "Pull request opened"} meta={run.state.target?.branch} /><div className="review-pr"><PrLink link={link} /></div><p className="small muted review-saved">{prSaved(run.state.saved, run.state.target?.branch)}</p>{run.state.actualHead && run.state.target?.head && run.state.actualHead !== run.state.target.head && <p className="small muted">Pull request head {short(run.state.actualHead)} · Requested commit {short(run.state.target.head)}</p>}<Close {...p} /></>;
   if (run.running) return <><Head eyebrow="Pull request" title="Opening pull request…" /><p className="small muted" role="status">{run.state.lines.at(-1) ?? "Checking target and existing pull requests…"}</p><Close {...p} /></>;
   return <><Banner tone="error">Couldn’t open the pull request. {run.state.error ?? run.state.lines.at(-1) ?? "The server did not confirm completion."}</Banner>
@@ -187,8 +217,9 @@ export function PreReview(p: Props) {
   const reviewId = snapshot?.review?.id;
   useEffect(() => { if (reviewId) void refreshReview(p.lane, p.ep, p.wt, true); }, [p.lane, p.ep, p.wt, revision, reviewId]);
   const run = prForTarget(opened, snapshot?.target?.branch), r = snapshot?.review, o = r?.outcome;
+  const since = useWaitStart(!!snapshot?.waiting);
   if (!snapshot || (!r && !snapshot.restarted && !run && !snapshot.operation && !snapshot.error)) return null;
-  const body = run ? <PullRequestLine {...p} run={run} r={r} /> : r && o?.kind === "verdict" ? <Finished {...p} r={r} head={snapshot.head} o={o} /> : r && !o ? <Running {...p} r={r} head={snapshot.head} /> : r || snapshot.restarted ? <Ended {...p} r={r} /> : null;
+  const body = snapshot.waiting ? <WaitingForCheckout {...p} since={since} /> : run ? <PullRequestLine {...p} run={run} r={r} /> : r && o?.kind === "verdict" ? <Finished {...p} r={r} head={snapshot.head} o={o} /> : r && !o ? <Running {...p} r={r} head={snapshot.head} /> : r || snapshot.restarted ? <Ended {...p} r={r} /> : null;
   const keys = (e: React.KeyboardEvent) => { if (e.key === "Escape") { e.stopPropagation(); focusTerminal(); } };
   return <div className={p.place === "dock" ? "strip review-strip" : "review-panel"} role="region" aria-label="Pull request review" onKeyDown={keys}>
     <div className="review-row"><PreReviewFeedback scope={p} snapshot={snapshot} />{body}</div>

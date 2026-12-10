@@ -4,6 +4,7 @@ use super::{
 };
 use crate::{
     execution::{Phase, Receipt},
+    lock::Locked,
     tasks::Source,
 };
 use serde::{Deserialize, Serialize};
@@ -143,20 +144,40 @@ impl Service {
                 )
             })?
         } else {
+            // Open waits for the turn holding the checkout instead of refusing the click; what
+            // that turn left behind is compared below against what the click captured.
+            self.runtime
+                .wait_for_checkout(input.owner.clone(), input.receipt.clone())
+                .await
+                .map_err(Failure::Conflict)?;
             let service = self.clone();
             let frozen = input.clone();
             let target = task.clone();
             crate::serve::in_blocking(move || {
-                if service.owner(&target)? != frozen.owner
-                    || service.task(&target)?.identity.as_ref() != Some(&frozen.identity)
-                {
+                if service.owner(&target)? != frozen.owner {
                     return Err(Failure::Conflict(
-                        "Task owner or checkout changed. Refresh before publishing.".into(),
+                        "This task moved to another checkout. Nothing was opened. Open the pull \
+                         request again from the lane that owns it."
+                            .into(),
                     ));
+                }
+                match service.task(&target)?.identity {
+                    Some(now) if now != frozen.identity => {
+                        return Err(Failure::Conflict(super::changed(&frozen.identity, &now)));
+                    }
+                    None => {
+                        return Err(Failure::Conflict(
+                            "Could not read the checkout's current commit. Nothing was opened."
+                                .into(),
+                        ));
+                    }
+                    Some(_) => {}
                 }
                 if service.record(&target)?.revision != frozen.revision {
                     return Err(Failure::Conflict(
-                        "Task changed. Refresh before capturing publication.".into(),
+                        "The pull request's title or description was saved elsewhere. Nothing \
+                         was opened. Open the pull request again to use the saved version."
+                            .into(),
                     ));
                 }
                 validate_form(&frozen.form)?;
@@ -205,7 +226,16 @@ impl Service {
             .await?;
             intent
         };
-        let result = self.runtime.publish(intent.clone()).await;
+        let result = self
+            .runtime
+            .publish(intent.clone(), input.receipt.clone())
+            .await;
+        if result
+            .as_ref()
+            .is_err_and(|e| e == crate::pr::wait::CANCELLED)
+        {
+            return Err(Failure::Conflict(crate::pr::wait::CANCELLED.into()));
+        }
         let service = self.clone();
         let captured = intent.clone();
         let target = task.clone();
@@ -277,6 +307,63 @@ impl Service {
         self.read_receipt(&input.receipt).await
     }
 }
+
+/// Counted, not a set: a retry of a receipt that is already running returns at once, and its
+/// guard must not take the receipt out from under the run that is still waiting.
+fn active() -> &'static std::sync::Mutex<std::collections::HashMap<String, usize>> {
+    static ACTIVE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, usize>>> =
+        std::sync::OnceLock::new();
+    ACTIVE.get_or_init(Default::default)
+}
+/// A publication this daemon is running. Its receipt is otherwise only on disk, where a
+/// restart mid-wait leaves it "reserved" for ever and the page polling it with it.
+pub(crate) struct Publishing(String);
+impl Drop for Publishing {
+    fn drop(&mut self) {
+        let mut all = active().locked();
+        if let Some(n) = all.get_mut(&self.0) {
+            *n -= 1;
+            if *n == 0 {
+                all.remove(&self.0);
+            }
+        }
+    }
+}
+/// Marks `receipt` as running here until the returned guard drops.
+pub(crate) fn publishing(receipt: &str) -> Publishing {
+    *active().locked().entry(receipt.to_string()).or_default() += 1;
+    Publishing(receipt.to_string())
+}
+/// How long a reserved receipt may sit before nobody running it means nobody ever will: the
+/// handler marks it running microseconds after reserving it.
+const ORPHAN_AFTER_MS: u64 = 2_000;
+
+impl Service {
+    /// A publication receipt left mid-flight by a daemon that is gone says so, instead of
+    /// reading as still waiting. Before capture nothing was sent; after it, a retry reconciles.
+    pub(crate) async fn publication_status(self: &Arc<Self>, id: &str) -> Result<Receipt, Failure> {
+        let receipt = self.read_receipt(id).await?;
+        let stale = self.clock.now().saturating_sub(receipt.updated_at) >= ORPHAN_AFTER_MS;
+        if !stale || active().locked().contains_key(id) {
+            return Ok(receipt);
+        }
+        match receipt.phase {
+            Phase::Reserved => {
+                self.save_phase(id, Phase::FailedBeforeAcceptance, Some(INTERRUPTED.into()))
+                    .await?
+            }
+            Phase::Preparing => {
+                self.save_phase(id, Phase::Unconfirmed, Some(INTERRUPTED_LATE.into()))
+                    .await?
+            }
+            _ => return Ok(receipt),
+        }
+        self.read_receipt(id).await
+    }
+}
+const INTERRUPTED: &str = "Waiting was interrupted: Oya Factory restarted. Nothing was opened.";
+const INTERRUPTED_LATE: &str = "Opening was interrupted: Oya Factory restarted. Open the pull \
+    request again to check whether it exists.";
 
 fn validate_form(form: &PrForm) -> Result<(), Failure> {
     if form.title.len() > super::constants::TEXT_LIMIT

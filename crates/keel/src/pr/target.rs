@@ -26,7 +26,7 @@ pub(super) fn capture(repo: &Utf8Path, query: &PrQuery) -> Result<Target, String
     if !query.head.is_empty() && !query.branch.is_empty() {
         crate::git::run(repo, &["check-ref-format", "--branch", &query.branch])?;
         if !valid_object_id(&query.head) {
-            return Err("The captured pull request commit is invalid. Refresh its target.".into());
+            return Err("The captured pull request commit is invalid. Review again to capture the current one.".into());
         }
         return Ok(Target {
             branch: query.branch.clone(),
@@ -39,7 +39,7 @@ pub(super) fn capture(repo: &Utf8Path, query: &PrQuery) -> Result<Target, String
     if (!query.head.is_empty() && query.head != sha)
         || (!query.branch.is_empty() && query.branch != branch)
     {
-        return Err("The branch changed. Refresh the pull request target before opening.".into());
+        return Err("The branch moved after its commit was captured. Nothing was pushed. Review again, or open the pull request again to use the current commit.".into());
     }
     Ok(Target { branch, sha, base })
 }
@@ -48,7 +48,7 @@ pub(super) fn unchanged(repo: &Utf8Path, target: &Target) -> Result<(), String> 
     if crate::git::trimmed(repo, &["rev-parse", "HEAD"])? != target.sha
         || crate::git::trimmed(repo, &["branch", "--show-current"])? != target.branch
     {
-        return Err("The branch changed while opening the pull request. Refresh its target before retrying.".into());
+        return Err("The branch moved while the pull request was opening. Open the pull request again to use the current commit.".into());
     }
     Ok(())
 }

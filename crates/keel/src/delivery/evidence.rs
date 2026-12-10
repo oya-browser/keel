@@ -155,10 +155,8 @@ pub(crate) fn persist_check(
         } else {
             record.checks.push(check.clone());
         }
-        record.revision = record
-            .revision
-            .checked_add(1)
-            .ok_or("Task revision is exhausted.")?;
+        // No revision bump: a gate starting or ending is Keel's observation, not an edit, and
+        // moving the revision refused whatever the person saved or published meanwhile.
         record.updated_at = SystemClock.now();
         Ok(())
     })?;

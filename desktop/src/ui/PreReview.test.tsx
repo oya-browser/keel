@@ -7,7 +7,7 @@ vi.mock("../store", () => ({ useStore: Object.assign((pick?: (s: typeof store.st
 vi.mock("./Approvals", () => ({ ApprovalStrip: () => null }));
 vi.mock("../streams", () => ({ open: vi.fn() }));
 vi.mock("../ide", () => ({ useIde: { getState: () => ({ navigate: () => undefined }) } }));
-import { Ended, Finished, PullRequestLine, Running } from "./PreReview";
+import { Ended, Finished, PullRequestLine, Running, holderWords } from "./PreReview";
 import { prLabel, prLink, prSaved, type Review } from "../prereview";
 
 const ep = { port: 1, token: "t" };
@@ -92,4 +92,17 @@ it("a recovered newer PR head is distinct from the requested or reviewed commit"
   const html = renderToStaticMarkup(<PullRequestLine {...base} run={run} r={review()} />);
   expect(html).toContain("Pull request head fffffff");
   expect(html).toContain("Requested commit abc1234");
+});
+
+describe("an Open waiting for the checkout", () => {
+  it("names who it waits on without naming an agent", () => {
+    const title = (id: string) => (id === "other" ? "Dark mode toggle" : undefined);
+    expect(holderWords({ kind: "lane", lane: "l" }, "l", title)).toBe("this lane’s turn");
+    expect(holderWords({ kind: "lane", lane: "other" }, "l", title)).toBe("the lane “Dark mode toggle”");
+    expect(holderWords({ kind: "lane", lane: "gone" }, "l", title)).toBe("another lane");
+    expect(holderWords({ kind: "terminal" }, "l")).toBe("the terminal session in this checkout");
+    expect(holderWords({ kind: "keel" }, "l")).toBe("Oya Factory’s own work in this checkout");
+    expect(holderWords({ kind: "window" }, "l")).toBe("another Oya Factory window");
+    expect(holderWords({ kind: "lane", lane: "other" }, "l", () => "x".repeat(40))).toBe(`the lane “${"x".repeat(32)}…”`);
+  });
 });

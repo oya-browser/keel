@@ -53,6 +53,7 @@ impl Service {
         match receipt.kind.as_str() {
             "check" => self.check_status(id).await,
             "batch" => self.batch_status(id).await,
+            "publication" => self.publication_status(id).await,
             _ => self.launch_status(id).await,
         }
     }

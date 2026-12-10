@@ -1,4 +1,6 @@
 //! Revisioned metadata changes preserve ownership and pin referenced task notes.
+//! A task's revision counts edits made through `change`, never Keel's own observations (a
+//! review or a check being recorded): those would refuse the person's save for work they did not do.
 use super::service::id;
 use super::{Failure, IssuePreview, PrForm, Provenance, Record, Service};
 use crate::tasks::Source;

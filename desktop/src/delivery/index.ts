@@ -10,5 +10,7 @@ export {useCorrectionDraft} from "./correction-drafts";
 export { requestId,forgetRequest,receiptStatus,recoverOwner,mutateTask,watchReceipt } from "./actions";
 export { openTask } from "./ui-actions";
 export { prDraft,usePrDraft,editPrDraft,savedPrDraft } from "./drafts";
-export { prepareTaskForm,publishTask,publicationReceipt } from "./publication";
+export { prepareTaskForm,publishTask,publicationReceipt,cancelOpenWait } from "./publication";
+export type { OpenWait } from "./publication";
+export type { Waiting } from "./model";
 export { PR_TITLE_LIMIT } from "./constants";

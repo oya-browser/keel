@@ -424,6 +424,76 @@ async fn form_seeding_preserves_edits_and_publication_reuses_one_captured_intent
         Some("https://github.com/owner/repo/pull/1")
     );
 }
+/// A review that has started, then finished, and a gate's check, recorded on `plan`'s task the
+/// way the daemon records them while the person has the form open.
+fn observe(f: &Fixture, plan: &LaunchPlan) {
+    for completed_at in [None, Some(2)] {
+        let review = super::ReviewEvidence {
+            id: "review-1".into(),
+            sha: String::new(),
+            base: "main".into(),
+            provider: "claude".into(),
+            started_at: 1,
+            completed_at,
+            verdict: "waiting".into(),
+            report: String::new(),
+            confirmed: false,
+        };
+        super::persist_review(&f.root, &plan.owner.lane, review).unwrap();
+    }
+    let checkout = camino::Utf8Path::new(&plan.owner.checkout);
+    let mut check = super::begin_check(checkout, "turn".into(), None).unwrap();
+    super::end_check(checkout, &mut check, "passed", None, vec![]);
+    super::persist_check(&f.root, &plan.owner.session, checkout, &check).unwrap();
+}
+#[tokio::test]
+async fn recording_a_review_or_a_check_leaves_the_task_revision_unchanged() {
+    let f = Fixture::new();
+    let plan = task(&f).await;
+    f.service.seed_form(&plan.task).unwrap();
+    let before = f.service.task(&plan.task).unwrap().record.revision;
+    observe(&f, &plan);
+    let view = f.service.task(&plan.task).unwrap();
+    assert_eq!(view.record.revision, before);
+    assert_eq!(view.record.reviews.len(), 1);
+    assert!(view.checks_passed);
+}
+#[tokio::test]
+async fn publication_captured_before_a_review_was_recorded_still_publishes() {
+    let f = Fixture::new();
+    let plan = task(&f).await;
+    let form = f.service.seed_form(&plan.task).unwrap();
+    let view = f.service.task(&plan.task).unwrap();
+    let input = PublishInput {
+        receipt: "publication-1".into(),
+        revision: view.record.revision,
+        owner: plan.owner.clone(),
+        identity: view.identity.unwrap(),
+        form,
+    };
+    observe(&f, &plan);
+    let receipt = f.service.clone().publish(plan.task, input).await.unwrap();
+    assert_eq!(receipt.phase, Phase::Completed);
+}
+#[tokio::test]
+async fn a_form_saved_elsewhere_still_refuses_a_stale_publication() {
+    let f = Fixture::new();
+    let plan = task(&f).await;
+    let form = f.service.seed_form(&plan.task).unwrap();
+    let view = f.service.task(&plan.task).unwrap();
+    let revision = view.record.revision;
+    let input = PublishInput {
+        receipt: "publication-1".into(),
+        revision,
+        owner: plan.owner.clone(),
+        identity: view.identity.unwrap(),
+        form: form.clone(),
+    };
+    let elsewhere = super::FormInput { revision, form };
+    f.service.save_form(&plan.task, elsewhere).unwrap();
+    let refused = f.service.clone().publish(plan.task, input).await;
+    assert!(matches!(refused, Err(super::Failure::Conflict(_))));
+}
 #[tokio::test]
 async fn changed_checkout_cannot_retarget_a_new_publication() {
     let f = Fixture::new();
@@ -442,7 +512,72 @@ async fn changed_checkout_cannot_retarget_a_new_publication() {
         "later edit",
     )
     .unwrap();
-    assert!(f.service.clone().publish(plan.task, input).await.is_err());
+    let refused = f.service.clone().publish(plan.task, input).await;
+    let message = refused.err().unwrap().message().to_string();
+    assert!(
+        message.starts_with("Files changed in the checkout after"),
+        "{message}"
+    );
+    assert!(!message.contains("Refresh"), "{message}");
+}
+/// The turn Open waited for ended with a commit of its own: the commit the review covered is
+/// not the one there now, and the refusal names both instead of publishing either.
+#[tokio::test]
+async fn a_commit_made_while_waiting_is_named_not_published() {
+    let f = Fixture::new();
+    let plan = task(&f).await;
+    let form = f.service.seed_form(&plan.task).unwrap();
+    let view = f.service.task(&plan.task).unwrap();
+    let identity = view.identity.unwrap();
+    let input = PublishInput {
+        receipt: "publication-1".into(),
+        revision: view.record.revision,
+        owner: plan.owner.clone(),
+        identity: identity.clone(),
+        form,
+    };
+    let checkout = camino::Utf8Path::new(&plan.owner.checkout);
+    std::fs::write(checkout.join("README.md"), "the turn's checkpoint").unwrap();
+    git(checkout, &["commit", "-qam", "checkpoint"]);
+    let refused = f.service.clone().publish(plan.task, input).await;
+    let message = refused.err().unwrap().message().to_string();
+    assert!(message.starts_with("The turn added commit"), "{message}");
+    assert!(message.contains(&identity.head[..7]), "{message}");
+}
+/// A publication receipt left reserved by a daemon that is gone reads as interrupted, so the
+/// page polling it stops instead of waiting for ever.
+#[tokio::test]
+async fn an_orphaned_waiting_receipt_reads_as_interrupted() {
+    let f = Fixture::new();
+    let plan = task(&f).await;
+    f.service
+        .execution
+        .reserve(
+            "orphan",
+            "publication",
+            serde_json::json!({"task": plan.task}),
+            f.clock.0.load(Ordering::SeqCst),
+        )
+        .unwrap();
+    let fresh = f.service.operation_status("orphan").await.unwrap();
+    assert_eq!(
+        fresh.phase,
+        Phase::Reserved,
+        "a just-reserved receipt is left alone"
+    );
+    f.clock.0.fetch_add(60_000, Ordering::SeqCst);
+    let running = super::publication::publishing("orphan");
+    // A retry of the same receipt returns at once while the first run still waits.
+    drop(super::publication::publishing("orphan"));
+    assert_eq!(
+        f.service.operation_status("orphan").await.unwrap().phase,
+        Phase::Reserved,
+        "one this daemon is running is left alone"
+    );
+    drop(running);
+    let read = f.service.operation_status("orphan").await.unwrap();
+    assert_eq!(read.phase, Phase::FailedBeforeAcceptance);
+    assert!(read.error.unwrap().contains("Nothing was opened"));
 }
 
 #[tokio::test]

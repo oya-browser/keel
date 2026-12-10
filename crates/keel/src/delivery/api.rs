@@ -22,10 +22,27 @@ pub(crate) async fn retry_publication(
     }
     let input: super::PublishInput = serde_json::from_value(receipt.input["request"].clone())
         .map_err(|_| Failure::Unavailable("Original publication request is unreadable.".into()))?;
+    let active = super::publication::publishing(&id);
     tokio::spawn(async move {
+        let _active = active;
         let _ = service.publish(task, input).await;
     });
     Ok(Json(receipt))
+}
+
+/// Ends an Open that is still waiting for its checkout. Refused once the push has begun: a
+/// cancel that cannot stop it must not say that it did.
+pub(crate) async fn cancel_publication(
+    Path((task, id)): Path<(String, String)>,
+) -> Result<Json<serde_json::Value>, Failure> {
+    // no-blocking: sets a flag on an in-memory wait.
+    let _ = task;
+    if crate::pr::wait::cancel(&id) {
+        return Ok(Json(serde_json::json!({"cancelled": true})));
+    }
+    Err(Failure::Conflict(
+        "The pull request is already opening, so it can no longer be cancelled.".into(),
+    ))
 }
 
 /// Explicit preparation seeds one persisted PR draft shared by delivery and review.
@@ -63,7 +80,9 @@ pub(crate) async fn publish(
     })
     .await
     .map_err(Failure::from)?;
+    let active = super::publication::publishing(&input.receipt);
     tokio::spawn(async move {
+        let _active = active;
         let key = input.receipt.clone();
         if let Err(error) = service.clone().publish(task, input).await {
             let captured = service
@@ -74,7 +93,9 @@ pub(crate) async fn publish(
             let _ = service
                 .save_phase(
                     &key,
-                    if captured {
+                    if error.message() == crate::pr::wait::CANCELLED {
+                        crate::execution::Phase::Stopped
+                    } else if captured {
                         crate::execution::Phase::Unconfirmed
                     } else {
                         crate::execution::Phase::FailedBeforeAcceptance
@@ -263,12 +284,20 @@ pub(crate) async fn start(
 }
 
 /// Status inspection reconciles the saved receipt without sending the provider another request.
+/// A publication that is waiting for its checkout carries `waiting`, who it waits on, from
+/// memory: the stored receipt keeps its shape, so an older build can still read the store.
 pub(crate) async fn receipt(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
-) -> Result<Json<crate::execution::Receipt>, Failure> {
+) -> Result<Json<serde_json::Value>, Failure> {
     let service = crate::serve::in_blocking(move || service(&state)).await?;
-    service.operation_status(&id).await.map(Json)
+    let receipt = service.operation_status(&id).await?;
+    let mut value = serde_json::to_value(&receipt)
+        .map_err(|e| Failure::Unavailable(format!("Could not read the request: {e}")))?;
+    if let Some(holder) = crate::pr::wait::holder(&id) {
+        value["waiting"] = serde_json::json!(holder);
+    }
+    Ok(Json(value))
 }
 
 /// The accepted check receipt returns immediately while its daemon-owned controller runs.

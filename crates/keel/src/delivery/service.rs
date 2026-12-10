@@ -1,5 +1,5 @@
 //! Project service owns dependencies and controller lifetime; operation families live beside it.
-pub(crate) use super::composition::{StartIssue, capture, id, service};
+pub(crate) use super::composition::{StartIssue, capture, changed, id, service};
 pub(crate) use super::view::TaskView;
 use super::{
     Failure,

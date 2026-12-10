@@ -57,9 +57,17 @@ pub(crate) trait Runtime: Send + Sync {
         identity: super::CheckoutIdentity,
         form: super::PrForm,
     ) -> BoxFuture<'_, Result<super::PublicationIntent, String>>;
+    /// Waits until nothing else is writing the owner's checkout, without keeping it: the
+    /// comparison and capture that follow read it, and the push takes it again for itself.
+    fn wait_for_checkout(
+        &self,
+        owner: Source,
+        receipt: String,
+    ) -> BoxFuture<'_, Result<(), String>>;
     fn publish(
         &self,
         intent: super::PublicationIntent,
+        receipt: String,
     ) -> BoxFuture<'_, Result<(String, String), String>>;
 }
 
@@ -189,10 +197,24 @@ impl Runtime for Live {
             .await
         })
     }
+    fn wait_for_checkout(
+        &self,
+        owner: Source,
+        receipt: String,
+    ) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            let checkout = camino::Utf8PathBuf::from(&owner.checkout);
+            let key = format!("keel:pr:{checkout}");
+            crate::pr::wait::reserve_when_free(self.state()?, checkout, key, receipt)
+                .await
+                .map(drop)
+        })
+    }
     fn publish(
         &self,
         intent: super::PublicationIntent,
+        receipt: String,
     ) -> BoxFuture<'_, Result<(String, String), String>> {
-        Box::pin(async move { crate::pr::publish_delivery(self.state()?, intent).await })
+        Box::pin(async move { crate::pr::publish_delivery(self.state()?, intent, receipt).await })
     }
 }

@@ -163,9 +163,13 @@ impl Runtime for FakeRuntime {
             })
         })
     }
+    fn wait_for_checkout(&self, _: Source, _: String) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(async { Ok(()) })
+    }
     fn publish(
         &self,
         intent: super::PublicationIntent,
+        _receipt: String,
     ) -> BoxFuture<'_, Result<(String, String), String>> {
         Box::pin(async move {
             if self.publish_fails.load(Ordering::SeqCst) {

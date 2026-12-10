@@ -34,7 +34,9 @@ export interface TaskPage { tasks: TaskSummary[]; next?: string | null; owner_er
 /** Previewing never starts a checkout or coding agent. */
 export interface IssuePreview { id: string; issue: { title: string; body: string; url: string; state: string; truncated: boolean }; change_repository: string; parent?: string | null }
 /** A durable receipt preserves uncertain operations without resending them. */
-export interface Receipt { id: string; task?: string | null; kind: string; phase: string; error?: string | null; target?: { head: string; branch: string; base: string; repository: string } | null; result?: { owner?: Owner; task?: string } | null }
+/** Who a publication waits on while its checkout is busy; the page names it. */
+export interface Waiting { kind: "lane" | "terminal" | "keel" | "window" | string; lane?: string }
+export interface Receipt { id: string; task?: string | null; kind: string; phase: string; error?: string | null; waiting?: Waiting | null; target?: { head: string; branch: string; base: string; repository: string } | null; result?: { owner?: Owner; task?: string } | null }
 /** Intervals and run limits are seconds; every new definition begins paused. */
 export interface Schedule { id: string; revision: number; name: string; prompt: string; provider: Owner["provider"]; base: string; interval: number; duration: number; enabled: boolean; next_at?: number | null; error?: string | null }
 /** Uncertain execution retains its project slot until explicit reconciliation. */

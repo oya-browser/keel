@@ -4,7 +4,7 @@ import type { Operation, Review, Scope, Snapshot } from "./model";
 import { bindReview, currentReview, invalidateReviewReads, patchReview, refreshReview, reviewOf, updateReviewForm } from "./state";
 import { beginOpening, clearOpening, prRun, type OpeningInput } from "./opening";
 import { STOP_WAIT, STOP_POLL, STOP_READ_FLOOR } from "./constants";
-import { prepareTaskForm,publishTask } from "../delivery";
+import { cancelOpenWait, prepareTaskForm, publishTask } from "../delivery";
 import type { PrForm } from "../delivery";
 
 function reviewOpening(form: PrForm | undefined, source: Snapshot) {
@@ -24,7 +24,7 @@ async function action(scope: Scope, operation: Operation, work: (snapshot: Snaps
   catch (error) {
     patchReview(scope.lane, snapshot, { error: { action: operation, message: MESSAGES[operation], details: error instanceof Error ? error.message : String(error) } });
     return false;
-  } finally { patchReview(scope.lane, snapshot, { operation: undefined }); }
+  } finally { patchReview(scope.lane, snapshot, { operation: undefined, waiting: undefined }); }
 }
 
 /** Re-running uses the person's current form, not an earlier review's frozen opening metadata. */
@@ -107,18 +107,27 @@ export function sendFindings(lane: string, ep: Endpoint, wt: string | undefined,
   });
 }
 
+/** Ends an Open that is still waiting for the checkout. The Open's own poll then sees the
+ *  receipt stopped and returns with nothing drawn as an error. */
+export async function cancelOpening(lane: string, ep: Endpoint, wt?: string): Promise<boolean> {
+  const snapshot = entry({ lane, ep, wt }), wait = snapshot?.waiting;
+  if (!snapshot || !wait) return false;
+  try { await cancelOpenWait(ep, wait); return true; }
+  catch (error) { patchReview(lane, snapshot, { error: { action: "open", message: "Couldn’t cancel waiting.", details: error instanceof Error ? error.message : String(error) } }); return false; }
+}
+
 /** The backend also enforces stop/reconciliation, so legacy callers cannot bypass those rules. */
 export function openPullRequest(ep: Endpoint, wt: string | undefined, opening: OpeningInput, lane?: string): Promise<boolean> {
   if (!lane) return Promise.resolve(beginOpening(ep, wt, opening));
   const scope = { lane, ep, wt };
-  return action(scope, "open", async () => {
+  return action(scope, "open", async (snapshot) => {
     if (!await refresh(scope)) return false;
     const current = entry(scope);
     if (!current || !await settled(scope, current.review)) return false;
     const ready = entry(scope);
     if (!ready) return false;
     const prepared = await prepareTaskForm(ep, lane);
-    if (prepared) return publishTask(ep, lane, prepared);
+    if (prepared) return publishTask(ep, lane, prepared, (waiting) => patchReview(lane, snapshot, { waiting }));
     return beginOpening(ep, wt, { ...opening, body: opening.body ?? ready.review?.opening.body, title: ready.form.title, draft: ready.form.draft, head: opening.head ?? (ready.head || undefined), branch: opening.branch ?? (ready.target?.branch || undefined), base: opening.base ?? ready.target?.base });
   });
 }

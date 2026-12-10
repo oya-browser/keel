@@ -42,6 +42,27 @@ pub(crate) fn capture(checkout: &Utf8Path) -> Result<CheckoutIdentity, String> {
     Ok(CheckoutIdentity { head, tree })
 }
 
+/// What moved in a checkout since `old` was captured, in words that say what to do about it.
+/// One sentence for both places a publish compares fingerprints, so the two cannot drift.
+pub(crate) fn changed(old: &CheckoutIdentity, now: &CheckoutIdentity) -> String {
+    let short = |sha: &str| sha.chars().take(SHORT_SHA).collect::<String>();
+    if old.head != now.head {
+        return format!(
+            "The turn added commit {} after {} was captured. Nothing was opened. Review again, \
+             or open the pull request again to publish {}.",
+            short(&now.head),
+            short(&old.head),
+            short(&now.head)
+        );
+    }
+    format!(
+        "Files changed in the checkout after {} was captured. Nothing was opened. Commit them, \
+         then open the pull request again.",
+        short(&old.head)
+    )
+}
+const SHORT_SHA: usize = 7;
+
 /// Launch input is frozen independently of random server identities so identical retries remain identical.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]

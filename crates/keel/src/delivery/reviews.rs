@@ -62,7 +62,8 @@ pub(crate) fn persist_review(
             )
         });
         merge(record, review);
-        record.revision = record.revision.saturating_add(1);
+        // No revision bump: it guards the person's edits, and a review stopping moved it under
+        // the Open that stopped it ("Task changed. Refresh before capturing publication.").
         record.updated_at = SystemClock.now();
         Ok(())
     })?;

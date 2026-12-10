@@ -17,10 +17,13 @@ pub(crate) fn capture(
     form: PrForm,
 ) -> Result<PublicationIntent, String> {
     let repo = Utf8Path::new(&owner.checkout);
-    if crate::delivery::capture(repo)? != identity {
-        return Err("Checkout changed. Refresh before publishing.".into());
-    }
+    // The precheck first: "there are uncommitted changes" says what to do, where a changed
+    // fingerprint only says that something moved.
     let branch = super::precheck(repo, &form.base)?;
+    let now = crate::delivery::capture(repo)?;
+    if now != identity {
+        return Err(crate::delivery::changed(&identity, &now));
+    }
     let hosting = repository::capture(&mut |program, args| github::command(repo, program, args))?;
     Ok(PublicationIntent {
         id: crate::delivery::operation_id().map_err(|e| e.message().to_string())?,
@@ -40,17 +43,18 @@ pub(crate) fn capture(
 pub(crate) async fn publish(
     state: Arc<AppState>,
     intent: PublicationIntent,
+    receipt: String,
 ) -> Result<(String, String), String> {
     let repo = camino::Utf8PathBuf::from(&intent.owner.checkout);
-    let (s, r) = (state.clone(), repo.clone());
-    let _held = crate::serve::in_blocking(move || {
-        crate::tasks::guard(&s.repo(), &intent.owner.lane, &r)?;
-        let key = format!("keel:pr:{r}");
-        let token = s
-            .reserve_checkout(&key, &r)
-            .map_err(crate::checkout_activity::for_pr)?;
-        Ok::<_, String>(Held::new(s, key, token))
-    })
+    let (s, r, lane) = (state.clone(), repo.clone(), intent.owner.lane.clone());
+    crate::serve::in_blocking(move || crate::tasks::guard(&s.repo(), &lane, &r)).await?;
+    // Held from here to the end of the push: a turn starting now waits for it, not the reverse.
+    let _held: Held = super::wait::reserve_when_free(
+        state.clone(),
+        repo.clone(),
+        format!("keel:pr:{repo}"),
+        receipt,
+    )
     .await?;
     crate::prereview::cancel_for_open(&repo).await?;
     crate::serve::in_blocking(move || {

@@ -11,6 +11,9 @@ export function requestId(scope: string, input: unknown) {
   if (!requests.has(key)) { requests.set(key, crypto.randomUUID()); try { localStorage.setItem(SAVED, JSON.stringify(Object.fromEntries(requests))); } catch { /* Keep the live request. */ } }
   return requests.get(key)!;
 }
+/** Phases after which the same click must make a new request: reusing the id would read the
+ *  old ending back at once. `unconfirmed` keeps its id, because a retry reconciles the frozen PR. */
+export const ENDED_WITHOUT_EFFECT = ["failed", "failed_before_acceptance", "stopped", "interrupted"];
 /** A confirmed repeatable action may obtain a fresh ID on the person's next request. */
 export function forgetRequest(id: string) {
   for (const [key, value] of requests) if (value === id) requests.delete(key);
@@ -25,10 +28,10 @@ export async function mutateTask<T>(ep: Endpoint, view: TaskView, path: string, 
   const result = await post<T>(ep, `/api/tasks/${encodeURIComponent(view.record.task)}/${path}`, input); deliveryChanged(ep); return result;
 }
 /** Watches only one named operation while active, independently of tab remounts. */
-export async function watchReceipt(ep: Endpoint, id: string, lane?: string): Promise<Receipt> {
-  let receipt = await receiptStatus(ep, id);
+export async function watchReceipt(ep: Endpoint, id: string, lane?: string, seen?: (receipt: Receipt) => void): Promise<Receipt> {
+  let receipt = await receiptStatus(ep, id); seen?.(receipt);
   while (["reserved", "preparing", "running", "accepted", "stopping"].includes(receipt.phase)) {
-    await new Promise((resolve) => setTimeout(resolve, 1000)); receipt = await receiptStatus(ep, id); deliveryChanged(ep);
+    await new Promise((resolve) => setTimeout(resolve, 1000)); receipt = await receiptStatus(ep, id); seen?.(receipt); deliveryChanged(ep);
   }
   if (lane) await refreshDelivery(ep, lane); return receipt;
 }

@@ -4,6 +4,7 @@ mod github;
 mod opening;
 mod repository;
 mod target;
+pub(crate) mod wait;
 pub(crate) use delivery::{capture as capture_delivery, publish as publish_delivery};
 pub(crate) use github::TITLE_LIMIT;
 pub use opening::create;

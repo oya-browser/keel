@@ -1048,6 +1048,10 @@ async fn serve(state: AppState, port: u16) -> Result<()> {
             axum::routing::post(crate::delivery::retry_publication),
         )
         .route(
+            "/api/tasks/{id}/publication/{receipt}/cancel",
+            axum::routing::post(crate::delivery::cancel_publication),
+        )
+        .route(
             "/api/delivery/schedules",
             axum::routing::get(crate::delivery::schedules).post(crate::delivery::save_schedule),
         )

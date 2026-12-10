@@ -177,7 +177,7 @@ fn a_changed_head_cannot_create_a_pr_for_a_different_commit() {
     )
     .err()
     .unwrap();
-    assert!(error.contains("branch changed"));
+    assert!(error.contains("branch moved"), "{error}");
     assert_eq!(pushed[2], format!("{}:refs/heads/feature", target.sha));
 }
 
@@ -292,7 +292,7 @@ fn a_retry_after_checkout_moves_recovers_the_existing_link_before_refusing_a_pus
     )
     .err()
     .unwrap();
-    assert!(error.contains("branch changed"));
+    assert!(error.contains("branch moved"), "{error}");
 }
 
 #[test]

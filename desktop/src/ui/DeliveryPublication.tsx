@@ -2,15 +2,16 @@
 import { useEffect, useState } from "react";
 import { post, type Endpoint } from "../api";
 import { useStore } from "../store";
-import { PR_TITLE_LIMIT, usePrDraft, editPrDraft, savedPrDraft, mutateTask, requestId, watchReceipt, refreshDelivery,publicationReceipt, type TaskView, type Receipt, type PrForm } from "../delivery";
+import { PR_TITLE_LIMIT, usePrDraft, editPrDraft, savedPrDraft, mutateTask, requestId, forgetRequest, watchReceipt, refreshDelivery,publicationReceipt, cancelOpenWait, type TaskView, type Receipt, type PrForm, type OpenWait } from "../delivery";
+import { ENDED_WITHOUT_EFFECT } from "../delivery/actions";
 import { startReview, useReview } from "../prereview";
-import { PreReview } from "./PreReview";
+import { PreReview, holderWords } from "./PreReview";
 
 /** Source and factual verification are seeded once; later review reads cannot overwrite edits. */
 export function DeliveryPublication({ ep, lane, view }: { ep: Endpoint; lane: string; view: TaskView }) {
   const record = view.record, checkout = (view.owner ?? record.owner).checkout, wt = view.owner?.wt ?? undefined;
   const draft = usePrDraft(record.task, checkout, record.form), form = draft.form;
-  const [error, setError] = useState(""), [busy, setBusy] = useState(""), [receipt, setReceipt] = useState<Receipt>();
+  const [error, setError] = useState(""), [busy, setBusy] = useState(""), [receipt, setReceipt] = useState<Receipt>(), [wait, setWait] = useState<OpenWait>();
   const review = useReview(lane, ep, wt), running = useStore((s) => s.lanes[lane]?.running);
   const unavailable = !!view.owner_error || !!view.control_error;
   const observed=publicationReceipt(receipt,view.operations);
@@ -20,8 +21,13 @@ export function DeliveryPublication({ ep, lane, view }: { ep: Endpoint; lane: st
   async function publish() {
     if (!view.owner || !view.identity) return;
     const input = { revision: record.revision, owner: view.owner, identity: view.identity, form }, id = requestId(`publish:${record.task}`, input);
-    const receipt = await mutateTask<Receipt>(ep, view, "publication", { receipt: id, ...input }); setReceipt(receipt); setReceipt(await watchReceipt(ep, id, lane));
+    const receipt = await mutateTask<Receipt>(ep, view, "publication", { receipt: id, ...input }); setReceipt(receipt);
+    let ended: Receipt;
+    try { ended = await watchReceipt(ep, id, lane, (seen) => setWait(seen.waiting ? { task: record.task, receipt: id, waiting: seen.waiting } : undefined)); }
+    finally { setWait(undefined); }
+    setReceipt(ended); if (ENDED_WITHOUT_EFFECT.includes(ended.phase)) forgetRequest(id);
   }
+  const title = (id: string) => useStore.getState().lanes[id]?.title;
   const edit = (patch: Partial<typeof form>) => editPrDraft(record.task, checkout, { ...form, ...patch });
   return <section className="delivery-publication" aria-label="Pull request"><details className="delivery-section" open={!!record.publication}><summary>Pull request <span className="mono">{record.branch || "task branch"} → {form.base || record.base}</span></summary>
     <label>Title<input className="field" maxLength={PR_TITLE_LIMIT} value={form.title} onChange={(event) => edit({ title: event.target.value })} aria-label="Pull request title" /></label><label>Body<textarea className="field delivery-pr-body" value={form.body} onChange={(event) => edit({ body: event.target.value })} aria-label="Pull request body" /></label>
@@ -31,12 +37,12 @@ export function DeliveryPublication({ ep, lane, view }: { ep: Endpoint; lane: st
     <SavedAdvisory view={view} />
     <PublicationResult view={view} />
     </details>
-    {busy && <p role="status">{busy}</p>}{observed && <p role="status">Publication: {observed.phase}{observed.error && ` · ${observed.error}`}</p>}{error && <p className="error" role="alert">{error}</p>}
+    {wait ? <p role="status">Opens when {holderWords(wait.waiting, lane, title)} finishes. <button className="link" onClick={() => void cancelOpenWait(ep, wait).catch((e) => setError(String(e)))}>Cancel</button></p> : busy && <p role="status">{busy}</p>}{observed && <p role="status">Publication: {observed.phase}{observed.error && ` · ${observed.error}`}</p>}{error && <p className="error" role="alert">{error}</p>}
   </section>;
 }
 
 function PublicationControls({ busy, unavailable, dirty, running, reviewPending, view, form, save, review, publish }: { busy: string; unavailable: boolean; dirty: boolean; running: boolean; reviewPending: boolean; view: TaskView; form: PrForm; save: () => Promise<void>; review: () => Promise<void>; publish: () => Promise<void> }) {
-  return <><div className="actions"><button disabled={!!busy || unavailable || !dirty} onClick={() => void save()}>Save draft</button><button disabled={!!busy || unavailable || running || reviewPending} onClick={() => void review()}>Review branch</button><button className="primary" disabled={!!busy || unavailable || running || !view.identity || !form.seeded} onClick={() => void publish()}>{busy === "Publishing…" ? busy : view.record.publication?.url ? "Update pull request" : "Publish captured commit"}</button></div><p className="small muted">Publication captures commit {view.identity?.head.slice(0,12) ?? "unavailable"}. Current checks: {view.checks_current ? view.record.checks.at(-1)?.status : "unconfirmed or historical"}. {view.record.corrections.filter((c) => c.resolution === "unresolved").length} unresolved corrections.</p></>;
+  return <><div className="actions"><button disabled={!!busy || unavailable || !dirty} onClick={() => void save()}>Save draft</button><button disabled={!!busy || unavailable || running || reviewPending} onClick={() => void review()}>Review branch</button><button className="primary" disabled={!!busy || unavailable || !view.identity || !form.seeded} onClick={() => void publish()}>{busy === "Publishing…" ? busy : view.record.publication?.url ? "Update pull request" : "Publish captured commit"}</button></div><p className="small muted">Publication captures commit {view.identity?.head.slice(0,12) ?? "unavailable"}. Current checks: {view.checks_current ? view.record.checks.at(-1)?.status : "unconfirmed or historical"}. {view.record.corrections.filter((c) => c.resolution === "unresolved").length} unresolved corrections.</p></>;
 }
 function PublicationResult({ view }: { view: TaskView }) {
   const publication = view.record.publication;

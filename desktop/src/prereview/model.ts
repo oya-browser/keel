@@ -60,6 +60,8 @@ export interface Snapshot extends Seen {
   operation?: Operation;
   error?: ReviewError;
   delivery?: { id: string; state: "sent" | "queued" };
+  /** An Open waiting for the checkout's turn to end: who holds it, and how to cancel. */
+  waiting?: import("../delivery").OpenWait;
 }
 /** A captured endpoint and checkout prevent delayed work from retargeting another conversation. */
 export interface Scope { lane: string; ep: import("../api").Endpoint; wt?: string }
