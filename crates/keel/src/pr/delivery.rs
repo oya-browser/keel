@@ -57,7 +57,7 @@ pub(crate) async fn publish(
     )
     .await?;
     crate::prereview::cancel_for_open(&repo).await?;
-    crate::serve::in_blocking(move || {
+    let (url, head, record) = crate::serve::in_blocking(move || {
         let hosting =
             repository::capture(&mut |program, args| github::command(&repo, program, args))?;
         if hosting.base != intent.repository
@@ -92,7 +92,25 @@ pub(crate) async fn publish(
             &mut |_| {},
         )?;
         super::remember(&repo, &target.branch, &opened.url);
-        Ok((opened.url, opened.head))
+        let number = opened
+            .url
+            .rsplit('/')
+            .next()
+            .and_then(|n| n.parse::<u64>().ok());
+        let ours = github::to_record(&opened, &target.sha);
+        let record = number
+            .filter(|_| ours)
+            .map(|pr| (hosting.base, target.sha, pr));
+        Ok::<_, String>((opened.url, opened.head, record))
     })
-    .await
+    .await?;
+    // The team's "Oya Factory" check passes only for a push this computer reports. The older
+    // opening path always reported it and this one never did, so every pull request opened from
+    // a lane with a task failed the check while saying it was not pushed by Oya Factory.
+    if let Some((repository, sha, pr)) = record
+        && let Some(line) = crate::gateway::account::attest(&repository, &sha, pr).await
+    {
+        tracing::info!("team check: {line}");
+    }
+    Ok((url, head))
 }
