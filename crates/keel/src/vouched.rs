@@ -441,7 +441,9 @@ mod tests {
         keep_out_of_git(&root, ".claude/settings.local.json").unwrap();
         keep_out_of_git(&root, ".claude/settings.local.json").unwrap();
         let exclude = std::fs::read_to_string(root.join(".git/info/exclude")).unwrap();
-        let lines = exclude.lines().filter(|l| *l == "/.claude/settings.local.json");
+        let lines = exclude
+            .lines()
+            .filter(|l| *l == "/.claude/settings.local.json");
         assert_eq!(lines.count(), 1);
         let ignored = ["check-ignore", "-q", ".claude/settings.local.json"];
         assert!(crate::git::read(&root, &ignored).is_some());

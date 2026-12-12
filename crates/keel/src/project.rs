@@ -284,9 +284,11 @@ mod tests {
     fn a_scaffold_with_broken_git_still_creates_its_files() {
         let failing: [fn(&Utf8Path) -> std::io::Result<std::process::Output>; 2] = [
             |_| Err(std::io::Error::from(std::io::ErrorKind::NotFound)),
-            |_| {
-                let mut git = crate::git::command(Utf8Path::new("/"));
-                git.args(["init", "--quiet", "/dev/null/x"]);
+            // A git that runs and says no, on every OS: `/dev/null/x` is a path git can make on
+            // Windows, and that stand-in passed there.
+            |root| {
+                let mut git = crate::git::command(root);
+                git.arg("no-such-command");
                 crate::git::output(git)
             },
         ];
