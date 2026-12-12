@@ -4,6 +4,7 @@
 import { useEffect, useState } from "react";
 import { get, type Endpoint } from "./api";
 import { useStore } from "./store";
+import { SKILLS_CHANGED } from "./setup";
 
 export interface CatalogSkill {
   id: string;
@@ -22,8 +23,7 @@ export interface CatalogPlugin {
   reason?: string | null;
 }
 
-/// Fired after a skill or plugin is added or removed, so every reader reads again.
-export const SKILLS_CHANGED = "keel:skills-changed";
+export { SKILLS_CHANGED } from "./setup";
 
 /// The recommended skills a catalog says this project lacks.
 export const missing = (catalog: CatalogSkill[]) => catalog.filter((c) => c.recommended && !c.present);

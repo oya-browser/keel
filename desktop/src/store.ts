@@ -4,7 +4,7 @@
 // streamed token re-renders the one block it landed in. Updates arrive one batch per frame from
 // the stream worker, never one per event.
 
-import { readSetup, readSetupRecord, type Readiness, type SetupRecord, type Warning } from "./setup";
+import { readSetup, readSetupRecord, SKILLS_CHANGED, type Readiness, type SetupRecord, type Warning } from "./setup";
 import { childScope, disconnectedChildren, type ChildSnapshot } from "./subagents";
 import { create } from "zustand";
 import { invoke } from "@tauri-apps/api/core";
@@ -604,6 +604,8 @@ export const useStore = create<State>()((set, getState, api) => {
     "setup.changed": (path, _ep, data) => {
       const d = (data as { data?: SetupRecord })?.data;
       if (d) set((s) => ({ setupRun: { ...s.setupRun, [path]: d } }));
+      // A run that ended may have installed plugins or skills: every count of what is missing reads again.
+      if (d && (d.phase === "done" || d.phase === "failed")) window.dispatchEvent(new Event(SKILLS_CHANGED));
     },
     connected: (path, ep) => {
       void refreshDelivery(ep);

@@ -21,11 +21,12 @@ const REASON_ICON: Record<string, IconName> = { input: "hand", error: "x-circle"
 
 /** A primitive selector keeps streaming text in other lanes from rerendering the entry. */
 export function AttentionButton({ open }: { open: () => void }) {
-  const liveSignature = useStore((state) => JSON.stringify(attentionItems(state).map((item) => item.lane))), saved = useSavedItems();
-  const live: string[] = JSON.parse(liveSignature);
-  const count = live.length + saved.filter((item) => !live.some((lane) => item.lanes.includes(lane))).length;
+  const liveSignature = useStore((state) => JSON.stringify(attentionItems(state))), saved = useSavedItems();
+  const order = useStore((state) => state.order);
+  // The rows the dialog draws, counted the same way, so the badge and the list cannot disagree.
+  const count = orderAttention(JSON.parse(liveSignature) as AttentionItem[], saved, order).length;
   return <button className="attention-entry" onClick={open} aria-haspopup="dialog" aria-label={`Attention · ${count} ${saved.length ? "items" : count === 1 ? "lane" : "lanes"}`}>
-    <Icon name="list" size={16} /><span>Attention</span><span className="attention-count">{count}</span>
+    <Icon name="list" size={16} /><span>Attention</span>{count > 0 && <span className="attention-count">{count}</span>}
   </button>;
 }
 

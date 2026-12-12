@@ -4,7 +4,9 @@
 .sidebar-nav { display: flex; flex-direction: column; gap: 1px; margin: 0 10px 8px; padding-bottom: 8px; box-shadow: 0 1px 0 var(--hairline); }
 .sidebar-nav > .attention-entry { width: 100%; height: 30px; padding: 0 8px; border-radius: var(--r-sm); }
 .attention-entry kbd.attention-count { background: none; box-shadow: none; color: var(--faint); font: 450 var(--t-small) var(--font); padding: 0; }
+/* A count is a badge, as in Slack: a filled pill, shown only when there is something to count. */
 .attention-entry .attention-count { margin-left: auto; font-variant-numeric: tabular-nums; }
+.attention-entry span.attention-count { min-width: 20px; height: 20px; padding: 0 6px; border-radius: 10px; display: inline-flex; align-items: center; justify-content: center; background: var(--accent); color: var(--on-accent); font: 650 .75rem/1 var(--font); }
 .statusbar > .attention-entry { flex: none; font-size: .875rem; min-height: 32px; }
 .attention-entry:hover { background: var(--hover); color: var(--text); }
 .dialog-backdrop:has(.attention-content), .dialog:has(.attention-content) { animation: none; }
@@ -51,7 +53,7 @@
 }
 
 /* A recommendation reads as an offer: the accent on the count, nothing louder. */
-.recommended-entry .attention-count { color: var(--accent); font-weight: 600; }
+.recommended-entry .attention-count { font-weight: 650; }
 /* The Recommended dialog: one row per skill or plugin, its why, and its own Install. */
 /* The dialog is widened for it, as the other wide dialogs are. A minimum width on the content
    instead pushed Install and Done outside the dialog's own box. */

@@ -16,6 +16,11 @@ export interface SetupRecord {
   at: number;
 }
 
+/// Fired after a skill or plugin is added or removed — by a click, or by the automatic setup —
+/// so every reader of "what this project has" reads again. The sidebar's Recommended count read
+/// once at open and went on counting the plugins setup had installed since: 8 beside a dialog of 2.
+export const SKILLS_CHANGED = "keel:skills-changed";
+
 export const readSetupRecord = (ep: Endpoint) => get<SetupRecord>(ep, "/api/setup");
 
 /// Whether the record carries anything a person would want to see: a run, a wait, a result.
