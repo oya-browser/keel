@@ -101,6 +101,10 @@ async fn live_form_fills_from_one_read() {
 #[path = "local_recovery_tests.rs"]
 mod recovery;
 
+#[cfg(target_os = "macos")]
+#[path = "local_provider_tests.rs"]
+pub(crate) mod providers;
+
 mod retirement {
     use super::super::*;
     use axum::{Json, extract::State, routing::post};
@@ -139,9 +143,13 @@ mod retirement {
     }
     async fn rpc(
         State(state): State<Arc<Fixture>>,
+        headers: axum::http::HeaderMap,
         Json(message): Json<serde_json::Value>,
     ) -> ([(&'static str, &'static str); 1], Json<serde_json::Value>) {
         state.requests.fetch_add(1, Ordering::SeqCst);
+        if headers["authorization"] == "OyaKeel" {
+            assert_eq!(headers["oya-keel-challenge"], "a".repeat(64));
+        }
         let result = if message["method"] == "tools/list" {
             let tools = if state.fail_init {
                 vec![]
@@ -194,7 +202,12 @@ mod retirement {
             steps: Default::default(),
         });
         let app = axum::Router::new()
-            .route("/mcp", post(rpc).delete(deleted))
+            .route(
+                "/mcp",
+                post(rpc)
+                    .delete(deleted)
+                    .head(|| async { [("oya-keel-challenge", "a".repeat(64))] }),
+            )
             .with_state(state.clone());
         let server = tokio::spawn(async move {
             axum::serve(listener, app).await.unwrap();
@@ -209,7 +222,7 @@ mod retirement {
         state.steps.lock().unwrap().extend(steps);
         (client, state, server)
     }
-    async fn assert_closed(state: &Fixture) {
+    pub(super) async fn assert_closed(state: &Fixture) {
         tokio::time::timeout(std::time::Duration::from_secs(5), state.closed.notified())
             .await
             .unwrap();

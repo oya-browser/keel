@@ -55,10 +55,13 @@ export function LocalOyaView({ state }: { state: State }) {
   const value = state.value;
   if (!value || value.effective.backend !== "local_oya") return null;
   return <div className="preview browser local-oya">
-    <div className="browser-status idle"><span className="browser-status-text">{value.connection_message}</span><BrowseIn state={state} /></div>
+    <BrowseIn state={state} />
     <h2>This lane browses in your Oya Browser</h2>
+    <p className="local-connection" role="status">{value.connection_message}</p>
     <p>{value.effective.url ?? "The agent hasn't opened a page yet."}</p>
-    <div className="handoff-actions"><button disabled={!value.effective.url || state.busy} onClick={() => void state.show()}>Show in Oya</button><button disabled={state.busy} onClick={() => void state.reconnect()}>Retry connection</button></div>
+    <div className="handoff-actions"><button disabled={!value.effective.url || state.busy} onClick={() => void state.show()}>Show in Oya</button>
+      {value.connection_state === "unavailable" && value.installation && <button disabled={state.busy} onClick={() => void state.reconnect()}>Retry connection</button>}
+    </div>
     {state.error && <p className="error" role="alert">{state.error}</p>}
   </div>;
 }

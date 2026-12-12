@@ -4,6 +4,9 @@ import { get, post, type Endpoint } from "./api";
 import { projectScratch } from "./project-creation";
 import { useStore } from "./store";
 
+/** Only refresh while the page lock hid the final status from a passive check. */
+const BUSY_REFRESH_MS = 1000;
+
 export type BrowserBackend = "embedded" | "local_oya";
 /** The card that asks where a lane browses (`approve::BROWSER_CHOICE`), held on the agent's first browser step. */
 export const BROWSER_CHOICE = "BrowserChoice";
@@ -42,6 +45,12 @@ export function useBrowserPreference(lane?: string) {
     finally { setBusy(false); }
   }, [ep, lane]);
   useEffect(() => { void refresh(); }, [refresh, revision]);
+  useEffect(() => {
+    if (busy || value?.connection_state !== "busy") return;
+    const timer = setTimeout(() => void refresh(), BUSY_REFRESH_MS);
+    return () => clearTimeout(timer);
+  }, [busy, value, refresh]);
+
   /** The device setting: `null` is "Ask each lane", otherwise "Always …". */
   async function save(selected: BrowserBackend | null) {
     if (!ep || !value) return;

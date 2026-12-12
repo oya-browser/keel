@@ -163,25 +163,82 @@ async fn run(binding: Arc<Binding>, op: Op, agent: bool) -> Result<super::Output
     if agent && super::drive::driven(&binding.lane) {
         return Err(super::drive::DRIVEN.into());
     }
-    if !page.connected() {
-        let project = binding.project.clone();
-        let connection = crate::serve::in_blocking(move || {
-            let installation = detection::installed()?.ok_or(
-                "Your selected Oya Browser is no longer available. Check Browser settings.",
-            )?;
-            connection::discover(&project, &installation)
-        })
-        .await?;
-        page.connect(connection::Client::new(connection)?).await?;
-    }
     let navigated = matches!(&op, Op::Open { .. });
-    let result = page.run(op).await;
-    drop(page);
     if navigated {
+        page.retire_stale().await;
+    }
+    if !page.connected() {
+        if !agent || !navigated {
+            return Err(
+                "Open a page with browser_open to connect this lane to Oya Browser.".into(),
+            );
+        }
+        if let Err(error) = connect(&binding, &mut page).await {
+            drop(page);
+            changed(&binding.lane);
+            return Err(error);
+        }
+    }
+    check_owner(&binding, agent)?;
+    let result = page.run(op).await;
+    let disconnected = !page.connected();
+    drop(page);
+    if navigated || disconnected {
         changed(&binding.lane);
     }
     result
 }
+/// The lane may have been replaced or handed to the person during startup.
+fn check_owner(binding: &Binding, agent: bool) -> Result<(), String> {
+    if id(&binding.lane).as_deref() != Some(&binding.id) {
+        return Err("This lane’s browser session has ended.".into());
+    }
+    if agent && super::drive::driven(&binding.lane) {
+        return Err(super::drive::DRIVEN.into());
+    }
+    Ok(())
+}
+
+/// Only an explicit retry or an open in a selected local lane can start Oya.
+pub(super) async fn connect(binding: &Binding, page: &mut Page) -> Result<(), String> {
+    check_owner(binding, true)?;
+    changed(&binding.lane);
+    let result = establish(binding, page).await;
+    if let Err(why) = &result {
+        page.reset();
+        page.connection_error = Some(why.clone());
+    }
+    result
+}
+
+/// Verify the binding and selection again after discovery and the MCP handshake.
+async fn establish(binding: &Binding, page: &mut Page) -> Result<(), String> {
+    let (project, lane) = (binding.project.clone(), binding.lane.clone());
+    #[cfg(all(test, target_os = "macos"))]
+    if let Ok(client) = super::local::DISCOVERY.try_with(|clients| clients.borrow_mut().pop_front())
+    {
+        return page.connect(client.expect("unexpected discovery")).await;
+    }
+    let (cancel, _held) = tokio::sync::oneshot::channel::<()>();
+    let connection = crate::serve::in_blocking(move || {
+        let installation = detection::installed()?.ok_or("Oya Browser is no longer installed.")?;
+        if preference::resolve(&project, &lane)? != Some(Backend::LocalOya) {
+            return Err("The browser selected for this lane changed.".into());
+        }
+        connection::discover_while(&project, &installation, || !cancel.is_closed())
+    })
+    .await?;
+    check_owner(binding, true)?;
+    page.connect(connection::Client::new(connection)?).await?;
+    let (project, lane) = (binding.project.clone(), binding.lane.clone());
+    if crate::serve::in_blocking(move || preference::resolve(&project, &lane)).await?
+        != Some(Backend::LocalOya)
+    {
+        return Err("The browser selected for this lane changed.".into());
+    }
+    check_owner(binding, true)
+}
+
 /// What the Browser tab shows for a lane: the browser its next call would use — `None` when it
 /// has not chosen and will ask — and whether that is the lane's own choice or the device's.
 #[derive(Serialize)]

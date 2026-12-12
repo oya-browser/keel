@@ -18,6 +18,8 @@ impl Selection {
 #[derive(Default)]
 pub(super) struct Page {
     client: Option<Client>,
+    /// Passive Browser tab status never starts a new MCP session.
+    pub connection_error: Option<String>,
     tab: Option<u64>,
     pub url: Option<String>,
     analyzed: bool,
@@ -32,6 +34,7 @@ impl Page {
         {
             runtime.spawn(client.close());
         }
+        self.connection_error = None;
         self.clear_tab();
     }
     /// Forget only the closed page; the authenticated session still owns any replacement tab.
@@ -59,6 +62,14 @@ impl Page {
     }
     pub fn connected(&self) -> bool {
         self.client.is_some()
+    }
+    /// Preflight only a fresh open. A dispatch already sent to Oya is never retried.
+    pub async fn retire_stale(&mut self) {
+        if let Some(client) = &self.client
+            && client.ownership().await.err().as_deref() == Some(super::connection::RESTARTED)
+        {
+            self.reset();
+        }
     }
     pub async fn connect(&mut self, client: Client) -> Result<(), String> {
         self.reset();
@@ -194,7 +205,9 @@ impl Page {
     }
     async fn perform(&mut self, op: Op) -> Result<String, String> {
         if self.client.is_none() {
-            return Err("Local Oya is not connected. Use Retry connection in Browser settings; Keel did not switch browsers.".into());
+            return Err(
+                "Local Oya is not connected. Open a page with browser_open to reconnect.".into(),
+            );
         }
         if let Op::Open { url } = op {
             return self.open(url).await;
@@ -301,7 +314,7 @@ impl Page {
         let client = self
             .client
             .as_ref()
-            .ok_or("Local Oya is not connected. Retry connection in Browser settings.")?;
+            .ok_or("Local Oya is not connected. Open a page with browser_open to reconnect.")?;
         if !client.supports("screenshot") {
             return Err(
                 "This Oya version cannot capture screenshots. Update Oya and retry.".into(),
@@ -323,7 +336,7 @@ impl Page {
         let client = self
             .client
             .as_mut()
-            .ok_or("Local Oya is not connected. Retry connection in Browser settings.")?;
+            .ok_or("Local Oya is not connected. Open a page with browser_open to reconnect.")?;
         for key in keys {
             client.tool("press_key", json!({ "key": key })).await?;
         }
@@ -369,3 +382,6 @@ fn read_survives_typing(submit: bool) -> bool {
 #[cfg(test)]
 #[path = "local_tests.rs"]
 mod tests;
+
+#[cfg(all(test, target_os = "macos"))]
+pub(super) use tests::providers::DISCOVERY;

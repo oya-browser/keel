@@ -563,8 +563,89 @@ mod tests {
 }
 
 #[cfg(test)]
-mod browser_gate_tests {
+pub(crate) mod browser_gate_tests {
     use super::*;
+
+    /// Read the exact address each provider receives, without starting any provider CLI.
+    pub(crate) fn provider_query(provider: &str, lane: &str, terminal: bool) -> McpQuery {
+        const PORT: u16 = 7777;
+        let address = match provider {
+            "claude" => {
+                let cfg: Value = serde_json::from_str(&config(PORT, Some(lane))).unwrap();
+                cfg["mcpServers"][SERVER]["url"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            }
+            "antigravity" => {
+                let dir = agy_dir(PORT, Some(lane), terminal).unwrap();
+                let bytes = std::fs::read(dir.join(".agents/mcp_config.json")).unwrap();
+                let cfg: Value = serde_json::from_slice(&bytes).unwrap();
+                cfg["mcpServers"][SERVER]["serverUrl"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            }
+            "codex" => codex_args_for(&[], PORT, Some(lane))
+                .into_iter()
+                .find_map(|arg| {
+                    arg.strip_prefix("mcp_servers.keel.url=")
+                        .map(|value| serde_json::from_str::<String>(value).unwrap())
+                })
+                .unwrap(),
+            _ => panic!("unknown fixture provider"),
+        };
+        let uri: axum::http::Uri = address.parse().unwrap();
+        assert_eq!(uri.scheme_str(), Some("http"));
+        assert_eq!(uri.host(), Some("127.0.0.1"));
+        assert_eq!(uri.port_u16(), Some(PORT));
+        assert_eq!(uri.path(), "/mcp");
+        let Query(query) = Query::<McpQuery>::try_from_uri(&uri).unwrap();
+        assert_eq!(query.lane.as_deref(), Some(lane));
+        assert!(query.binding.is_some());
+        assert_eq!(query.binding, crate::browser::binding_id(lane));
+        query
+    }
+
+    /// A provider cannot reuse the last conversation's address or consume its successor's approval.
+    #[tokio::test]
+    async fn provider_browser_urls_expire_when_the_lane_changes_sessions() {
+        let _guard = crate::approve::tests::lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let root = camino::Utf8Path::from_path(dir.path()).unwrap();
+        let state = Arc::new(AppState::new(root.to_owned()));
+        for provider in ["claude", "antigravity", "codex"] {
+            let lane = format!("stale-{provider}&test");
+            crate::browser::prepare(root, &lane, provider, "old", false).unwrap();
+            let queries = [false, true].map(|term| provider_query(provider, &lane, term));
+            crate::browser::prepare(root, &lane, provider, "new", false).unwrap();
+            let current = crate::browser::binding_id(&lane).unwrap();
+            for query in queries {
+                assert_ne!(query.binding.as_deref(), Some(current.as_str()));
+                let reply = provider_open(&state, query, "https://example.test/stale").await;
+                assert_eq!(reply["isError"], true);
+                assert_eq!(reply["structuredContent"]["identity"]["contacted"], false);
+                assert!(
+                    reply["structuredContent"]["text"]
+                        .as_str()
+                        .unwrap()
+                        .contains("expired")
+                );
+            }
+            crate::browser::release(&lane, Some(&current));
+        }
+    }
+
+    /// Exercise the MCP entry point, including the permission gate, with a finite fixture deadline.
+    pub(crate) async fn provider_open(state: &Arc<AppState>, query: McpQuery, url: &str) -> Value {
+        let request = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+            "params":{"name":"browser_open","arguments":{"url":url,"description":"provider fixture"}}});
+        let call = post(State(state.clone()), Query(query), Json(request));
+        let (_, _, Json(reply)) = tokio::time::timeout(std::time::Duration::from_secs(5), call)
+            .await
+            .unwrap();
+        reply["result"].clone()
+    }
 
     /// Codex gets Keel's server — Codex's own approval off for it, its timeout past a card's wait —
     /// and loses every browser it has by the rule Claude's hook uses, and nothing else.

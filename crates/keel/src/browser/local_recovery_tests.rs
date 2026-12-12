@@ -227,3 +227,46 @@ async fn first_open_creates_a_tab_and_repeat_open_navigates_the_same_owned_tab()
     assert_consumed(&state);
     server.abort();
 }
+
+#[tokio::test]
+async fn fresh_open_can_retire_a_restarted_listener_before_any_page_action() {
+    let (mut page, state, server) = owned_page(vec![]).await;
+    page.retire_stale().await;
+    assert_eq!(page.tab, Some(OLD_TAB));
+    page.client.as_mut().unwrap().fixture_listener(|_, _| Ok(0));
+    page.retire_stale().await;
+    assert!(!page.connected());
+    assert_cleared(&page);
+    assert_consumed(&state);
+    server.abort();
+
+    let (client, state, server) = scripted(vec![open_reply(NEW_TAB, NEW_URL)]).await;
+    page.connect(client).await.unwrap();
+    page.run(Op::Open {
+        url: NEW_URL.into(),
+    })
+    .await
+    .unwrap();
+    assert_eq!(page.tab, Some(NEW_TAB));
+    assert_consumed(&state);
+    server.abort();
+}
+
+#[tokio::test]
+async fn an_inconclusive_check_never_closes_a_live_session() {
+    let (mut page, state, server) = owned_page(vec![]).await;
+    page.client
+        .as_mut()
+        .unwrap()
+        .fixture_listener(|_, _| Err("timeout".into()));
+    page.retire_stale().await;
+    page.client
+        .as_mut()
+        .unwrap()
+        .fixture_listener(|_, _| Ok(std::process::id()));
+    page.retire_stale().await;
+    assert!(page.connected());
+    assert_eq!(page.tab, Some(OLD_TAB));
+    assert_consumed(&state);
+    server.abort();
+}

@@ -159,3 +159,86 @@ pub(super) fn listener(port: u16, installation: &Installation) -> Result<u32, St
         Ok(pid)
     }
 }
+
+/// Check the installed bundle before launch and dynamic code before trusting its listener.
+#[cfg(target_os = "macos")]
+fn signed(target: &str) -> Result<(), String> {
+    const REQUIREMENT: &str = r#"-R=anchor apple generic and certificate leaf[subject.OU] = "68267DX5UC" and identifier "ai.oya.browser""#;
+    let mut command = Command::new("/usr/bin/codesign");
+    command.args(["--verify", REQUIREMENT, target]);
+    output(command).map(|_| ()).map_err(|_| {
+        "Couldn’t verify Oya Browser. Install the signed Oya Browser update and try again.".into()
+    })
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn verify_pid(pid: u32) -> Result<(), String> {
+    signed(&pid.to_string())
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn launch_signed(app: &Installation, active: &dyn Fn() -> bool) -> Result<(), String> {
+    if !active() {
+        return Err("Browser connection cancelled.".into());
+    }
+    signed(&app.application)?;
+    if !active() {
+        return Err("Browser connection cancelled.".into());
+    }
+    let mut command = Command::new("/usr/bin/open");
+    command.args(["-g", &app.application]);
+    output(command)
+        .map(|_| ())
+        .map_err(|_| "Couldn’t start Oya Browser. Open it and try again.".into())
+}
+
+/// A failed process inspection is not proof that an old session has ended.
+#[cfg(target_os = "macos")]
+pub(super) fn exited(pid: u32) -> bool {
+    // SAFETY: zero sends no signal. Only ESRCH confirms that the pinned process is gone.
+    unsafe {
+        libc::kill(pid as i32, 0) != 0
+            && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+    }
+}
+
+/// Check the accepted socket, not just the listener that existed before connecting.
+#[cfg(target_os = "macos")]
+pub(super) fn peer(server: u16, client: u16, pid: u32) -> Result<(), String> {
+    let mut command = Command::new("/usr/sbin/lsof");
+    command.args([
+        "-nP",
+        "-a",
+        &format!("-iTCP@127.0.0.1:{client}"),
+        "-sTCP:ESTABLISHED",
+        "-Fpun",
+    ]);
+    let endpoint = format!("n127.0.0.1:{server}->127.0.0.1:{client}");
+    // SAFETY: geteuid reads the caller's identity without changing process state.
+    if !owns(&output(command)?, &endpoint, pid, unsafe {
+        libc::geteuid()
+    }) {
+        return Err("Oya Browser’s connection changed. No browser command was sent.".into());
+    }
+    verify_pid(pid)
+}
+
+#[cfg(target_os = "macos")]
+fn owns(list: &str, endpoint: &str, pid: u32, uid: u32) -> bool {
+    let mut owners = list
+        .split('p')
+        .filter(|s| s.lines().any(|line| line == endpoint));
+    let expected = format!("{pid}\nu{uid}\n");
+    owners.next().is_some_and(|s| s.starts_with(&expected)) && owners.next().is_none()
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn an_established_socket_must_match_the_pinned_listener_and_user() {
+    let endpoint = "n127.0.0.1:47321->127.0.0.1:51512";
+    let record = format!("p710\nu501\nf12\n{endpoint}\n");
+    assert!(owns(&record, endpoint, 710, 501));
+    assert!(!owns(&record, endpoint, 711, 501));
+    assert!(!owns(&record, endpoint, 710, 502));
+    assert!(!owns(&record.repeat(2), endpoint, 710, 501));
+}
