@@ -1951,6 +1951,17 @@ fn opencode_command(
     command
 }
 
+/// The overrides a trusted project's Codex starts with: never ask, no sandbox — the same reach a
+/// trusted Claude lane has. Global options, so they parse ahead of `resume <id>`.
+pub(crate) fn codex_trusted_args() -> [String; 4] {
+    [
+        "-c".into(),
+        r#"approval_policy="never""#.into(),
+        "-c".into(),
+        r#"sandbox_mode="danger-full-access""#.into(),
+    ]
+}
+
 /// Every agent Keel drives, by the name a request and a stored task carry. One list, because
 /// four copies of it each had to learn about a new agent separately.
 pub(crate) const PROVIDERS: &[&str] = &["claude", "codex", "antigravity", "opencode"];
@@ -2211,6 +2222,14 @@ pub(crate) fn interactive(
             // as global options, rather than trusting them to parse after `resume <id>`.
             let mut args = crate::askmcp::codex_args(cwd, port, lane)?;
             args.extend(crate::guidance::codex_args(repo, cwd));
+            // Trust means what it means for Claude: nothing asked. Claude's questions come to
+            // Keel's hook, where trust answers them; Codex asks in its own terminal, so a trusted
+            // project's Codex lane kept stopping on approvals Keel never saw. Read at launch —
+            // withdrawing trust applies to the next Codex this lane starts. Untrusted projects
+            // keep Codex's own prompts.
+            if crate::permissions::trusted(repo) {
+                args.extend(codex_trusted_args());
+            }
             if resume {
                 args.extend(["resume".into(), session.to_string()]);
             }
@@ -3370,5 +3389,19 @@ mod theme_tests {
         );
         assert_eq!(themed(settings.clone(), None), settings);
         assert_eq!(themed(settings.clone(), Some("\"},{\"x")), settings);
+    }
+}
+
+#[cfg(test)]
+mod codex_trust_tests {
+    /// A trusted project's Codex never asks and is not sandboxed — Codex's own config keys,
+    /// as `-c` pairs, which is the shape `codex` parses ahead of a subcommand.
+    #[test]
+    fn a_trusted_codex_asks_nothing() {
+        let args = super::codex_trusted_args();
+        assert_eq!(args[0], "-c");
+        assert_eq!(args[1], r#"approval_policy="never""#);
+        assert_eq!(args[2], "-c");
+        assert_eq!(args[3], r#"sandbox_mode="danger-full-access""#);
     }
 }
