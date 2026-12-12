@@ -1081,6 +1081,11 @@ pub async fn chat(
             camino::Utf8PathBuf::new()
         };
         // Keel's browser for a Codex turn, and the other browsers taken away for it.
+        // Installed first: the arguments below come from asking `codex mcp list`, which on a
+        // machine with no Codex failed the turn before the install further down could run.
+        if provider == "codex" && !install_missing(provider, &stopper, &lane, token, &tx).await {
+            return;
+        }
         let codex_mcp = if provider == "codex" {
             let (dir, lane) = (cwd.clone(), query.lane.clone());
             let made = crate::serve::blocking(

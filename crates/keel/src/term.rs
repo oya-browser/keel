@@ -1002,6 +1002,16 @@ fn pty_thread(
             // files noted and nothing committed. Refusing the second terminal outright blocked
             // every second lane in a project behind an idle prompt.
             let checkout = camino::Utf8PathBuf::from(cwd);
+            // Installed before its arguments are made, not after: Codex's arguments come from
+            // asking `codex mcp list` which servers to switch off, and with no `codex` that
+            // failed with "could not ask Codex which MCP servers it has (os error 2)" — the lane
+            // died on a step about browsers and the installer below it never ran.
+            if !install_first(
+                std::ffi::OsStr::new(crate::agent::program_of(&agent)),
+                &out,
+            ) {
+                return;
+            }
             match crate::agent::interactive(
                 &agent,
                 &repo,
@@ -1019,9 +1029,6 @@ fn pty_thread(
                         .and_then(|i| args.get_mut(i + 1))
                     {
                         *v = crate::agent::themed(std::mem::take(v), theme.as_deref());
-                    }
-                    if !install_first(&program, &out) {
-                        return;
                     }
                     // Resolved again: on Windows the program is the file it resolves to, which
                     // did not exist before the install.

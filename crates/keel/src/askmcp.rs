@@ -179,7 +179,12 @@ fn codex_servers(cwd: &camino::Utf8Path) -> Result<Vec<String>, String> {
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null());
-    let child = command.spawn().map_err(|e| format!("{CANNOT} ({e})"))?;
+    let child = command.spawn().map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => {
+            "Codex isn't installed on this computer, so the turn did not start.".to_string()
+        }
+        _ => format!("{CANNOT} ({e})"),
+    })?;
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let _ = tx.send(child.wait_with_output());
