@@ -6,5 +6,8 @@
         "repo": "anthropics/claude-plugins-official"
       }
     }
+  },
+  "enabledPlugins": {
+    "cloudflare@claude-plugins-official": true
   }
 }
