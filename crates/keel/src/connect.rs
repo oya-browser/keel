@@ -17,8 +17,8 @@ type ApiResult<T> = Result<Json<T>, (StatusCode, String)>;
 
 /// What to do when git is missing, in the words of the platform it is missing on.
 #[cfg(target_os = "macos")]
-const INSTALL_GIT: &str =
-    "Install the Command Line Tools (`xcode-select --install`), then try again.";
+const INSTALL_GIT: &str = "macOS is installing it now, in the Command Line Tools window it \
+                           opened. Choose this repository again when that finishes.";
 #[cfg(target_os = "windows")]
 const INSTALL_GIT: &str = "Install Git for Windows, then try again.";
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
@@ -151,7 +151,8 @@ pub async fn clone(
     // clone's half-finished error from Apple's stub.
     let path = tokio::task::spawn_blocking(move || {
         crate::git::available(&parent).map_err(|why| {
-            format!("Cloning needs git, and git isn't available. {INSTALL_GIT} (git: {why})")
+            crate::project::ask_for_git();
+            format!("Cloning needs git, and git isn't installed yet. {INSTALL_GIT} (git: {why})")
         })?;
         github::clone(&url, &parent, &name)
     })

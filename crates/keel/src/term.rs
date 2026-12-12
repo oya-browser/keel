@@ -1006,12 +1006,11 @@ fn pty_thread(
             // asking `codex mcp list` which servers to switch off, and with no `codex` that
             // failed with "could not ask Codex which MCP servers it has (os error 2)" — the lane
             // died on a step about browsers and the installer below it never ran.
-            if !install_first(
-                std::ffi::OsStr::new(crate::agent::program_of(&agent)),
-                &out,
-            ) {
+            if !install_first(std::ffi::OsStr::new(crate::agent::program_of(&agent)), &out) {
                 return;
             }
+            // A project made while git could not run gets its repository now that git does.
+            crate::project::init_owed(&repo);
             match crate::agent::interactive(
                 &agent,
                 &repo,

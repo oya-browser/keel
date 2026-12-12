@@ -23,6 +23,19 @@ const POLL: Duration = Duration::from_millis(200);
 /// connection, and past it the install is not going to finish while anyone is watching.
 const CEILING: Duration = Duration::from_secs(10 * 60);
 
+/// The Command Line Tools are Apple's download, hundreds of megabytes through Software Update, and
+/// a fresh Mac's first one is commonly past ten minutes.
+const GIT_CEILING: Duration = Duration::from_secs(45 * 60);
+
+/// Git on macOS: Apple's Command Line Tools, installed by Apple's own dialog.
+///
+/// `xcode-select --install` only opens that dialog and returns, so on its own it "finished" with
+/// nothing installed and the lane went on to a git that was still the stub. This waits for the
+/// tools to land, and stops once the dialog has been seen and closed — a person who said Cancel is
+/// not waiting forty-five minutes for a spinner — or if macOS never shows it within a minute. Measured on a fresh Mac: every git Keel ran during
+/// that install was the stub asking for it, which is how two projects failed at `git init`.
+const MAC_GIT: &str = r#"xcode-select --install >/dev/null 2>&1; echo 'macOS is installing the Command Line Tools, which include git. Choose Install in the window it opened.'; n=0; seen=; while :; do d=$(xcode-select -p 2>/dev/null) && [ -x "$d/usr/bin/git" ] && { echo 'Installed the Command Line Tools.'; exit 0; }; if pgrep -qf 'Install Command Line Developer Tools'; then seen=1; elif [ -n "$seen" ]; then echo 'The Command Line Tools window was closed before the install finished.'; exit 1; elif [ "$n" -ge 12 ]; then echo 'macOS did not open the Command Line Tools installer.'; exit 1; fi; n=$((n+1)); sleep 5; done"#;
+
 /// A vendor's own installer for one agent CLI on this OS.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Installer {
@@ -48,7 +61,7 @@ const TABLE: &[(&str, &str, &str, &str)] = &[
     (
         "git",
         "Git",
-        "xcode-select --install",
+        MAC_GIT,
         "winget install --id Git.Git -e --source winget --silent --accept-package-agreements --accept-source-agreements",
     ),
     (
@@ -129,8 +142,25 @@ pub fn needed(program: &str) -> [&str; 2] {
 fn present(program: &str) -> bool {
     match program {
         "oya" => crate::browser::oya_installed(),
+        // `/usr/bin/git` is always on a Mac's PATH — Apple's stub, which fails every command until
+        // the Command Line Tools are installed — so on PATH is not installed. Asked of
+        // `xcode-select`, which answers in milliseconds and never opens a dialog.
+        "git" if cfg!(target_os = "macos") => mac_git_installed(),
         _ => crate::permissions::find_on_path(program).is_some(),
     }
+}
+
+/// Whether the developer tools git runs from are really there, not only Apple's stub.
+fn mac_git_installed() -> bool {
+    std::process::Command::new("/usr/bin/xcode-select")
+        .arg("-p")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+        .is_some_and(|dir| std::path::Path::new(&dir).join("usr/bin/git").exists())
 }
 
 /// The installer to run when `program` is not installed; `None` when it is or Keel knows none.
@@ -215,7 +245,12 @@ fn execute(
             buf.clear();
         }
     });
-    let deadline = Instant::now() + CEILING;
+    let ceiling = if installer.who == "Git" {
+        GIT_CEILING
+    } else {
+        CEILING
+    };
+    let deadline = Instant::now() + ceiling;
     loop {
         if stopped() {
             crate::signals::end_tree(pid);
@@ -232,7 +267,7 @@ fn execute(
                 return Err(format!(
                     "the {} installer was still running after {} minutes, so Keel stopped it",
                     installer.who,
-                    CEILING.as_secs() / 60
+                    ceiling.as_secs() / 60
                 ));
             }
         }
@@ -319,6 +354,9 @@ mod tests {
             assert!(script.contains("did not match its checksum"), "{script}");
         }
         assert_eq!(needed("codex"), ["git", "codex"], "git before the agent");
+        // macOS's git waits for Apple's install to land, and gives up when its window is closed.
+        assert!(TABLE[0].2.starts_with("xcode-select --install"));
+        assert!(TABLE[0].2.contains("usr/bin/git") && TABLE[0].2.contains("exit 1"));
     }
 
     #[test]

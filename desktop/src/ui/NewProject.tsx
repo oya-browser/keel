@@ -6,8 +6,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { get, post } from "../api";
 import { useStore } from "../store";
 import { InterfaceSetting } from "./InterfaceSetting";
-import { Banner, Tabs } from "./kit";
-import { MAC } from "../keys";
+import { Tabs } from "./kit";
 
 interface Repo {
   full_name: string;
@@ -27,7 +26,7 @@ const TEMPLATES = [
 export function NewProject() {
   const [mode, setMode] = useState<"template" | "clone">(() => (useStore.getState().creating === "clone" ? "clone" : "template"));
   const creation = useProjectCreation();
-  const { parent, setParent, busy, error, setError, created, gitFailure, run, reopen, resetOperation } = creation;
+  const { parent, setParent, busy, error, setError, created, run, reopen, resetOperation } = creation;
   const [name, setName] = useState("");
   const [template, setTemplate] = useState<(typeof TEMPLATES)[number]["id"]>("empty");
   const [repos, setRepos] = useState<Repo[]>();
@@ -82,7 +81,7 @@ export function NewProject() {
             Location <code className="project-location">{parent ?? "Finding your Oya Factory projects folder…"}</code> <button disabled={!!busy || !!created} onClick={pick}>Change…</button>
           </p>
           {error && <div className="error" role="alert">{error}</div>}
-          {created ? <>{gitFailure ? <NoRepository path={created} why={gitFailure} /> : <p>Project created at <code className="project-location">{created}</code>.</p>}<button className="primary" disabled={!!busy} onClick={() => void reopen()}>Open project</button></> : mode === "template" ? (
+          {created ? <><p>Project created at <code className="project-location">{created}</code>.</p><button className="primary" disabled={!!busy} onClick={() => void reopen()}>Open project</button></> : mode === "template" ? (
             <>
               <label className="field">
                 Name (optional)
@@ -138,17 +137,3 @@ export function NewProject() {
   );
 }
 
-/** What to do when git is missing, in the words of the platform it is missing on. */
-const INSTALL_GIT = MAC ? <>Install the Command Line Tools (<code>xcode-select --install</code>)</> : /Win/.test(navigator.platform) ? <>Install Git for Windows</> : <>Install git</>;
-
-/** A project whose files were written but whose `git init` could not run: a status, not an
- * error — it was created, and the alert watcher would report it as a failure. */
-export function NoRepository({ path, why }: { path: string; why: string }) {
-  return (
-    <Banner tone="warn">
-      Project created at <code className="project-location">{path}</code>, but without a git repository.
-      <br /><code className="git-failure">git: {why}</code>
-      <br />{INSTALL_GIT}, then open the Git tab and choose <strong>Initialise git here</strong>. Until then, Oya Factory can’t commit turns or give lanes their own branches.
-    </Banner>
-  );
-}

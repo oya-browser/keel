@@ -1981,6 +1981,9 @@ pub(crate) async fn install_missing(
             return false;
         }
     }
+    // A project made while git could not run gets its repository now that git does.
+    let repo = state.repo();
+    crate::serve::blocking(move || crate::project::init_owed(&repo), ()).await;
     true
 }
 

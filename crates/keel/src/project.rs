@@ -212,6 +212,13 @@ fn scaffold_reserved(
         Ok(out) => Some(crate::git::failure(&out)),
         Err(e) => Some(format!("git could not be started: {e}")),
     };
+    if git_failure.is_some() {
+        // Owed a repository: the first lane installs git (`install::needed` puts it before the
+        // agent) and then `init_owed` makes it, so nobody has to know the folder had none.
+        let _ = std::fs::create_dir_all(root.join(".keel"));
+        let _ = std::fs::write(root.join(OWED), "");
+        ask_for_git();
+    }
 
     state.set_repo(root.clone());
     Ok(Created {
@@ -219,6 +226,38 @@ fn scaffold_reserved(
         path: root.to_string(),
         git_failure,
     })
+}
+
+/// Written into a project created while git could not run; `init_owed` makes the repository
+/// once it can. Under `.keel/`, Keel's own folder, so it is never mistaken for the person's.
+const OWED: &str = ".keel/git-init-owed";
+
+/// On a Mac, open Apple's own "install the Command Line Tools" window now, at the moment the
+/// person made the project, rather than at their first turn. It only opens a window and returns.
+pub(crate) fn ask_for_git() {
+    // Not from tests: they stand in a broken git on purpose, and must open no window.
+    #[cfg(all(target_os = "macos", not(test)))]
+    let _ = std::process::Command::new("/usr/bin/xcode-select")
+        .arg("--install")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+}
+
+/// Make the repository a project was created without, now that git runs. Called after a lane
+/// has installed what it needs; does nothing in a project that was not owed one, so a folder the
+/// person chose to keep out of git stays that way. Blocking.
+pub(crate) fn init_owed(repo: &camino::Utf8Path) {
+    let owed = repo.join(OWED);
+    if !owed.exists() || repo.join(".git").exists() || crate::git::available(repo).is_err() {
+        return;
+    }
+    let mut init = crate::git::command(repo);
+    init.arg("init").arg("--quiet");
+    if crate::git::output(init).is_ok_and(|out| out.status.success()) {
+        let _ = std::fs::remove_file(owed);
+    }
 }
 
 #[cfg(test)]
@@ -263,6 +302,11 @@ mod tests {
             assert!(made.git_failure.is_some());
             assert!(root.join("CLAUDE.md").exists());
             assert!(!root.join(".git").exists());
+            // Owed a repository, made once git runs — and only once.
+            assert!(root.join(OWED).exists());
+            init_owed(root);
+            assert!(root.join(".git").exists());
+            assert!(!root.join(OWED).exists());
         }
     }
 
@@ -271,7 +315,11 @@ mod tests {
     fn a_receipt_without_a_git_failure_still_reads() {
         let made: Created = serde_json::from_str(r#"{"name":"demo","path":"/tmp/demo"}"#).unwrap();
         assert!(made.git_failure.is_none());
-        assert!(!serde_json::to_string(&made).unwrap().contains("git_failure"));
+        assert!(
+            !serde_json::to_string(&made)
+                .unwrap()
+                .contains("git_failure")
+        );
     }
 
     /// A scaffold ends where the Fix button would: adopting a fresh project changes nothing, for
