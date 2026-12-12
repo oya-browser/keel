@@ -82,8 +82,15 @@ function Handle({ name, min, max, fallback, from }: { name: string; min: number;
         el.classList.add("dragging");
         const start = row ? e.clientY : e.clientX;
         const size = now();
-        const move = (m: PointerEvent) => set(size + (row ? start - m.clientY : from === "left" ? m.clientX - start : start - m.clientX));
+        // One write a frame: a pointer reports faster than the screen draws, and each write is a
+        // layout of the whole window.
+        let frame = 0, at = start;
+        const move = (m: PointerEvent) => {
+          at = row ? m.clientY : m.clientX;
+          if (!frame) frame = requestAnimationFrame(() => { frame = 0; set(size + (row ? start - at : from === "left" ? at - start : start - at)); });
+        };
         const up = () => {
+          if (frame) { cancelAnimationFrame(frame); frame = 0; set(size + (row ? start - at : from === "left" ? at - start : start - at)); }
           el.classList.remove("dragging");
           el.removeEventListener("pointermove", move);
           el.removeEventListener("pointerup", up);

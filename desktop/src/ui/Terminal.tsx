@@ -23,6 +23,9 @@ import { TerminalFileSurface } from "./TerminalFileFeedback";
 /// ends the process, and switching lanes must never stop a turn.
 /// `term::ELSEWHERE`: the close code for "this conversation is open in another process".
 const ELSEWHERE = 4001;
+/// How long a size must hold before the terminal refits and the CLI is told; short enough to read
+/// as immediate once a drag stops.
+const RESIZE_SETTLE_MS = 90;
 
 /// The wheel scrolls the history. A TUI that turns on mouse reporting (Claude Code does) gets
 /// every wheel event instead, and the scrollback above it could no longer be reached. In the
@@ -240,7 +243,11 @@ export function Terminal({ lane, agent = false, hidden = false, onExit, onTitle 
         useStore.getState().connected(lane);
       });
       ws.addEventListener("close", () => { unregister(); if (!agent) shellFailed(lane, "The shell closed before it opened."); });
-      const observer = new ResizeObserver(() => resize());
+      // Refit once the size settles, not on every frame of a drag: each refit reflows the
+      // scrollback and tells the agent's CLI its new size, and the CLI redraws its whole screen —
+      // dragging the panel edge was a redraw per pointer move.
+      let settle: ReturnType<typeof setTimeout> | undefined;
+      const observer = new ResizeObserver(() => { clearTimeout(settle); settle = setTimeout(resize, RESIZE_SETTLE_MS); });
       observer.observe(host.current);
       // A new size is a new cell grid: refit, so the CLI is told its new rows and columns.
       const unfont = onTerminalFont((size) => {
@@ -253,6 +260,7 @@ export function Terminal({ lane, agent = false, hidden = false, onExit, onTitle 
         unfollow();
         unregister();
         observer.disconnect();
+        clearTimeout(settle);
         input.dispose();
         ws.close();
         term.dispose();
