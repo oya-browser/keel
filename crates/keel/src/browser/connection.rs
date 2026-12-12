@@ -1,4 +1,12 @@
-//! Only authenticated loopback MCP exports whose listener is the selected Oya installation are used.
+//! Only authenticated loopback MCP connections to the selected Oya installation are used.
+#[cfg(target_os = "macos")]
+mod automatic;
+#[cfg(target_os = "macos")]
+mod wire;
+const DENIED: &str = "Oya Browser denied access. Update Oya Browser and Oya Factory, then retry in the lane’s Browser tab.";
+const BUSY: &str = "Oya Browser is busy. Try again shortly.";
+const UNCERTAIN: &str = "Check the page before retrying. The last action may have completed.";
+const CLEANUP_RETRY: Duration = Duration::from_millis(300);
 use super::detection::{self, Installation};
 use camino::Utf8Path;
 use serde_json::Value;
@@ -15,9 +23,6 @@ pub(super) struct Connection {
     authorization: String,
     pub process: u32,
     pub installation: Installation,
-}
-fn candidate(value: &Value, installation: &Installation) -> Result<Connection, String> {
-    candidate_with(value, installation, detection::listener)
 }
 fn candidate_with(
     value: &Value,
@@ -58,30 +63,65 @@ fn candidate_with(
     })
 }
 /// Server aliases are discovery hints; URL, authentication and process ownership establish readiness.
+#[cfg(test)]
 pub(super) fn discover(
     project: &Utf8Path,
     installation: &Installation,
 ) -> Result<Connection, String> {
-    let home = keel_workspace::claude_home().ok_or("No provider configuration directory")?;
+    discover_while(project, installation, || true)
+}
+
+/// Keep validated endpoints while a cold browser starts. No provider is polled twice.
+pub(super) fn discover_while(
+    project: &Utf8Path,
+    installation: &Installation,
+    active: impl Fn() -> bool,
+) -> Result<Connection, String> {
+    let mut hints = Vec::new();
+    let mut probe = |value: &Value| {
+        candidate_with(value, installation, |port, app| {
+            if !active() {
+                return Err("Cancelled".into());
+            }
+            hints.push(value.clone());
+            detection::listener(port, app)
+        })
+        .ok()
+    };
+    if let Some(connection) = configured(project, &mut probe) {
+        return Ok(connection);
+    }
+    #[cfg(target_os = "macos")]
+    return automatic::discover(installation, &hints, active);
+    #[cfg(not(target_os = "macos"))]
+    Err(
+        "Open Oya Browser and connect your coding agent, then retry in the lane’s Browser tab."
+            .into(),
+    )
+}
+
+/// Preserve existing authenticated configurations, including custom ports.
+fn configured(
+    project: &Utf8Path,
+    probe: &mut impl FnMut(&Value) -> Option<Connection>,
+) -> Option<Connection> {
+    let home = keel_workspace::claude_home()?;
     let mut candidates = keel_workspace::discover_mcp_servers(project, &home)
         .into_iter()
         .filter(|s| s.scope == keel_workspace::Scope::User)
         .take(CONFIGURED_LIMIT)
         .filter_map(|s| keel_workspace::user_mcp_entry(&home, &s.name))
-        .collect::<Vec<_>>();
-    if let Some(connection) = candidates
-        .iter()
-        .find_map(|v| candidate(v, installation).ok())
-    {
-        return Ok(connection);
+        .filter_map(|v| probe(&v));
+    if let Some(connection) = candidates.next() {
+        return Some(connection);
     }
     if crate::permissions::find_on_path("codex").is_some()
         && let Ok(config) = crate::provider_config::codex(project)
         && let Some(servers) = config["mcp_servers"].as_object()
     {
-        candidates.extend(servers.values().take(CONFIGURED_LIMIT).cloned());
+        return servers.values().take(CONFIGURED_LIMIT).find_map(probe);
     }
-    candidates.iter().find_map(|v|candidate(v,installation).ok()).ok_or("Oya Browser is installed; its agent connection needs setup. In Oya’s footer, use Connect Claude Code or Connect Codex, then Retry connection. Keel does not copy or decrypt login credentials.".into())
+    None
 }
 /// What a call says when Oya restarted under it. `local::Page` matches it to drop the stale
 /// connection, so the next browser step reconnects on its own.
@@ -89,6 +129,8 @@ pub(super) const RESTARTED: &str = "Oya Browser restarted, so this lane's tab is
 /// A distinct MCP session owns each lane's tabs, and redirects/proxies cannot forward its bearer.
 pub(super) struct Client {
     connection: Connection,
+    #[cfg(target_os = "macos")]
+    verify_peer: fn(u16, u16, u32) -> Result<(), String>,
     http: reqwest::Client,
     session: Option<String>,
     next: u64,
@@ -107,6 +149,8 @@ impl Client {
             .map_err(|_| "Couldn’t create the Oya connection client.")?;
         Ok(Self {
             connection,
+            #[cfg(target_os = "macos")]
+            verify_peer: detection::peer,
             http,
             session: None,
             next: 0,
@@ -115,7 +159,7 @@ impl Client {
             listener: detection::listener,
         })
     }
-    async fn ownership(&self) -> Result<(), String> {
+    pub(super) async fn ownership(&self) -> Result<(), String> {
         let port = self.connection.url.port().unwrap();
         let installation = self.connection.installation.clone();
         let expected = self.connection.process;
@@ -123,27 +167,48 @@ impl Client {
         let listener = detection::listener;
         #[cfg(test)]
         let listener = self.listener;
-        let actual = crate::serve::in_blocking(move || listener(port, &installation)).await?;
+        let actual = crate::serve::in_blocking(move || {
+            let pid = listener(port, &installation).map_err(|why| {
+                #[cfg(target_os = "macos")]
+                if detection::exited(expected) {
+                    return RESTARTED.to_owned();
+                }
+                why
+            })?;
+            Ok::<_, String>(pid)
+        })
+        .await?;
         if actual != expected {
             return Err(RESTARTED.into());
         }
         Ok(())
     }
-    /// End this client's Oya session (MCP's DELETE with its id), so a status check or a reset page
-    /// does not leave one open in Oya for each time it ran. Best effort: Oya may already be gone.
+    /// One bounded retry for an explicit overload refusal. Commands never take this path.
     pub async fn close(self) {
-        if self.ownership().await.is_err() {
-            return;
+        let Some(session) = &self.session else { return };
+        if self.delete(session).await.err().as_deref() == Some(BUSY) {
+            tokio::time::sleep(CLEANUP_RETRY).await;
+            let _ = self.delete(session).await;
         }
-        if let Some(session) = &self.session {
-            let _ = self
-                .http
-                .delete(self.connection.url.clone())
-                .header("Authorization", &self.connection.authorization)
-                .header("Mcp-Session-Id", session)
-                .send()
-                .await;
+    }
+    async fn delete(&self, session: &str) -> Result<(), String> {
+        self.ownership().await?;
+        let request = self
+            .http
+            .delete(self.connection.url.clone())
+            .header("Authorization", &self.connection.authorization)
+            .header("Mcp-Session-Id", session);
+        self.send(request).await.map(|_| ())
+    }
+    async fn send(&self, request: reqwest::RequestBuilder) -> Result<reqwest::Response, String> {
+        #[cfg(target_os = "macos")]
+        let response = wire::send(self, request).await?;
+        #[cfg(not(target_os = "macos"))]
+        let response = request.send().await.map_err(|_| UNCERTAIN)?;
+        if response.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE {
+            return Err(BUSY.into());
         }
+        Ok(response)
     }
     /// Scripted sessions supply listener identity without host process inspection or an installed Oya.
     #[cfg(test)]
@@ -162,8 +227,19 @@ impl Client {
         })
         .unwrap();
         client.fixture_listener(|_, _| Ok(std::process::id()));
+        #[cfg(target_os = "macos")]
+        {
+            client.verify_peer = |_, _, _| Ok(());
+        }
         client
     }
+    /// Exercise the same socket challenge used when no provider exported a credential.
+    #[cfg(all(test, target_os = "macos"))]
+    pub(super) fn signed_fixture(mut self) -> Self {
+        self.connection.authorization = automatic::SCHEME.into();
+        self
+    }
+
     /// Failure fixtures replace only the lookup so the real ownership gate still rejects requests.
     #[cfg(test)]
     pub(super) fn fixture_listener(
@@ -173,7 +249,20 @@ impl Client {
         self.listener = listener;
     }
     pub async fn initialize(&mut self) -> Result<(), String> {
-        self.rpc("initialize",serde_json::json!({"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"Keel","version":env!("CARGO_PKG_VERSION")}})).await?;
+        let params = serde_json::json!({"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"Keel","version":env!("CARGO_PKG_VERSION")}});
+        let result = self.rpc("initialize", params.clone()).await;
+        #[cfg(target_os = "macos")]
+        let result = if result.as_ref().err().map(String::as_str) == Some(DENIED)
+            && self.session.is_none()
+            && self.connection.authorization != automatic::SCHEME
+        {
+            // A stale configured token cannot block signed discovery. No action has run yet.
+            self.connection.authorization = automatic::SCHEME.into();
+            self.rpc("initialize", params).await
+        } else {
+            result
+        };
+        result?;
         if self.session.is_none() {
             return Err("Oya did not provide a session identity; no tab was opened.".into());
         }
@@ -283,7 +372,13 @@ impl Client {
         if let Some(session) = &self.session {
             request = request.header("Mcp-Session-Id", session);
         }
-        let mut response=request.send().await.map_err(|_|"Local Oya did not confirm the operation. Its effect may be uncertain; inspect the page before retrying. No operation was replayed.")?;
+        let mut response = self.send(request).await?;
+        if matches!(
+            response.status(),
+            reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN
+        ) {
+            return Err(DENIED.into());
+        }
         if !response.status().is_success() {
             return Err(format!(
                 "Local Oya connection failed (HTTP {}). Check Oya’s connection and retry; Keel did not switch browsers.",
@@ -399,7 +494,7 @@ fn message(bytes: &[u8], id: u64) -> Option<Result<Value, String>> {
 mod tests {
     use super::*;
     use serde_json::json;
-    fn installation() -> Installation {
+    pub(super) fn installation() -> Installation {
         Installation {
             application: "/Oya.app".into(),
             executable: "/Oya.app/Oya".into(),

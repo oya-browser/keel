@@ -1,6 +1,6 @@
 //! Browser preference APIs report installation and connection separately without exposing credentials.
 use super::{
-    bindings, connection, detection,
+    bindings, detection,
     preference::{self, Backend},
 };
 use crate::serve::AppState;
@@ -29,7 +29,28 @@ pub(crate) struct Status {
     connection_message: String,
     effective: bindings::Effective,
 }
-/// Detection and metadata handshakes open no pages and retain the user's profile untouched.
+/// Reading status cannot launch Oya, inspect provider settings, or create an agent session.
+fn lane_status(binding: Option<&bindings::Binding>) -> (String, String) {
+    if let Some(binding) = binding {
+        let Ok(page) = binding.page.try_lock() else {
+            return ("busy".into(), "Waiting for Oya Browser…".into());
+        };
+        if page.connected() {
+            return ("ready".into(), "Connected to Oya Browser.".into());
+        }
+        if let Some(error) = &page.connection_error {
+            return ("unavailable".into(), error.clone());
+        }
+    }
+    let idle = if cfg!(target_os = "macos") {
+        "Connects automatically on first use."
+    } else {
+        "Open Oya Browser before the first browser step."
+    };
+    ("idle".into(), idle.into())
+}
+
+/// Reading the selected lane never starts a browser or opens a tab.
 pub(crate) async fn status(
     State(state): State<Arc<AppState>>,
     Query(query): Query<Request>,
@@ -51,47 +72,21 @@ pub(crate) async fn status(
         })
         .await
         .map_err(bad)?;
-    // Oya's connection is only this lane's business when it browses there. Checking it for every
-    // lane put up to 20 s of handshake (and, on Windows, PowerShell) in front of every Browser tab
-    // and opened an Oya session per refresh that nothing closed.
-    let oya_lane = effective.backend == Some(Backend::LocalOya);
-    let lane_connected = query
-        .lane
-        .as_deref()
-        .and_then(bindings::get)
-        .is_some_and(|b| b.page.try_lock().is_ok_and(|page| page.connected()));
-    let (connection_state, connection_message) = if !oya_lane {
+    let binding = query.lane.as_deref().and_then(bindings::get);
+    let (connection_state, connection_message) = if effective.backend != Some(Backend::LocalOya) {
         ("not_used".into(), String::new())
-    } else if lane_connected {
-        ("ready".into(), "Connected to Oya Browser.".into())
-    } else if let Some(installation) = &installation {
-        let installation = installation.clone();
-        let connection =
-            crate::serve::in_blocking(move || connection::discover(&project, &installation)).await;
-        match connection {
-            Ok(connection) => match connection::Client::new(connection) {
-                Ok(mut client) => {
-                    let checked = client.initialize().await;
-                    client.close().await;
-                    match checked {
-                        Ok(()) => ("ready".into(), "Connected to Oya Browser.".into()),
-                        Err(error) => ("unavailable".into(), error),
-                    }
-                }
-                Err(error) => ("unavailable".into(), error),
-            },
-            Err(error) => ("setup_needed".into(), error),
-        }
-    } else {
+    } else if detection_error.is_some() {
         (
             "unavailable".into(),
-            if detection_error.is_some() {
-                "Couldn’t check for Oya Browser."
-            } else {
-                "Local Oya Browser wasn’t found."
-            }
-            .into(),
+            "Couldn’t check for Oya Browser.".into(),
         )
+    } else if installation.is_none() {
+        (
+            "unavailable".into(),
+            "Local Oya Browser wasn’t found.".into(),
+        )
+    } else {
+        lane_status(binding.as_deref())
     };
     Ok(Json(Status {
         selected: preference.selected,
@@ -183,7 +178,7 @@ fn bad(error: String) -> Failure {
     (StatusCode::CONFLICT, error)
 }
 
-/// Explicit recovery invalidates old tab IDs without closing any Oya tabs or replaying an action.
+/// Retry only the handshake. Never navigate or discard a healthy lane’s tab.
 pub(crate) async fn reconnect(
     State(state): State<Arc<AppState>>,
     Query(query): Query<Request>,
@@ -198,6 +193,12 @@ pub(crate) async fn reconnect(
         .page
         .try_lock()
         .map_err(|_| bad("A browser operation is still pending.".into()))?;
-    page.reset();
+    page.retire_stale().await;
+    if !page.connected() {
+        let result = bindings::connect(&binding, &mut page).await;
+        drop(page);
+        bindings::changed(&lane);
+        result.map_err(bad)?;
+    }
     Ok(Json(true))
 }

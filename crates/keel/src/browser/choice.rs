@@ -92,6 +92,11 @@ pub(super) async fn choose(
     })
     .await;
     match resolved? {
+        // A scripted desktop is already installed. Never probe or launch the host app from a test.
+        #[cfg(all(test, target_os = "macos"))]
+        Some(Backend::LocalOya) if super::local::DISCOVERY.try_with(|_| ()).is_ok() => {
+            return Ok(Backend::LocalOya);
+        }
         // This lane chose Oya in its Browser tab before Oya was installed ("installs on next step"):
         // install it now, as the card would have. Only the lane's own choice — never the device's
         // "Always Oya Browser", which would download unasked in every lane — only while not
@@ -166,7 +171,11 @@ async fn install_oya(project: &Utf8Path, lane: &str) -> Result<Backend, String> 
         };
         let result = crate::install::run("oya", say, || crate::events::windows() == 0)
             .and_then(|()| preference::set_lane(&project, &lane, Backend::LocalOya))
-            .map(|()| launch());
+            .map(|()| {
+                // macOS verifies and starts the app in connection discovery.
+                #[cfg(not(target_os = "macos"))]
+                launch();
+            });
         let error = result.as_ref().err().cloned();
         crate::events::emit(
             "browser.install",
@@ -186,6 +195,7 @@ async fn install_oya(project: &Utf8Path, lane: &str) -> Result<Backend, String> 
 
 /// Open a freshly installed Oya once: Keel drives it through the connection a running Oya offers,
 /// and nothing else would start it. Best effort — the next call's own connection error says so.
+#[cfg(not(target_os = "macos"))]
 fn launch() {
     // The app bundle on macOS, the executable on Windows — opening the install folder there would
     // show it in Explorer and start nothing.
