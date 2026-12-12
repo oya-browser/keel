@@ -251,6 +251,7 @@ fn create_at_ref(root: &Utf8Path, name: &str, base: &str, start: &str) -> Result
     )?;
     remember_base(root, name, base);
     copy_included(root, &path);
+    copy_local_plugins(root, &path);
     Ok(Worktree {
         name: name.to_string(),
         branch: branch_of(name),
@@ -305,6 +306,29 @@ fn copy_included(root: &Utf8Path, into: &Utf8Path) {
             let _ = std::fs::copy(&from, &to);
         }
     }
+}
+
+/// The project's plugins, into a new lane's checkout. They install into
+/// `.claude/settings.local.json`, which git never carries, so a lane on its own branch had none —
+/// where the committed `settings.json` they used to live in came along with the branch. Only a
+/// file Keel wrote and recorded is copied, and its record is per project, so the copy's identical
+/// bytes pass quarantine in the lane as they do at the root. A plugin installed after a lane
+/// opened reaches the lanes opened after it, not that one.
+fn copy_local_plugins(root: &Utf8Path, into: &Utf8Path) {
+    const LOCAL: &str = ".claude/settings.local.json";
+    let (Some(from), Some(to)) = (included_path(root, LOCAL), included_path(into, LOCAL)) else {
+        return;
+    };
+    let Ok(bytes) = std::fs::read(&from) else {
+        return;
+    };
+    if to.exists() || !crate::vouched::holds(root, LOCAL, &bytes) {
+        return;
+    }
+    if let Some(parent) = to.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(&to, bytes);
 }
 
 /// Both sides must remain below their checkout without following any symlink component. The

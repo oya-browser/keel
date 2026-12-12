@@ -554,13 +554,13 @@ function Plugins({ ep, ws, stream, running }: { ep: Endpoint; ws: Workspace; str
       {catalog && catalog.suggested.filter((p) => !p.installed).length > 0 && (
         <section className="settings-section">
           <h2>Recommended for this repository</h2>
-          <Catalog list={catalog.suggested.filter((p) => !p.installed)} running={running} install={(p) => stream(`Installing ${p.name}`, "/api/plugins/install", { name: p.name, marketplace: p.marketplace, commit: true })} />
+          <Catalog list={catalog.suggested.filter((p) => !p.installed)} running={running} install={(p) => stream(`Installing ${p.name}`, "/api/plugins/install", { name: p.name, marketplace: p.marketplace })} />
         </section>
       )}
       <section className="settings-section">
         <h2>All plugins</h2>
         <input className="field" value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Filter" aria-label="Filter plugins" />
-        {!catalog ? <p className="muted">Reading the marketplaces…</p> : <Catalog list={shown} running={running} install={(p) => stream(`Installing ${p.name}`, "/api/plugins/install", { name: p.name, marketplace: p.marketplace, commit: true })} />}
+        {!catalog ? <p className="muted">Reading the marketplaces…</p> : <Catalog list={shown} running={running} install={(p) => stream(`Installing ${p.name}`, "/api/plugins/install", { name: p.name, marketplace: p.marketplace })} />}
       </section>
     </>
   );

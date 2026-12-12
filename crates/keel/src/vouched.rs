@@ -11,9 +11,14 @@
 //! - a teammate's clone has no record, so their Keel quarantines it and asks, as for any repo;
 //! - an edit to the file after Keel wrote it — by anyone — changes the hash and is quarantined.
 //!
-//! And a record is refused for content Keel would never write: a `settings.json` holding
-//! anything but plugin keys (no `hooks`, `statusLine`, `apiKeyHelper`, `env`, …), an `.mcp.json`
-//! holding anything but `mcpServers`. `.claude/hooks/` and `settings.local.json` are never vouched.
+//! And a record is refused for content Keel would never write: a `settings.json` or
+//! `settings.local.json` holding anything but plugin keys (no `hooks`, `statusLine`,
+//! `apiKeyHelper`, `env`, …), an `.mcp.json` holding anything but `mcpServers`. `.claude/hooks/`
+//! is never vouched.
+//!
+//! Plugins install into `settings.local.json` now, never committed: Keel's own setup committed
+//! them to `settings.json`, and Keel's own scanner rated that file Critical in the repository it
+//! had just set up. A teammate gets their plugins from their own Keel's setup instead.
 
 use camino::{Utf8Path, Utf8PathBuf};
 use sha2::{Digest, Sha256};
@@ -25,8 +30,40 @@ const VOUCHABLE: &[(&str, &[&str])] = &[
         ".claude/settings.json",
         &["$schema", "enabledPlugins", "extraKnownMarketplaces"],
     ),
+    (
+        ".claude/settings.local.json",
+        &["$schema", "enabledPlugins", "extraKnownMarketplaces"],
+    ),
     (".mcp.json", &["mcpServers"]),
 ];
+
+/// Kept out of every commit: this repository's own `info/exclude`, never the person's
+/// `.gitignore`. The turn's checkpoint is `git add -A`, so a local settings file that git can see
+/// would be committed by the next turn — the very thing writing it locally is for.
+pub fn keep_out_of_git(root: &Utf8Path, rel: &str) -> Result<(), String> {
+    let at = crate::git::read(root, &["rev-parse", "--git-path", "info/exclude"])
+        .ok_or("not a git repository")?;
+    let path = Utf8Path::new(at.trim());
+    let path = if path.is_absolute() {
+        path.to_owned()
+    } else {
+        root.join(path)
+    };
+    let line = format!("/{rel}");
+    let body = std::fs::read_to_string(&path).unwrap_or_default();
+    if body.lines().any(|l| l.trim() == line || l.trim() == rel) {
+        return Ok(());
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{dir}: {e}"))?;
+    }
+    let gap = if body.is_empty() || body.ends_with('\n') {
+        ""
+    } else {
+        "\n"
+    };
+    std::fs::write(&path, format!("{body}{gap}{line}\n")).map_err(|e| format!("{path}: {e}"))
+}
 
 fn store() -> Option<Utf8PathBuf> {
     Some(crate::prefs::dir()?.join("vouched.json"))
@@ -141,6 +178,11 @@ pub fn settle(root: &Utf8Path, rel: &str, commit: Option<&str>) -> String {
     }
     if let Err(why) = vouch(root, rel) {
         return format!("{why}. It will be quarantined before the next turn.");
+    }
+    if rel == ".claude/settings.local.json"
+        && let Err(why) = keep_out_of_git(root, rel)
+    {
+        return format!("Wrote {rel}, but couldn't keep it out of commits: {why}.");
     }
     let Some(message) = commit else {
         return format!("Wrote {rel} in this project — not committed.");
@@ -371,9 +413,9 @@ mod tests {
     }
 
     #[test]
-    fn hooks_and_local_settings_are_not_vouchable() {
-        let (_d, root, store) = setup(&[(".claude/settings.local.json", PLUGINS)]);
-        assert!(vouch_in(&store, &root, ".claude/settings.local.json").is_err());
+    fn hooks_are_not_vouchable() {
+        let (_d, root, store) = setup(&[(".claude/hooks/run.sh", "echo hi")]);
+        assert!(vouch_in(&store, &root, ".claude/hooks/run.sh").is_err());
     }
 
     #[cfg(unix)]
@@ -387,5 +429,33 @@ mod tests {
         )
         .unwrap();
         assert!(vouch_in(&store, &root, ".claude/settings.json").is_err());
+    }
+
+    /// A local plugin file is kept out of every commit, once, in the repository's own exclude.
+    #[test]
+    fn a_local_settings_file_is_kept_out_of_commits() {
+        let (_d, root, _) = setup(&[(".claude/settings.local.json", PLUGINS)]);
+        let mut init = crate::git::command(&root);
+        init.args(["init", "--quiet"]);
+        assert!(crate::git::output(init).unwrap().status.success());
+        keep_out_of_git(&root, ".claude/settings.local.json").unwrap();
+        keep_out_of_git(&root, ".claude/settings.local.json").unwrap();
+        let exclude = std::fs::read_to_string(root.join(".git/info/exclude")).unwrap();
+        let lines = exclude.lines().filter(|l| *l == "/.claude/settings.local.json");
+        assert_eq!(lines.count(), 1);
+        let ignored = ["check-ignore", "-q", ".claude/settings.local.json"];
+        assert!(crate::git::read(&root, &ignored).is_some());
+    }
+
+    /// Plugins written locally are recorded like the project's, and nothing else in that file is.
+    #[test]
+    fn a_local_plugin_file_is_vouched_and_a_local_permission_file_is_not() {
+        let (_d, root, store) = setup(&[(".claude/settings.local.json", PLUGINS)]);
+        vouch_in(&store, &root, ".claude/settings.local.json").unwrap();
+        let rel = ".claude/settings.local.json";
+        assert!(holds_in(&store, &root, rel, PLUGINS.as_bytes()));
+        let hooks = r#"{"hooks":{"PreToolUse":[]}}"#;
+        std::fs::write(root.join(rel), hooks).unwrap();
+        assert!(vouch_in(&store, &root, rel).is_err());
     }
 }

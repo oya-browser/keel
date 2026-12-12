@@ -154,8 +154,8 @@ pub(crate) enum Step {
 /// What is due, from the plan and the suggestions. Nothing in an untrusted project; the team
 /// before plugins; a failed step not again until the next open or a click; plugins only from the
 /// official marketplace and only when `plugins_ok`: a logged-in `claude` to install them, into
-/// a `.claude/settings.json` that is absent or Keel's own — the CLI rewrites that file, and a
-/// project's committed permissions and hooks must not be set aside and committed over unasked.
+/// a `.claude/settings.local.json` that is absent or Keel's own — the CLI rewrites that file, and
+/// the person's own local permissions must not be set aside unasked.
 pub(crate) fn due(
     plan: &crate::team::Plan,
     suggested: &[crate::plugins::Plugin],
@@ -201,11 +201,11 @@ pub(crate) fn due(
     out
 }
 
-/// Whether `.claude/settings.json` is a file a plugin install may rewrite: absent, or bytes Keel
-/// itself wrote on this machine. A project's own committed file is theirs.
+/// Whether `.claude/settings.local.json`, where plugins install, is a file the install may
+/// rewrite: absent, or bytes Keel itself wrote on this machine. The person's own is theirs.
 fn settings_are_ours(root: &camino::Utf8Path) -> bool {
-    match std::fs::read(root.join(".claude/settings.json")) {
-        Ok(bytes) => crate::vouched::holds(root, ".claude/settings.json", &bytes),
+    match std::fs::read(root.join(".claude/settings.local.json")) {
+        Ok(bytes) => crate::vouched::holds(root, ".claude/settings.local.json", &bytes),
         Err(e) => e.kind() == std::io::ErrorKind::NotFound,
     }
 }
@@ -519,15 +519,7 @@ async fn pass(state: &Arc<AppState>, trigger: Trigger) {
                 // gives the writer claim back with it.
                 let code = match tokio::time::timeout(
                     PLUGIN_CEILING,
-                    crate::plugins::install_one(
-                        state,
-                        &name,
-                        &marketplace,
-                        true,
-                        By::Open,
-                        &tx,
-                        Some(&tap),
-                    ),
+                    crate::plugins::install_one(state, &name, &marketplace, &tx, Some(&tap)),
                 )
                 .await
                 {

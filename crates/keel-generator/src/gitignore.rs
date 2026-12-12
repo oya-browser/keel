@@ -19,6 +19,9 @@ const BASELINE: &str = "\
 # Repository-supplied agent config, quarantined by Oya Factory (`keel trust`).
 .keel/quarantine/
 
+# This machine's own agent settings, plugins among them: never shared.
+.claude/settings.local.json
+
 # Dependencies, build output and coverage
 node_modules/
 dist/

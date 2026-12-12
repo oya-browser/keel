@@ -291,9 +291,6 @@ fn catalog_for(repo: Option<&Utf8Path>, project: &Utf8Path) -> CatalogResponse {
 pub struct InstallQuery {
     pub name: String,
     pub marketplace: String,
-    /// Commit `.claude/settings.json` after, as the person's "commit after every turn" says.
-    #[serde(default)]
-    pub commit: bool,
 }
 
 /// What a plugin actually contains, from `claude plugin details`.
@@ -514,20 +511,29 @@ pub async fn action(
         _ => q.name.clone(),
     };
 
-    let project = q.scope.as_deref() == Some("project");
+    // Where it is installed decides the file: `project` is a repository's `settings.json` (an
+    // install from before plugins went local), `local` this machine's `settings.local.json`.
+    let scope = match q.scope.as_deref() {
+        Some("project") => Some(("project", ".claude/settings.json")),
+        Some("local") => Some(("local", ".claude/settings.local.json")),
+        _ => None,
+    };
     let (tx, rx) = tokio::sync::mpsc::channel::<Result<Event, Infallible>>(64);
     tokio::spawn(async move {
         let mut args = vec!["plugin".to_string(), verb.to_string(), target.clone()];
-        if project {
-            args.extend(["--scope".into(), "project".into()]);
+        if let Some((scope, _)) = scope {
+            args.extend(["--scope".into(), scope.into()]);
         }
         let message = format!("Keel: {verb} plugin {target}");
+        // Only a repository's own file is ever committed; a local one never is.
+        let committed = q.commit && matches!(scope, Some(("project", _)));
+        let commit = committed.then_some(message.as_str());
         let code = crate::vouched::run(
             &state,
-            ".claude/settings.json",
-            project,
+            scope.map_or(".claude/settings.json", |(_, rel)| rel),
+            scope.is_some(),
             &args,
-            q.commit.then_some(message.as_str()),
+            commit,
             &tx,
             None,
         )
@@ -593,16 +599,7 @@ pub async fn install(
     }
 
     tokio::spawn(async move {
-        let code = install_one(
-            &state,
-            &q.name,
-            &q.marketplace,
-            q.commit,
-            crate::team::By::Click,
-            &tx,
-            None,
-        )
-        .await;
+        let code = install_one(&state, &q.name, &q.marketplace, &tx, None).await;
         let _ = tx
             .send(Ok(Event::default().event("done").data(code.to_string())))
             .await;
@@ -611,6 +608,9 @@ pub async fn install(
     Sse::new(ReceiverStream::new(rx))
 }
 
+/// Where Keel installs plugins: this machine's settings for this project, never committed.
+const LOCAL: &str = ".claude/settings.local.json";
+
 /// One plugin, to its end: its marketplace added first when Keel knows one, then the install,
 /// both at project scope. Lines go to `tx`; the exit code comes back. The automatic setup and
 /// the `/api/plugins/install` handler share it, so a plugin installs the same way whoever asked.
@@ -618,8 +618,6 @@ pub(crate) async fn install_one(
     state: &Arc<crate::serve::AppState>,
     name: &str,
     marketplace: &str,
-    commit: bool,
-    by: crate::team::By,
     tx: &tokio::sync::mpsc::Sender<Result<Event, Infallible>>,
     tap: Option<&tokio::sync::mpsc::Sender<String>>,
 ) -> i32 {
@@ -636,51 +634,23 @@ pub(crate) async fn install_one(
         // Adding one that is already configured is a no-op that prints a notice, so it is safe to
         // run every time rather than checking first.
         //
-        // Both at project scope: into this repository's `.claude/settings.json`, so the plugin is
-        // part of the project rather than of this machine, and a teammate who clones it gets it
-        // (through their own Keel's quarantine and trust prompt, as for any repository config).
+        // Both at local scope: into this repository's `.claude/settings.local.json`, recorded as
+        // Keel's own so quarantine keeps it, and kept out of every commit. It was project scope,
+        // committed so a teammate's clone would carry it — and Keel's own scanner then rated the
+        // repository Critical for shipping executable agent config. A teammate's own Keel sets
+        // up their plugins.
         if let Some(source) = add_source {
-            let args: Vec<String> = ["plugin", "marketplace", "add", source, "--scope", "project"]
+            let args: Vec<String> = ["plugin", "marketplace", "add", source, "--scope", "local"]
                 .map(String::from)
                 .to_vec();
-            let message = crate::team::message(
-                by,
-                &format!("Keel: add plugin marketplace {source}"),
-                "Install",
-                &[("Files", &[".claude/settings.json".to_string()])],
-            );
-            let _ = crate::vouched::run(
-                state,
-                ".claude/settings.json",
-                true,
-                &args,
-                commit.then_some(message.as_str()),
-                tx,
-                tap,
-            )
-            .await;
+            let _ = crate::vouched::run(state, LOCAL, true, &args, None, tx, tap).await;
         }
 
         let id = format!("{name}@{marketplace}");
-        let args: Vec<String> = ["plugin", "install", &id, "--scope", "project"]
+        let args: Vec<String> = ["plugin", "install", &id, "--scope", "local"]
             .map(String::from)
             .to_vec();
-        let message = crate::team::message(
-            by,
-            &format!("Keel: install plugin {id}"),
-            "Install",
-            &[("Files", &[".claude/settings.json".to_string()])],
-        );
-        crate::vouched::run(
-            state,
-            ".claude/settings.json",
-            true,
-            &args,
-            commit.then_some(message.as_str()),
-            tx,
-            tap,
-        )
-        .await
+        crate::vouched::run(state, LOCAL, true, &args, None, tx, tap).await
     }
 }
 
