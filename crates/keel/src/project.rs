@@ -36,6 +36,11 @@ pub struct NewProject {
 pub struct Created {
     pub name: String,
     pub path: String,
+    /// Set when the files were written but `git init` could not run: what git said, so the form
+    /// can say the project has no repository yet instead of failing a project that exists.
+    /// Optional and skipped when absent, because receipts written before it must still replay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_failure: Option<String>,
 }
 
 fn expand(path: &str) -> String {
@@ -74,6 +79,20 @@ pub async fn create(
 }
 
 fn scaffold_project(state: &AppState, req: NewProject) -> Result<Created, (StatusCode, String)> {
+    scaffold_project_with(state, req, |root| {
+        let mut init = crate::git::command(root);
+        init.arg("init").arg("--quiet");
+        crate::git::output(init)
+    })
+}
+
+/// [`scaffold_project`] with the `git init` named, so a test can stand in a git that is missing
+/// or broken without touching the machine's.
+fn scaffold_project_with(
+    state: &AppState,
+    req: NewProject,
+    init: impl FnOnce(&camino::Utf8Path) -> std::io::Result<std::process::Output>,
+) -> Result<Created, (StatusCode, String)> {
     let bad = |m: &str| (StatusCode::BAD_REQUEST, m.to_string());
 
     match req.template.as_deref() {
@@ -86,7 +105,7 @@ fn scaffold_project(state: &AppState, req: NewProject) -> Result<Created, (Statu
     let (name, root) = location::reserve(&parent, &req.name).map_err(|e| bad(&e))?;
     let req = NewProject { name, ..req };
     let failure_path = root.to_string();
-    scaffold_reserved(state, req, root).map_err(|(status, error)| {
+    scaffold_reserved(state, req, root, init).map_err(|(status, error)| {
         (
             status,
             format!(
@@ -100,6 +119,7 @@ fn scaffold_reserved(
     state: &AppState,
     req: NewProject,
     root: camino::Utf8PathBuf,
+    init: impl FnOnce(&camino::Utf8Path) -> std::io::Result<std::process::Output>,
 ) -> Result<Created, (StatusCode, String)> {
     let bad = |m: &str| (StatusCode::BAD_REQUEST, m.to_string());
     let template = match req.template.as_deref() {
@@ -182,19 +202,22 @@ fn scaffold_reserved(
     crate::review::adopt(&root).map_err(|e| bad(&e))?;
 
     // A repository from the start, so the diff view and the readiness scan both have a baseline.
-    let mut init = crate::git::command(&root);
-    init.arg("init").arg("--quiet");
-    let initialized = crate::git::output(init).map_err(|e| bad(&format!("Project files were created at {root}, but Git initialization failed: {e}. Open that folder to recover.")))?;
-    if !initialized.status.success() {
-        return Err(bad(&format!(
-            "Project files were created at {root}, but Git initialization failed. Open that folder to recover."
-        )));
-    }
+    // A git that cannot run does not fail the project: on a Mac without the Command Line Tools
+    // `/usr/bin/git` is a stub that exits non-zero, and refusing there left a half-made folder
+    // and an error for a project whose files were all written. The app opens a folder with no
+    // repository and its Git tab offers to make one, so the project is created and says why it
+    // has none.
+    let git_failure = match init(&root) {
+        Ok(out) if out.status.success() => None,
+        Ok(out) => Some(crate::git::failure(&out)),
+        Err(e) => Some(format!("git could not be started: {e}")),
+    };
 
     state.set_repo(root.clone());
     Ok(Created {
         name: req.name,
         path: root.to_string(),
+        git_failure,
     })
 }
 
@@ -202,6 +225,54 @@ fn scaffold_reserved(
 mod tests {
     use super::*;
     use camino::Utf8Path;
+
+    /// A failed git is reported with what git itself said, not only that it failed.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_git_says_why() {
+        let mut git = crate::git::command(Utf8Path::new("/"));
+        git.args(["init", "--quiet", "--template=/nonexistent", "/dev/null/x"]);
+        let out = crate::git::output(git).unwrap();
+        assert!(!out.status.success());
+        let said = crate::git::failure(&out);
+        assert!(said.contains("exit status"), "{said}");
+        assert!(said.contains(": "), "no stderr line in {said}");
+    }
+
+    /// A git that cannot run — missing, or Apple's stub before the Command Line Tools are
+    /// installed — still leaves a whole project, with the reason it has no repository.
+    #[test]
+    fn a_scaffold_with_broken_git_still_creates_its_files() {
+        let failing: [fn(&Utf8Path) -> std::io::Result<std::process::Output>; 2] = [
+            |_| Err(std::io::Error::from(std::io::ErrorKind::NotFound)),
+            |_| {
+                let mut git = crate::git::command(Utf8Path::new("/"));
+                git.args(["init", "--quiet", "/dev/null/x"]);
+                crate::git::output(git)
+            },
+        ];
+        for init in failing {
+            let dir = tempfile::tempdir().unwrap();
+            let parent = Utf8Path::from_path(dir.path()).unwrap().to_owned();
+            let state = AppState::new(parent.clone());
+            let req: NewProject =
+                serde_json::from_value(serde_json::json!({"parent": parent, "name": "demo"}))
+                    .unwrap();
+            let made = scaffold_project_with(&state, req, init).unwrap();
+            let root = Utf8Path::new(&made.path);
+            assert!(made.git_failure.is_some());
+            assert!(root.join("CLAUDE.md").exists());
+            assert!(!root.join(".git").exists());
+        }
+    }
+
+    /// Receipts written before `git_failure` existed still replay.
+    #[test]
+    fn a_receipt_without_a_git_failure_still_reads() {
+        let made: Created = serde_json::from_str(r#"{"name":"demo","path":"/tmp/demo"}"#).unwrap();
+        assert!(made.git_failure.is_none());
+        assert!(!serde_json::to_string(&made).unwrap().contains("git_failure"));
+    }
 
     /// A scaffold ends where the Fix button would: adopting a fresh project changes nothing, for
     /// every template, so the two can never disagree about what "the team" is.

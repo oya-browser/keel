@@ -1,12 +1,13 @@
 // New projects start Empty with an optional name and the shared, visible workspace destination.
 import { UpdateButton } from "./UpdateButton";
 import { useEffect, useState } from "react";
-import { useProjectCreation, projectScratch, projectDestination } from "../project-creation";
+import { useProjectCreation, projectScratch, projectDestination, type Made } from "../project-creation";
 import { open } from "@tauri-apps/plugin-dialog";
 import { get, post } from "../api";
 import { useStore } from "../store";
 import { InterfaceSetting } from "./InterfaceSetting";
-import { Tabs } from "./kit";
+import { Banner, Tabs } from "./kit";
+import { MAC } from "../keys";
 
 interface Repo {
   full_name: string;
@@ -24,14 +25,17 @@ const TEMPLATES = [
 ] as const;
 
 export function NewProject() {
-  const [mode, setMode] = useState<"template" | "clone">("template");
+  const [mode, setMode] = useState<"template" | "clone">(() => (useStore.getState().creating === "clone" ? "clone" : "template"));
   const creation = useProjectCreation();
-  const { parent, setParent, busy, error, setError, created, run, reopen, resetOperation } = creation;
+  const { parent, setParent, busy, error, setError, created, gitFailure, run, reopen, resetOperation } = creation;
   const [name, setName] = useState("");
   const [template, setTemplate] = useState<(typeof TEMPLATES)[number]["id"]>("empty");
   const [repos, setRepos] = useState<Repo[]>();
   const [filter, setFilter] = useState("");
   const close = () => useStore.setState({ creating: false });
+  // Asked again while open (the palette's Clone from GitHub…): follow it, unless a run is under way.
+  const asked = useStore((s) => s.creating);
+  useEffect(() => { if (asked && !busy && !created) setMode(asked); }, [asked]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (mode !== "clone" || repos) return;
@@ -78,7 +82,7 @@ export function NewProject() {
             Location <code className="project-location">{parent ?? "Finding your Oya Factory projects folder…"}</code> <button disabled={!!busy || !!created} onClick={pick}>Change…</button>
           </p>
           {error && <div className="error" role="alert">{error}</div>}
-          {created ? <><p>Project created at <code className="project-location">{created}</code>.</p><button className="primary" disabled={!!busy} onClick={() => void reopen()}>Open project</button></> : mode === "template" ? (
+          {created ? <>{gitFailure ? <NoRepository path={created} why={gitFailure} /> : <p>Project created at <code className="project-location">{created}</code>.</p>}<button className="primary" disabled={!!busy} onClick={() => void reopen()}>Open project</button></> : mode === "template" ? (
             <>
               <label className="field">
                 Name (optional)
@@ -98,7 +102,7 @@ export function NewProject() {
               <button
                 className="primary"
                 disabled={!valid || !parent || !!busy}
-                onClick={() => run("create", (ep, operation) => post<{ path: string }>(ep, "/api/project/new", { name: name.trim(), parent, template, operation }).then((r) => r.path))}
+                onClick={() => run("create", (ep, operation) => post<Made>(ep, "/api/project/new", { name: name.trim(), parent, template, operation }))}
               >
                 {busy === "create" ? "Creating project…" : "Create project"}
               </button>
@@ -117,7 +121,7 @@ export function NewProject() {
                     title={r.description ?? undefined}
                     onClick={() =>
                       run(r.full_name, (ep) =>
-                        post<{ path: string }>(ep, "/api/github/clone", { clone_url: r.clone_url, name: r.name, parent }).then((x) => x.path),
+                        post<Made>(ep, "/api/github/clone", { clone_url: r.clone_url, name: r.name, parent }),
                       )
                     }
                   >
@@ -131,5 +135,20 @@ export function NewProject() {
         </section>
       </div>
     </div>
+  );
+}
+
+/** What to do when git is missing, in the words of the platform it is missing on. */
+const INSTALL_GIT = MAC ? <>Install the Command Line Tools (<code>xcode-select --install</code>)</> : /Win/.test(navigator.platform) ? <>Install Git for Windows</> : <>Install git</>;
+
+/** A project whose files were written but whose `git init` could not run: a status, not an
+ * error — it was created, and the alert watcher would report it as a failure. */
+export function NoRepository({ path, why }: { path: string; why: string }) {
+  return (
+    <Banner tone="warn">
+      Project created at <code className="project-location">{path}</code>, but without a git repository.
+      <br /><code className="git-failure">git: {why}</code>
+      <br />{INSTALL_GIT}, then open the Git tab and choose <strong>Initialise git here</strong>. Until then, Oya Factory can’t commit turns or give lanes their own branches.
+    </Banner>
   );
 }

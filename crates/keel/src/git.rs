@@ -351,6 +351,33 @@ fn check_deadline(deadline: Instant, stop: &std::sync::atomic::AtomicBool) -> st
 // reasons, so they stay four functions; they are four functions *here*, where the difference
 // between them is a thing you can read in one screen.
 
+/// Why a git that ran said no, in its own words: the exit status and the last line it wrote to
+/// stderr. "Git initialization failed" alone was reported from a tester's machine with nothing
+/// to go on — it could not be reproduced outside the app, and git had said why and been ignored.
+pub fn failure(output: &Output) -> String {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    match stderr.lines().map(str::trim).rfind(|l| !l.is_empty()) {
+        Some(line) => format!("{}: {line}", output.status),
+        None => output.status.to_string(),
+    }
+}
+
+/// Whether git can run at all, and if not, what it said.
+///
+/// On a Mac without the Command Line Tools, `/usr/bin/git` is Apple's stub: it offers to install
+/// them and exits non-zero. Measured on a tester's machine, every git the app ran during that
+/// install failed this way. A clone asks first so it can say "git isn't available" rather than
+/// whatever the stub's exit looks like halfway through a clone.
+pub fn available(dir: &Utf8Path) -> Result<(), String> {
+    let mut version = command(dir);
+    version.arg("--version");
+    match output(version) {
+        Ok(out) if out.status.success() => Ok(()),
+        Ok(out) => Err(failure(&out)),
+        Err(e) => Err(format!("git could not be started: {e}")),
+    }
+}
+
 /// Ask git something and take the answer, or nothing. Stderr is dropped.
 ///
 /// For reads whose failure is an answer: "is this a repository", "what branch is this". A caller

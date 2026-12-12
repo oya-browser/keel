@@ -255,7 +255,8 @@ interface State {
   /// Settings over the lane, for the active lane's project. Not saved: a relaunch opens on work.
   settings: boolean;
   /// The new-project page over the window.
-  creating: boolean;
+  /** The New project form, and which tab it opens on; `false` when it is closed. */
+  creating: false | "template" | "clone";
   /** A project just opened with no lanes, waiting for the person to choose its agent and surface. */
   starting?: string;
   /// A confirmation open for the active lane: merge, discard or close.

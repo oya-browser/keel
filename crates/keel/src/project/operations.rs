@@ -95,6 +95,7 @@ mod tests {
             Ok(Created {
                 name: "project-one".into(),
                 path: root.join("project-one").to_string(),
+                git_failure: None,
             })
         })
         .unwrap();

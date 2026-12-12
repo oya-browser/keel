@@ -447,7 +447,8 @@ function useCommands({ lane, showAttention, showTab, togglePanel, toggleSidebar,
   out.push({ id: "next-lane", title: "Next lane", keys: label({ key: "ArrowDown", alt: true }), run: () => cycle(1) });
   out.push({ id: "prev-lane", title: "Previous lane", keys: label({ key: "ArrowUp", alt: true }), run: () => cycle(-1) });
   out.push({ id: "open", title: "Open project…", keys: label({ key: "o" }), run: () => void pickProject() });
-  out.push({ id: "new-project", title: "New project…", run: () => useStore.setState({ creating: true, settings: false }) });
+  out.push({ id: "new-project", title: "New project…", run: () => useStore.setState({ creating: "template", settings: false }) });
+  out.push({ id: "clone-project", title: "Clone from GitHub…", run: () => useStore.setState({ creating: "clone", settings: false }) });
   out.push({ id: "sidebar", title: "Toggle sidebar", keys: label({ key: "e", shift: true }), run: toggleSidebar });
   out.push({ id: "panel", title: "Toggle panel", keys: label({ key: "i", alt: true }), run: togglePanel });
   out.push({ id: "settings", title: "Settings", keys: label({ key: "," }), run: () => useStore.setState({ settings: true }) });
@@ -467,7 +468,8 @@ function Welcome() {
           <button className="primary" onClick={() => void pickProject()}>
             Open project…
           </button>
-          <button onClick={() => useStore.setState({ creating: true })}>New project…</button>
+          <button onClick={() => useStore.setState({ creating: "clone" })}>Clone from GitHub…</button>
+          <button onClick={() => useStore.setState({ creating: "template" })}>New project…</button>
         </div>
       )}
       <p>

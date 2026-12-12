@@ -15,6 +15,15 @@ use crate::serve::AppState;
 
 type ApiResult<T> = Result<Json<T>, (StatusCode, String)>;
 
+/// What to do when git is missing, in the words of the platform it is missing on.
+#[cfg(target_os = "macos")]
+const INSTALL_GIT: &str =
+    "Install the Command Line Tools (`xcode-select --install`), then try again.";
+#[cfg(target_os = "windows")]
+const INSTALL_GIT: &str = "Install Git for Windows, then try again.";
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+const INSTALL_GIT: &str = "Install git, then try again.";
+
 fn bad(e: impl Into<String>) -> (StatusCode, String) {
     (StatusCode::BAD_REQUEST, e.into())
 }
@@ -138,10 +147,17 @@ pub async fn clone(
     // Off the executor: this is the one call in Keel that can take minutes, and running it here
     // stalled every other request for the whole clone — the UI simply stopped responding.
     let (url, name) = (body.clone_url.clone(), body.name.clone());
-    let path = tokio::task::spawn_blocking(move || github::clone(&url, &parent, &name))
-        .await
-        .map_err(|e| bad(e.to_string()))?
-        .map_err(bad)?;
+    // Git is asked first, so a Mac still without the Command Line Tools hears that, not a
+    // clone's half-finished error from Apple's stub.
+    let path = tokio::task::spawn_blocking(move || {
+        crate::git::available(&parent).map_err(|why| {
+            format!("Cloning needs git, and git isn't available. {INSTALL_GIT} (git: {why})")
+        })?;
+        github::clone(&url, &parent, &name)
+    })
+    .await
+    .map_err(|e| bad(e.to_string()))?
+    .map_err(bad)?;
     state.set_repo(path.clone());
     Ok(Json(OpenedRepo {
         path: path.to_string(),
