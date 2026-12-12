@@ -1,4 +1,8 @@
 {
+  "enabledPlugins": {
+    "cloudflare@claude-plugins-official": true,
+    "rust-analyzer-lsp@claude-plugins-official": true
+  },
   "extraKnownMarketplaces": {
     "claude-plugins-official": {
       "source": {
@@ -6,8 +10,5 @@
         "repo": "anthropics/claude-plugins-official"
       }
     }
-  },
-  "enabledPlugins": {
-    "cloudflare@claude-plugins-official": true
   }
 }
