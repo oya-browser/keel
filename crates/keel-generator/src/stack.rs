@@ -18,7 +18,10 @@ pub fn files(name: &str) -> Vec<(&'static str, String)> {
         ("Makefile", MAKEFILE.into()),
         ("docker-compose.yml", f(COMPOSE)),
         ("nginx/nginx.conf", NGINX.into()),
-        (".gitignore", GITIGNORE.into()),
+        (
+            ".gitignore",
+            crate::gitignore::with("Container stack", STACK_GITIGNORE),
+        ),
         (".env.example", ENV_EXAMPLE.into()),
         ("CHANGELOG.md", CHANGELOG.into()),
         ("AGENTS.md", f(AGENTS_MD)),
@@ -252,18 +255,14 @@ http {
 }
 "#;
 
-const GITIGNORE: &str = r#"node_modules/
-.next/
-dist/
-coverage/
-.env
-.env.*
-!.env.example
+/// The stack's own lines, after the shared baseline (`crate::gitignore`). The encrypted env is
+/// what is committed, so it is un-ignored after the baseline's `.env.*`; the plaintext env, the
+/// rendered secrets and the age key never are.
+const STACK_GITIGNORE: &str = r#".next/
 !backend/.env.age
 backend/.env
 k8s/secrets.yaml
 age-key.txt
-.DS_Store
 "#;
 
 const ENV_EXAMPLE: &str = r#"# Copy to backend/.env. Never commit backend/.env; commit backend/.env.age (make encrypt-env).

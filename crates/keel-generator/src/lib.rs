@@ -14,6 +14,7 @@
 //! ephemeral and resets to the image on every restart.
 
 pub mod cloudflare;
+pub mod gitignore;
 pub mod packs;
 pub mod skills;
 pub mod stack;

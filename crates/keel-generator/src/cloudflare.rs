@@ -67,7 +67,13 @@ fn template_files(name: &str, template: Template) -> Vec<(&'static str, String)>
 
     let mut files: Vec<(&'static str, String)> = vec![
         ("CLAUDE.md", f(CLAUDE_MD)),
-        (".gitignore", GITIGNORE.to_string()),
+        (
+            ".gitignore",
+            match template {
+                Template::Empty => crate::gitignore::with("Empty", ""),
+                _ => crate::gitignore::with("Cloudflare app", APP_GITIGNORE),
+            },
+        ),
         ("README.md", f(README_MD)),
     ];
 
@@ -279,9 +285,9 @@ infra/deploy.sh prod   # upload a prod version and print its preview URL
 Promotion to production is a separate, gated step — see `infra/README.md`.
 "#;
 
-const GITIGNORE: &str = "node_modules/\n.next/\n.open-next/\n.wrangler/\ndist/\n.DS_Store\n\n\
-     # Never commit real values.\n.env\n.env.*\n!.env.example\n\n\
-     # Repository-supplied agent config, quarantined by `keel trust`.\n.keel/quarantine/\n";
+/// The app's own build output, after the shared baseline (`crate::gitignore`): Next.js, OpenNext
+/// and Wrangler's local state.
+const APP_GITIGNORE: &str = ".next/\n.open-next/\n.wrangler/\n";
 
 // Recipes need real tabs, so this one is not a raw string.
 const MAKEFILE: &str = "# The gate. Keel and CI both run `make check`, so there is exactly one\n\
@@ -821,6 +827,20 @@ mod tests {
             .unwrap_or_else(|| panic!("scaffold is missing {name}"))
             .1
             .clone()
+    }
+
+    /// Every template starts from the shared baseline, and only the app adds web build output.
+    #[test]
+    fn every_template_ignores_the_baseline_and_only_its_own_build_output() {
+        for template in [Template::Empty, Template::App, Template::Stack] {
+            let ignore = get(&files(template), ".gitignore");
+            assert!(ignore.lines().any(|l| l == "*.log"), "{template:?}");
+            assert!(ignore.lines().any(|l| l == "!.env.example"), "{template:?}");
+        }
+        let empty = get(&files(Template::Empty), ".gitignore");
+        assert!(!empty.contains(".next/") && !empty.contains(".wrangler/"));
+        let app = get(&files(Template::App), ".gitignore");
+        assert!(app.contains(".wrangler/") && app.contains(".open-next/"));
     }
 
     #[test]
