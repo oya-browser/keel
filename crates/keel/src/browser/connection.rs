@@ -168,14 +168,19 @@ impl Client {
         #[cfg(test)]
         let listener = self.listener;
         let actual = crate::serve::in_blocking(move || {
-            let pid = listener(port, &installation).map_err(|why| {
-                #[cfg(target_os = "macos")]
+            let pid = listener(port, &installation);
+            // On macOS a listener that is gone because Oya exited reads as a restart. Elsewhere
+            // there is no such check, so the error passes through untouched — a `map_err` that
+            // returns its input on those builds is what clippy refused on Linux.
+            #[cfg(target_os = "macos")]
+            let pid = pid.map_err(|why| {
                 if detection::exited(expected) {
-                    return RESTARTED.to_owned();
+                    RESTARTED.to_owned()
+                } else {
+                    why
                 }
-                why
-            })?;
-            Ok::<_, String>(pid)
+            });
+            Ok::<_, String>(pid?)
         })
         .await?;
         if actual != expected {
