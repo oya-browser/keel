@@ -180,7 +180,7 @@ impl Client {
                     why
                 }
             });
-            Ok::<_, String>(pid?)
+            pid
         })
         .await?;
         if actual != expected {
