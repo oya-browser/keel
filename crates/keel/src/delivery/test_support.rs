@@ -200,21 +200,15 @@ impl Fixture {
             .real()
             .unwrap();
         git(&root, &["init", "-q", "-b", "main"]);
+        // An identity in the repository's own config, not on one command: a test that commits
+        // again later (in the repository or a checkout of it) failed on a machine with no global
+        // git identity, which is every CI runner.
+        git(&root, &["config", "user.name", "Delivery tests"]);
+        git(&root, &["config", "user.email", "delivery@example.invalid"]);
         std::fs::write(root.join("README.md"), "original\n").unwrap();
         std::fs::write(root.join("Makefile"), "check:\n\ttrue\n").unwrap();
         git(&root, &["add", "-A"]);
-        git(
-            &root,
-            &[
-                "-c",
-                "user.name=Delivery tests",
-                "-c",
-                "user.email=delivery@example.invalid",
-                "commit",
-                "-qm",
-                "initial",
-            ],
-        );
+        git(&root, &["commit", "-qm", "initial"]);
         let runtime = Arc::new(FakeRuntime::default());
         let clock = Arc::new(TestClock(AtomicU64::new(1000)));
         *runtime.root.locked() = Some(root.clone());
