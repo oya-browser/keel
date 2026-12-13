@@ -5,23 +5,35 @@ import { open as openStream } from "../streams";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { check, DOWNLOAD_PAGE, useUpdate } from "../update";
 
-interface Claude {
+/** One coding agent as `GET /api/coding-agents` reports it. */
+export interface AgentStatus {
+  id: string;
+  name: string;
   installed: boolean;
   version?: string | null;
-  authenticated: boolean;
+  /** `null` where the agent has no command that says: it signs in the first time a lane starts it. */
+  signed_in?: boolean | null;
   account?: string | null;
   plan?: string | null;
+  can_sign_in: boolean;
 }
 
-/** Retain installation and sign-in streams while the person moves between settings sections. */
-export function ClaudeSection({ ep }: { ep: Endpoint }) {
-  const [claude, setClaude] = useState<Claude>();
+/** Whether an agent is ready to run a lane: installed, and signed in where that can be known. */
+const connected = (a: AgentStatus) => a.installed && a.signed_in !== false;
+
+/** Connected agents first, each group in the daemon's order. */
+export const agentOrder = (agents: AgentStatus[]) => [...agents.filter(connected), ...agents.filter((a) => !connected(a))];
+
+/** Every coding agent a lane can start: the connected ones say who they are, and the rest offer
+ *  Connect, which installs the agent and then starts its own sign-in where it has one. */
+export function AgentsSection({ ep }: { ep: Endpoint }) {
+  const [agents, setAgents] = useState<AgentStatus[]>();
   const [log, setLog] = useState<string[]>([]);
   const [busy, setBusy] = useState<string>();
-  // The running install or login. Closed by Cancel and by leaving the page: a login waits on the
-  // browser for as long as it takes, and closing the stream is what ends the process behind it.
+  // The running install or sign-in. Closed by Cancel and by leaving the page: a sign-in waits on
+  // the browser for as long as it takes, and closing the stream is what ends the process behind it.
   const stream = useRef<{ close(): void }>(undefined);
-  const read = useCallback(() => get<Claude>(ep, "/api/claude").then(setClaude, () => undefined), [ep]);
+  const read = useCallback(() => get<AgentStatus[]>(ep, "/api/coding-agents").then((a) => { setAgents(a); return a; }, () => undefined), [ep]);
   useEffect(() => {
     void read();
     return () => stream.current?.close();
@@ -32,11 +44,11 @@ export function ClaudeSection({ ep }: { ep: Endpoint }) {
     setBusy(undefined);
     void read();
   }
-  function run(action: "install" | "login") {
-    setBusy(action);
-    setLog([]);
+  function run(agent: AgentStatus, step: "install" | "login") {
+    setBusy(agent.id);
+    if (step === "install") setLog([]);
     stream.current = openStream(
-      url(ep, `/api/claude/${action}`),
+      url(ep, `/api/coding-agents/${step}`, { id: agent.id }),
       ep.token,
       (events) => {
         const lines = events.filter((e) => e.event === "line" || e.event === "fatal").map((e) => String(e.data));
@@ -44,47 +56,43 @@ export function ClaudeSection({ ep }: { ep: Endpoint }) {
       },
       () => {
         stream.current = undefined;
-        setBusy(undefined);
-        void read();
+        void read().then((all) => {
+          const now = all?.find((a) => a.id === agent.id);
+          // Installed and not yet signed in: carry straight on into its sign-in.
+          if (step === "install" && now?.installed && now.signed_in === false && now.can_sign_in) run(now, "login");
+          else setBusy(undefined);
+        });
       },
       // The install runs a downloaded script, so its route takes POST only.
-      action === "install" ? "POST" : "GET",
+      step === "install" ? "POST" : "GET",
     );
   }
+  if (!agents) return <section className="settings-section agents-section"><h3>Coding agents</h3><p className="muted">Checking…</p></section>;
+  const ordered = agentOrder(agents);
   return (
-    <section className="settings-section">
-      {!claude ? (
-        <p className="muted">Checking…</p>
-      ) : !claude.installed ? (
-        <>
-          <p>Claude Code is not installed. Oya Factory runs your own <code>claude</code>, so it needs it first.</p>
-          <button className="primary" disabled={!!busy} onClick={() => run("install")}>
-            {busy === "install" ? "Installing…" : "Install Claude Code"}
-          </button>
-        </>
-      ) : !claude.authenticated ? (
-        <>
-          <p>
-            Installed ({claude.version}), but not logged in. Logging in opens your browser; this page shows what it says.
-          </p>
-          <button className="primary" disabled={!!busy} onClick={() => run("login")}>
-            {busy === "login" ? "Waiting for the browser…" : "Log in"}
-          </button>
-        </>
-      ) : (
-        <p>
-          {claude.version} · logged in{claude.account ? ` as ${claude.account}` : ""}
-          {claude.plan ? ` · ${claude.plan}` : ""}
-        </p>
-      )}
-      {busy && (
-        <button className="link small" onClick={cancel}>
-          Cancel
-        </button>
-      )}
+    <section className="settings-section agents-section">
+      <h3>Coding agents</h3>
+      <ul className="agent-rows">
+        {ordered.map((a) => <AgentRow key={a.id} agent={a} busy={busy === a.id} disabled={!!busy} connect={() => run(a, a.installed ? "login" : "install")} />)}
+      </ul>
+      {busy && <button className="link small" onClick={cancel}>Cancel</button>}
       {log.length > 0 && <Log lines={log} />}
     </section>
   );
+}
+
+/** One agent: what it is connected as, or a Connect button. */
+function AgentRow({ agent: a, busy, disabled, connect }: { agent: AgentStatus; busy: boolean; disabled: boolean; connect: () => void }) {
+  const detail = !a.installed ? "Not installed"
+    : a.signed_in === false ? `${a.version ?? "Installed"} · not signed in`
+    : [a.version, a.signed_in ? `signed in${a.account ? ` as ${a.account}` : ""}` : "signs in the first time a lane starts it", a.plan].filter(Boolean).join(" · ");
+  const offer = !a.installed || (a.signed_in === false && a.can_sign_in);
+  return <li className="agent-row">
+    <span className={`agent-dot${connected(a) ? " on" : ""}`} aria-hidden />
+    <span className="agent-name">{a.name}</span>
+    <span className="agent-detail muted">{detail}</span>
+    {offer && <button className="primary" disabled={disabled} onClick={connect}>{busy ? (a.installed ? "Waiting for the browser…" : "Installing…") : "Connect"}</button>}
+  </li>;
 }
 
 /// Output with its links clickable: a login prints the URL to finish it at.

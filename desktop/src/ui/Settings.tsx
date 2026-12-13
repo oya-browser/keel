@@ -6,7 +6,7 @@ import { InterfaceSetting } from "./InterfaceSetting";
 import { AppearanceSetting } from "./AppearanceSetting";
 import { PrivacySetting } from "./PrivacySetting";
 import { useStore } from "../store";
-import { ClaudeSection, UpdatesSection } from "./SettingsServices";
+import { AgentsSection, UpdatesSection } from "./SettingsServices";
 import { ProjectTrust } from "./settings/ProjectTrust";
 import { QuickCommands } from "./settings/QuickCommands";
 import { Devices } from "./settings/Devices";
@@ -35,7 +35,7 @@ export function Settings() {
       preferences={<><AppearanceSetting /><NotificationSetting /><InterfaceSetting applyToLane /><BrowserPreference /><PrivacySetting /></>}
       devices={<Devices />}
       teams={<AccountTeams />}
-      claude={endpoint ? <ClaudeSection key={project} ep={endpoint} /> : <p className="muted">{unavailable}</p>}
+      agents={endpoint ? <AgentsSection key={project} ep={endpoint} /> : <section className="settings-section agents-section"><h3>Coding agents</h3><p className="muted">{unavailable}</p></section>}
       updates={<UpdatesSection />}
     />
   </div>;

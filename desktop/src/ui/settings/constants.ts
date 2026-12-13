@@ -5,6 +5,5 @@ export const SETTINGS_DESTINATIONS = [
   { id: "preferences", label: "Preferences", icon: "gear" },
   { id: "devices", label: "Devices", icon: "phone" },
   { id: "teams", label: "Teams", icon: "users" },
-  { id: "claude", label: "Claude Code", icon: "terminal" },
   { id: "updates", label: "Updates", icon: "rotate-cw" },
 ] as const;

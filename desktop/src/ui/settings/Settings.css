@@ -66,3 +66,12 @@
   .settings-navigation a { padding: 8px; }
   .project-trust-surface { padding: 16px; }
 }
+/* Coding agents under Account: one row each, connected ones first, Connect on the rest. */
+.settings-page .agents-section h3 { margin: 0 0 8px; font: 600 var(--t-body) var(--font); }
+.agent-rows { list-style: none; margin: 0; padding: 0; }
+.agent-row { display: flex; align-items: center; gap: 10px; min-height: 40px; }
+.agent-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); flex: none; }
+.agent-dot.on { background: var(--accent); }
+.agent-name { font-weight: 550; flex: none; }
+.agent-detail { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-row button { flex: none; }

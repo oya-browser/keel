@@ -4,10 +4,10 @@ import { Icon } from "../icons";
 import { SETTINGS_DESTINATIONS } from "./constants";
 import { takeWanted, type Destination } from "./open";
 
-interface Props { account: ReactNode; trust: ReactNode; preferences: ReactNode; devices: ReactNode; teams: ReactNode; claude: ReactNode; updates: ReactNode }
+interface Props { account: ReactNode; trust: ReactNode; preferences: ReactNode; devices: ReactNode; teams: ReactNode; agents: ReactNode; updates: ReactNode }
 
 /** Focus labelled destinations without replacing controls, losing drafts, or stopping login streams. */
-export function SettingsLayout({ account, trust, preferences, devices, teams, claude, updates }: Props) {
+export function SettingsLayout({ account, trust, preferences, devices, teams, agents, updates }: Props) {
   const [selected, setSelected] = useState<Destination>("account");
   function jump(id: Destination) {
     setSelected(id);
@@ -28,7 +28,7 @@ export function SettingsLayout({ account, trust, preferences, devices, teams, cl
     </nav>
     <div className="settings-body settings-content">
       <section className="settings-group" aria-labelledby="settings-account">
-        <GroupHeading id="account" title="Account" detail="Your Oya Factory account, signed in with GitHub. Teams and 4G use it." />{account}
+        <GroupHeading id="account" title="Account" detail="Your Oya Factory account, signed in with GitHub, and the coding agents your lanes run." />{account}{agents}
       </section>
       <div className="settings-group settings-project-group">{trust}</div>
       <section className="settings-group" aria-labelledby="settings-preferences">
@@ -39,9 +39,6 @@ export function SettingsLayout({ account, trust, preferences, devices, teams, cl
       </section>
       <section className="settings-group" aria-labelledby="settings-teams">
         <GroupHeading id="teams" title="Teams" detail="Repositories whose pull requests must be made in Oya Factory." />{teams}
-      </section>
-      <section className="settings-group" aria-labelledby="settings-claude">
-        <GroupHeading id="claude" title="Claude Code" detail="Installation and sign-in for your coding agent." />{claude}
       </section>
       <section className="settings-group" aria-labelledby="settings-updates">
         <GroupHeading id="updates" title="Updates" detail="The version you’re running. Oya Factory is free and open source (MIT)." />{updates}

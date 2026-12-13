@@ -136,6 +136,169 @@ pub async fn claude_status() -> Json<ClaudeStatus> {
     Json(out)
 }
 
+/// Every coding agent a lane can start, by the id a lane carries, the program it runs and the
+/// name a person knows it by — the rows under Settings › Account.
+const AGENTS: [Agent; 4] = [
+    ("claude", "claude", "Claude Code"),
+    ("codex", "codex", "Codex"),
+    ("antigravity", "agy", "Antigravity"),
+    ("opencode", "opencode", "OpenCode"),
+];
+
+/// One coding agent as Settings shows it.
+#[derive(Serialize, Default, Debug, PartialEq)]
+pub struct AgentStatus {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub installed: bool,
+    pub version: Option<String>,
+    /// `None` where the agent has no command that says, so the page says when it signs in
+    /// instead of guessing: Antigravity and OpenCode ask the first time a lane starts them.
+    pub signed_in: Option<bool>,
+    /// Who or how, for display. Never a token.
+    pub account: Option<String>,
+    pub plan: Option<String>,
+    /// Whether Settings can start the agent's own sign-in.
+    pub can_sign_in: bool,
+}
+
+/// Every coding agent: installed, its version and whether it is signed in, asked at once so the
+/// slowest is the wait rather than the sum.
+pub async fn agents_status() -> Json<Vec<AgentStatus>> {
+    // no-blocking: tokio processes with timeouts; nothing blocks.
+    let (a, b, c, d) = tokio::join!(
+        agent_status(AGENTS[0]),
+        agent_status(AGENTS[1]),
+        agent_status(AGENTS[2]),
+        agent_status(AGENTS[3]),
+    );
+    Json(vec![a, b, c, d])
+}
+
+/// An agent's id, program and name.
+type Agent = (&'static str, &'static str, &'static str);
+
+async fn agent_status((id, program, name): Agent) -> AgentStatus {
+    let mut out = AgentStatus {
+        id,
+        name,
+        can_sign_in: login_args(id).is_some(),
+        ..Default::default()
+    };
+    let Some(version) = run(program, &["--version"]).await else {
+        return out;
+    };
+    out.installed = true;
+    out.version = version.lines().next().map(|l| l.trim().to_string());
+    match id {
+        "claude" => {
+            let mut claude = ClaudeStatus::default();
+            if let Some(body) = run("claude", &["auth", "status"]).await {
+                apply_claude_auth(&mut claude, &body);
+            }
+            out.signed_in = Some(claude.authenticated);
+            (out.account, out.plan) = (claude.account, claude.plan);
+        }
+        "codex" => {
+            let said = codex_login_status().await;
+            out.signed_in = Some(said.is_some());
+            out.account = said.as_deref().and_then(codex_account);
+        }
+        _ => {}
+    }
+    out
+}
+
+/// What `codex login status` says when it is signed in, or `None`. Measured on 0.177.4: it
+/// exits 0 and writes "Logged in using ChatGPT" to stderr, not stdout.
+async fn codex_login_status() -> Option<String> {
+    let mut command = std::process::Command::new(crate::permissions::program("codex"));
+    command.args(["login", "status"]);
+    let output = crate::serve::in_blocking(move || {
+        crate::git::output_within(command, std::time::Duration::from_secs(8))
+    })
+    .await
+    .ok()?;
+    let said = [output.stdout, output.stderr].concat();
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&said).trim().to_string())
+}
+
+/// "Logged in using ChatGPT" → "ChatGPT": how Codex is signed in, which is all it says.
+fn codex_account(said: &str) -> Option<String> {
+    let how = said
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("Logged in using "))?;
+    Some(how.trim().to_string())
+}
+
+/// The agent's own sign-in, where it has one a page can start: it opens the browser and prints
+/// the address to finish at.
+fn login_args(id: &str) -> Option<(&'static str, &'static [&'static str])> {
+    const CLAUDE: &[&str] = &["auth", "login"];
+    const CODEX: &[&str] = &["login"];
+    match id {
+        "claude" => Some(("claude", CLAUDE)),
+        "codex" => Some(("codex", CODEX)),
+        _ => None,
+    }
+}
+
+#[derive(Deserialize)]
+pub struct AgentQuery {
+    id: String,
+}
+
+/// Install one coding agent with its vendor's installer, from `install.rs`'s one table, streamed.
+/// POST: it runs a downloaded script.
+pub async fn install_agent(
+    Query(q): Query<AgentQuery>,
+) -> Result<Sse<ReceiverStream<Result<Event, Infallible>>>, (axum::http::StatusCode, String)> {
+    // no-blocking: spawns a tokio process and streams it.
+    let installer = AGENTS
+        .iter()
+        .find(|(id, ..)| *id == q.id)
+        .and_then(|(_, program, _)| crate::install::for_program(program))
+        .ok_or((
+            axum::http::StatusCode::NOT_FOUND,
+            format!("no agent `{}`", q.id),
+        ))?;
+    let shown = format!("$ {}", installer.command);
+    #[cfg(not(windows))]
+    let command = {
+        let mut command = Command::new("bash");
+        command
+            .args(["-o", "pipefail", "-lc"])
+            .arg(format!("echo '{shown}'; {}", installer.command));
+        command
+    };
+    #[cfg(windows)]
+    let command = {
+        let mut command = Command::new("powershell");
+        command
+            .args(["-NoProfile", "-Command"])
+            .arg(format!("Write-Output '{shown}'; {}", installer.command));
+        command
+    };
+    Ok(stream(command))
+}
+
+/// Start one coding agent's own sign-in, streamed.
+pub async fn login_agent(
+    Query(q): Query<AgentQuery>,
+) -> Result<Sse<ReceiverStream<Result<Event, Infallible>>>, (axum::http::StatusCode, String)> {
+    // no-blocking: spawns a tokio process and streams it.
+    let (program, args) = login_args(&q.id).ok_or((
+        axum::http::StatusCode::NOT_FOUND,
+        format!("`{}` signs in when a lane first starts it", q.id),
+    ))?;
+    let mut command = Command::new(crate::permissions::program(program));
+    command.args(args);
+    Ok(stream(command))
+}
+
 /// Whether `claude` is on this machine and logged in: what a plugin install needs before it is
 /// worth starting, since the CLI does the installing.
 pub(crate) async fn claude_ready() -> bool {
@@ -1416,5 +1579,38 @@ mod tests {
             assert_eq!(tool(t.id).map(|x| x.id), Some(t.id));
         }
         assert!(tool("definitely-not-a-tool").is_none());
+    }
+}
+
+#[cfg(test)]
+mod agents_tests {
+    use super::*;
+
+    /// Every agent a lane can start has a row, and every row can be installed from Settings.
+    #[test]
+    fn every_agent_a_lane_starts_is_listed_and_installable() {
+        for provider in ["claude", "codex", "antigravity", "opencode"] {
+            let row = AGENTS
+                .iter()
+                .find(|(id, ..)| *id == provider)
+                .expect(provider);
+            assert_eq!(row.1, crate::agent::program_of(provider));
+            assert!(crate::install::for_program(row.1).is_some(), "{provider}");
+        }
+    }
+
+    /// Codex says how it is signed in and nothing else; that is what is shown.
+    #[test]
+    fn codex_says_how_it_is_signed_in() {
+        assert_eq!(codex_account("Logged in using ChatGPT\n").as_deref(), Some("ChatGPT"));
+        assert_eq!(codex_account("Logged in using an API key").as_deref(), Some("an API key"));
+        assert_eq!(codex_account("Not logged in"), None);
+    }
+
+    /// Only an agent with a sign-in a page can start offers one; the rest sign in in their lane.
+    #[test]
+    fn only_claude_and_codex_sign_in_from_settings() {
+        assert!(login_args("claude").is_some() && login_args("codex").is_some());
+        assert!(login_args("antigravity").is_none() && login_args("opencode").is_none());
     }
 }
