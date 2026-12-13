@@ -1602,8 +1602,14 @@ mod agents_tests {
     /// Codex says how it is signed in and nothing else; that is what is shown.
     #[test]
     fn codex_says_how_it_is_signed_in() {
-        assert_eq!(codex_account("Logged in using ChatGPT\n").as_deref(), Some("ChatGPT"));
-        assert_eq!(codex_account("Logged in using an API key").as_deref(), Some("an API key"));
+        assert_eq!(
+            codex_account("Logged in using ChatGPT\n").as_deref(),
+            Some("ChatGPT")
+        );
+        assert_eq!(
+            codex_account("Logged in using an API key").as_deref(),
+            Some("an API key")
+        );
         assert_eq!(codex_account("Not logged in"), None);
     }
 

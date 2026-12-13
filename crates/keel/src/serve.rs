@@ -1345,7 +1345,10 @@ async fn serve(state: AppState, port: u16) -> Result<()> {
             "/api/coding-agents/install",
             axum::routing::post(crate::clitools::install_agent),
         )
-        .route("/api/coding-agents/login", get(crate::clitools::login_agent))
+        .route(
+            "/api/coding-agents/login",
+            get(crate::clitools::login_agent),
+        )
         .route("/api/cli", get(crate::clitools::status))
         .route("/api/cli/install", get(crate::clitools::install))
         .route("/api/cli/install-all", get(crate::clitools::install_all))
