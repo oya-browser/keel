@@ -9,6 +9,7 @@ import { childrenOf, childScope, useChildPane, useChildReading, releaseGridText,
 import { gridColumns, useHeldSlots, useFlip, useLiveInvocations, useVisibleChildren, usePaneMotion, useReducedMotion, PANE_OPEN_MS, PANE_CLOSE_MS, PANE_MOVE_MS, SPLIT_LINGER_MS } from "../subagents";
 import { useGridOutput } from "../subagent-output";
 import { terminalPaneColors } from "../design/terminal";
+import { useAppearance } from "../appearance";
 import { onTerminalFont, terminalFont } from "../zoom";
 import { MemberAvatar } from "./MemberAvatar";
 import { Icon } from "./icons";
@@ -76,11 +77,12 @@ export function SubagentsPane({ lane, hidden, enabled = true, surface = "termina
     const observer = new ResizeObserver(() => setWidth(node.clientWidth));
     setWidth(node.clientWidth); observer.observe(node); return () => observer.disconnect();
   }, []);
+  const { dark } = useAppearance();
   const { sizes, sizeOf, resize, maxed, open } = usePaneSizes(shown);
   const { columns, span, template } = gridLayout(width, shown.length, open.length, !!maxed);
   const lastOpen = open.at(-1)?.slot;
   useFlip(grid, shown.map((child) => child.slot + (sizes[child.slot] ?? "")).join() + "/" + columns, reduced);
-  const style = { ...terminalPaneColors(), "--terminal-columns": columns, "--terminal-rows": template, "--child-terminal-font": font + "px", "--pane-open-ms": PANE_OPEN_MS + "ms", "--pane-close-ms": PANE_CLOSE_MS + "ms", "--pane-move-ms": PANE_MOVE_MS + "ms" } as CSSProperties;
+  const style = { ...terminalPaneColors(dark), "--terminal-columns": columns, "--terminal-rows": template, "--child-terminal-font": font + "px", "--pane-open-ms": PANE_OPEN_MS + "ms", "--pane-close-ms": PANE_CLOSE_MS + "ms", "--pane-move-ms": PANE_MOVE_MS + "ms" } as CSSProperties;
   const returnToMain = () => { main.current?.scrollIntoView({ block: "nearest" }); focusMain(lane); };
   const agentName = current?.agent === "claude" ? "Claude Code" : AGENT_NAME[current?.agent ?? "claude"];
   const mainName = surface === "chat" ? "Conversation" : "Main terminal";

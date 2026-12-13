@@ -11,7 +11,11 @@ import { isKeel } from "../keys";
 import type { SearchAddon } from "@xterm/addon-search";
 import { TerminalFind, useFindKey } from "./TerminalFind";
 import { onTerminalFont, terminalFont } from "../zoom";
-import { terminalXtermTheme as theme } from "../design/terminal";
+import { terminalXtermTheme } from "../design/terminal";
+import { isDark, onAppearance } from "../appearance";
+
+/** The xterm theme for the window's appearance right now. */
+const theme = () => terminalXtermTheme(isDark());
 import { SubagentsPane } from "./SubagentsPane";
 import { TerminalFileSurface } from "./TerminalFileFeedback";
 
@@ -180,6 +184,9 @@ export function Terminal({ lane, agent = false, hidden = false, onExit, onTitle 
       wheelScrollsHistory(term);
       term.open(host.current);
       const unfollow = followBottom(term, host.current);
+      // Every terminal follows the appearance, live. A running agent keeps the colours it started
+      // with until it next starts — Claude Code reads its theme once, at launch.
+      const untheme = onAppearance(() => { term.options.theme = theme(); setBg(theme().background); });
       const current = useStore.getState().lanes[lane];
       const params = new URLSearchParams();
       if (wt) params.set("wt", wt);
@@ -200,7 +207,7 @@ export function Terminal({ lane, agent = false, hidden = false, onExit, onTitle 
         if (current.known) params.set("resume", "true");
         if (takeoverRef.current) params.set("takeover", "true");
         // Claude Code is started in the terminal's theme; Codex and agy ask the terminal itself.
-        params.set("theme", "dark");
+        params.set("theme", isDark() ? "dark" : "light");
       }
       // The token goes as a subprotocol: a page's WebSocket cannot set headers, and a URL is
       // somewhere it would be logged.
@@ -257,6 +264,7 @@ export function Terminal({ lane, agent = false, hidden = false, onExit, onTitle 
       cleanup = () => {
         openingFocus.dispose();
         unfont();
+        untheme();
         unfollow();
         unregister();
         observer.disconnect();

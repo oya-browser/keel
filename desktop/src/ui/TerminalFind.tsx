@@ -6,6 +6,7 @@ import { ideCommand } from "../ide-keys";
 import { MAC, matches } from "../keys";
 import { Icon } from "./icons";
 import { terminalFindDecorations } from "../design/terminal";
+import { isDark } from "../appearance";
 
 /// ⌘F (Ctrl+Shift+F on Windows, or the editor's Find chord) inside a terminal opens its find bar.
 /// Caught on the host, before the window's handler, so the editor's Find keeps it everywhere else.
@@ -56,7 +57,7 @@ export function TerminalFind({ search, onClose, focusTerminal, selectToken }: { 
   useEffect(() => input.current?.select(), [selectToken]);
   const go = (forward: boolean, q = query) => {
     if (!q) return search.clearDecorations();
-    const opts = { decorations: terminalFindDecorations(), incremental: false };
+    const opts = { decorations: terminalFindDecorations(isDark()), incremental: false };
     if (forward) search.findNext(q, opts);
     else search.findPrevious(q, opts);
   };
