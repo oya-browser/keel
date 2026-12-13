@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""Render Oya Factory's app icon from the shared Oya ring geometry.
+"""Render Oya Factory's app icon: Oya's overlapping pair, drawn as two rounded squares.
 
-The flat ink tile and paper/lime rings follow AgentChrome's OyaLogo. Supersampling
+Oya Browser's icon is the two rings, and the two apps sat side by side in the Dock looking the
+same. Factory keeps the ink tile, the paper front and lime back, the size and the offset, and
+changes the shape — so it reads as a sibling, and as itself. Supersampling
 keeps the vector geometry smooth at Dock sizes without a new rendering dependency.
 Usage: python3 packaging/icon.py <out-dir> [--full-bleed]
 
@@ -23,18 +25,26 @@ INSET = 100 * SS
 PHONE_INSET = 170 * SS
 TILE_RADIUS = 185 * SS
 MARK_VIEWBOX = 512
-RING_RADIUS = 160
-RING_STROKE = 80
+# Half the side of each square and its corner radius, measured on the stroke's centre line,
+# the stroke, and where the front (paper) and back (lime) squares sit: lighter than the rings,
+# with the tile showing around them, as the preview chosen on 12 Dec 2026 drew them.
+SQUARE_HALF = 124
+SQUARE_CORNER = 60
+RING_STROKE = 52
+FRONT = 219
+BACK = 293
 ICON_SIZES = (16, 32, 128, 256, 512)
 
 
 def ring(draw, center, color, inset=INSET):
-    """Preserve OyaLogo's centered stroke while Pillow draws ellipse strokes inward."""
+    """One rounded square, its stroke centred on the outline as the SVG mark draws it, while
+    Pillow draws strokes inward."""
     scale = (CANVAS - 2 * inset) / MARK_VIEWBOX
-    radius = (RING_RADIUS + RING_STROKE / 2) * scale
+    half = (SQUARE_HALF + RING_STROKE / 2) * scale
     point = inset + center * scale
-    bounds = (point - radius, point - radius, point + radius, point + radius)
-    draw.ellipse(bounds, outline=color, width=round(RING_STROKE * scale))
+    bounds = (point - half, point - half, point + half, point + half)
+    corner = (SQUARE_CORNER + RING_STROKE / 2) * scale
+    draw.rounded_rectangle(bounds, radius=corner, outline=color, width=round(RING_STROKE * scale))
 
 
 def render() -> Image.Image:
@@ -43,8 +53,8 @@ def render() -> Image.Image:
     draw = ImageDraw.Draw(image)
     bounds = (INSET, INSET, CANVAS - INSET, CANVAS - INSET)
     draw.rounded_rectangle(bounds, radius=TILE_RADIUS, fill=INK)
-    ring(draw, 276, LIME)
-    ring(draw, 236, PAPER)
+    ring(draw, BACK, LIME)
+    ring(draw, FRONT, PAPER)
     return image.resize((OUT, OUT), Image.Resampling.LANCZOS)
 
 
@@ -52,8 +62,8 @@ def render_full_bleed() -> Image.Image:
     """The same tile filling the square, opaque: the phone's launcher draws the corners."""
     image = Image.new("RGB", (CANVAS, CANVAS), INK[:3])
     draw = ImageDraw.Draw(image)
-    ring(draw, 276, LIME, inset=PHONE_INSET)
-    ring(draw, 236, PAPER, inset=PHONE_INSET)
+    ring(draw, BACK, LIME, inset=PHONE_INSET)
+    ring(draw, FRONT, PAPER, inset=PHONE_INSET)
     return image.resize((OUT, OUT), Image.Resampling.LANCZOS)
 
 

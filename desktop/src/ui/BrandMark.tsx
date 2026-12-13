@@ -1,8 +1,9 @@
-/** Oya's overlapping rings keep Factory recognizable beside the rest of the product family. */
-/** Keep the shared mark's geometry stable while its foreground follows the active theme. */
+/** Oya Factory's mark: Oya's overlapping pair, as two rounded squares — the browser keeps the
+ *  rings, so the two apps are siblings and never the same icon. The app icon draws the same
+ *  geometry (`packaging/icon.py`); here it fills the box, and its front follows the theme. */
 export function BrandMark({ size = 22 }: { size?: number }) {
   return <svg width={size} height={size} viewBox="0 0 512 512" fill="none" aria-hidden="true">
-    <circle cx="276" cy="276" r="160" stroke="var(--lime)" strokeWidth="80" />
-    <circle cx="236" cy="236" r="160" stroke="var(--text)" strokeWidth="80" />
+    <rect x="153.5" y="153.5" width="292" height="292" rx="71" stroke="var(--lime)" strokeWidth="61" />
+    <rect x="66.5" y="66.5" width="292" height="292" rx="71" stroke="var(--text)" strokeWidth="61" />
   </svg>;
 }
