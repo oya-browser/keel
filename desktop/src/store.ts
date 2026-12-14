@@ -21,11 +21,27 @@ import { sessionEnded } from "./activity";
 import { createLaneNames, restoredNaming, sessionForLane, type Naming } from "./lane-names";
 import { acceptedReceipt, backToComposer, composerAfterSend, submissionBlock, type FileReference } from "./chat-files";
 import { requestChatFocus } from "./chat-focus";
+import { carried } from "./branch-off";
 import { createReferenceActions } from "./reference-actions";
 import { createQuestionActions } from "./question-actions";
 import { createLanePublisher } from "./lane-publisher";
 import { createTrustController, type TrustRequest } from "./project-trust";
 import { acknowledgeQuestion, resolvedQuestion, type QuestionDrafts } from "./question-drafts";
+
+/// The session holding a tree, as the waiting lane names it: the holding lane's title — a lane
+/// by its id, a Keel terminal by the session it runs — or `terminal` for one outside Keel.
+export function writerName(lanes: Record<string, Lane>, who?: string, holder?: string): string {
+  const all = Object.values(lanes);
+  const lane = who === "lane" ? lanes[holder ?? ""] : all.find((l) => l.session === holder);
+  return lane?.title ?? (who === "lane" ? "lane" : "terminal");
+}
+
+/** Who a tree waits on, as a sentence's subject: a lane by its title, else what kind it is. */
+export function heldBy(who: string): string {
+  if (who === "terminal") return "A terminal session outside Oya Factory was";
+  if (who === "lane") return "Another lane was";
+  return `“${who}” was`;
+}
 
 /// Keep reported totals while removing activity that a lost reader or exited process cannot vouch for.
 function inactiveObservation(observed: Observation | undefined): Observation | undefined {
@@ -212,6 +228,8 @@ export interface Lane {
   conv: Conversation;
   /// Display-only current state; does not authorize queued submissions or finish turns.
   observation?: Observation;
+  /// Commands the terminal agent left running after its turn (the daemon's `shells` event).
+  shells?: number;
   historyTruncated?: boolean;
   running: boolean;
   loaded: boolean;
@@ -236,7 +254,8 @@ export interface Lane {
   cursor?: number;
   submitting?: boolean;
   disconnected?: boolean;
-  /// Another session is writing this lane's files, so its next message waits: `terminal` or `lane`.
+  /// Another session is writing this lane's files, so its next message waits: who, as the
+  /// composer says it (`writerName`) — a lane's title, or `terminal` for one outside Keel.
   waiting?: string;
   receipt?: { id: string; prompt: string; session?: string; mode: string; model?: string; effort?: Effort; wt?: string; system?: string; attachments?: Attachment[]; references?: FileReference[] };
   /// A receipt the person discarded as unconfirmed. The daemon may still have accepted it, and its
@@ -740,28 +759,29 @@ export const useStore = create<State>()((set, getState, api) => {
   }
 
   /// Another session writing this lane's files is not something a first-time builder can act on,
-  /// and the daemon refuses a second writer. A new chat takes its own copy of the project and
-  /// goes straight on; one with a conversation keeps its message and sends it, by itself, once the
-  /// other session is done — checking again every few seconds through the queue.
-  const TREE_RECHECK_MS = 3000;
+  /// and the daemon refuses a second writer. Nobody is made to wait for it: a new chat takes its
+  /// own copy of the project and goes straight on, and one with a conversation goes on in a new
+  /// lane on a branch of its own, carrying what was said (`carried`).
   async function sharedTreeBusy(lid: string, l: Lane, m: { prompt: string; attachments: Attachment[]; references: FileReference[]; system?: string; ownsDraft: boolean }): Promise<boolean> {
     if (l.isolated) return false;
     const ep = await endpoint(l.project).catch(() => undefined);
-    const busy = ep && await get<{ busy: boolean; who?: string }>(ep, "/api/chat/busy", { lane: lid, wt: l.wt }).catch(() => undefined);
+    const busy = ep && await get<{ busy: boolean; who?: string; holder?: string }>(ep, "/api/chat/busy", { lane: lid, wt: l.wt }).catch(() => undefined);
     if (!busy?.busy) {
       if (getState().lanes[lid]?.waiting) lane(lid, { waiting: undefined });
       return false;
     }
     // Nothing said yet, so nothing tied to this folder: its own copy costs nothing.
     if (!l.known) { lane(lid, { isolated: true, waiting: undefined }); return false; }
-    // The message `drain` just took goes back where it was; one typed now goes behind the others.
-    const message = { id: id(), text: m.prompt, attachments: m.attachments, references: m.references, system: m.system };
-    const front = draining === lid;
-    const already = !!l.waiting;
-    lane(lid, (now) => ({ waiting: busy.who ?? "terminal", queued: front ? [message, ...now.queued] : [...now.queued, message], ...(m.ownsDraft ? { draft: "", attachments: [], references: [] } : {}) }));
-    save(getState());
-    // One recheck at a time: each held send scheduling its own would multiply them.
-    if (front || !already) setTimeout(() => { if (getState().lanes[lid]?.waiting) drain(lid); }, TREE_RECHECK_MS);
+    // A conversation goes on too, never held: on a branch of its own, carrying what was said.
+    const next = getState().newLane(l.project, true, l.agent, "chat");
+    const said = `${heldBy(writerName(getState().lanes, busy.who, busy.holder))} changing this project's files, so this message went on in “Continued: ${l.title}”, on a branch of its own.`;
+    // What else was queued here would meet the same writer; it goes with the message.
+    lane(next, { title: `Continued: ${l.title}`, queued: getState().lanes[lid]?.queued ?? [] });
+    lane(lid, (now) => ({ waiting: undefined, queued: [], conv: applyFrames(now.conv, [{ turn: null, op: "notice", text: said }]), ...(m.ownsDraft ? { draft: "", attachments: [], references: [] } : {}) }));
+    getState().select(next);
+    requestChatFocus(next);
+    const system = [m.system, carried(l.title, l.conv.turns)].filter(Boolean).join("\n\n");
+    void getState().send(next, m.prompt, m.attachments, system, m.references);
     return true;
   }
 
@@ -950,6 +970,7 @@ export const useStore = create<State>()((set, getState, api) => {
             else if (e.event === "fatal") {
               missing = true;
               conv = { turns: conv.turns };
+              patch.shells = 0;
               patch.observation = inactiveObservation(patch.observation ?? l.observation);
               patch.subagents = disconnectedChildren({ ...l, ...patch });
             }
@@ -957,10 +978,11 @@ export const useStore = create<State>()((set, getState, api) => {
             // the session list; Codex's and Antigravity's have only this to say it.
             else if (e.event === "subagents") patch.subagents = { ...(e.data as ChildSnapshot), scope: childScope(l), connected: true };
             else if (e.event === "observation") patch.observation = e.data as Observation;
+            else if (e.event === "shells") patch.shells = (e.data as { count: number }).count;
             else if (e.event === "truncated") patch.historyTruncated = true;
             else if (e.event === "ended") {
               conv = { turns: conv.turns };
-              patch = { ...patch, running: false, transcriptOpen: false, pending: [], subagents: disconnectedChildren({ ...l, ...patch }, true) };
+              patch = { ...patch, running: false, shells: 0, transcriptOpen: false, pending: [], subagents: disconnectedChildren({ ...l, ...patch }, true) };
               patch.observation = inactiveObservation(patch.observation ?? l.observation);
             }
             else if (e.event === "caught-up") {

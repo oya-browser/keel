@@ -17,6 +17,11 @@ function backgroundMembers(lane: Lane): (string | null)[] {
   return children.connected ? children.invocations.filter(childActive).map((child) => child.member ?? null) : [];
 }
 
+/** Commands left running after the turn: the terminal agent's own shells, and Keel's jobs. */
+function backgroundCommands(l: Lane): number {
+  return (l.shells ?? 0) + l.jobs.filter((j) => j.finished == null).length;
+}
+
 /** Use current observations for visuals while keeping the parent turn's execution state intact. */
 export function activity(l: Lane): { label: string; since?: string; tone: "idle" | "live" | "warn" } {
   const questions = waiting(l);
@@ -26,6 +31,8 @@ export function activity(l: Lane): { label: string; since?: string; tone: "idle"
   const running = l.observation?.running ?? l.running;
   const background = backgroundMembers(l);
   if (!running && background.length) return { label: `${names(background)} working in the background`, tone: "live" };
+  const commands = backgroundCommands(l);
+  if (!running && commands) return { label: commands === 1 ? "1 background command running" : `${commands} background commands running`, tone: "live" };
   if (!running) return { label: "idle", tone: "idle" };
   const call = t && !t.closed && Object.values(t.calls).reverse().find((c) => c.state === "running" && !c.parent);
   if (call) {

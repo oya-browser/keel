@@ -675,7 +675,9 @@ pub async fn busy(
     Query(q): Query<BusyQuery>,
 ) -> Json<Value> {
     let who = crate::serve::blocking(move || state.writer_on(&dir, &q.lane), None).await;
-    Json(json!({"busy": who.is_some(), "who": who}))
+    Json(
+        json!({"busy": who.is_some(), "who": who.as_ref().map(|w| w.0), "holder": who.map(|w| w.1)}),
+    )
 }
 
 #[derive(Deserialize)]

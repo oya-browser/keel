@@ -97,29 +97,20 @@ describe("chat delivery", () => {
     expect(mocks.post).toHaveBeenCalledWith(ep, "/api/chat/send", expect.objectContaining({ prompt: "Hello" }));
   });
 
-  it("a chat with history waits for the other session, then sends by itself", async () => {
+  it("a chat with history is never held: it goes on at once in a lane on its own branch", async () => {
     const store = await fixture();
-    store.setState((s) => ({ lanes: { test: { ...s.lanes.test, known: true, session: "s1" } } }));
-    let busy = true;
-    mocks.get.mockImplementation(async (_ep: unknown, path: string) => (path === "/api/chat/busy" ? { busy, who: "terminal" } : []));
+    store.setState((s) => ({ lanes: { test: { ...s.lanes.test, known: true, session: "s1", title: "docs" } } }));
+    mocks.get.mockImplementation(async (_ep: unknown, path: string) => (path === "/api/chat/busy" ? { busy: true, who: "terminal", holder: "elsewhere" } : []));
     mocks.post.mockResolvedValue({ accepted: true, running: true });
     expect(await store.getState().send("test", "Hello")).toBe(true);
-    expect(mocks.post).not.toHaveBeenCalled();
-    expect(store.getState().lanes.test).toMatchObject({ waiting: "terminal", draft: "", queued: [expect.objectContaining({ text: "Hello" })] });
-    busy = false;
-    await vi.advanceTimersByTimeAsync(3000);
-    expect(mocks.post).toHaveBeenCalledWith(ep, "/api/chat/send", expect.objectContaining({ prompt: "Hello" }));
-    expect(store.getState().lanes.test.waiting).toBeUndefined();
-  });
-
-  it("a message typed while another waits for the project goes behind it", async () => {
-    const store = await fixture();
-    store.setState((s) => ({ lanes: { test: { ...s.lanes.test, known: true, session: "s1" } } }));
-    mocks.get.mockImplementation(async (_ep: unknown, path: string) => (path === "/api/chat/busy" ? { busy: true, who: "terminal" } : []));
-    await store.getState().send("test", "Hello");
-    await store.getState().send("test", "Second");
-    expect(store.getState().lanes.test.queued.map((q) => q.text)).toEqual(["Hello", "Second"]);
-    expect(mocks.post).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(0);
+    const s = store.getState();
+    const next = Object.values(s.lanes).find((l) => l.id !== "test")!;
+    expect(next).toMatchObject({ title: "Continued: docs", isolated: true, known: false });
+    expect(s.active).toBe(next.id);
+    expect(mocks.post).toHaveBeenCalledWith(ep, "/api/chat/send", expect.objectContaining({ prompt: "Hello", lane: next.id, system: expect.stringContaining("continues “docs”") }));
+    expect(s.lanes.test).toMatchObject({ draft: "", queued: [] });
+    expect(s.lanes.test.waiting).toBeUndefined();
   });
 
   it("background and queued sends preserve an unrelated composer draft and attachments", async () => {
@@ -502,4 +493,15 @@ it("locks renaming while a checkout removal is awaiting its result", async () =>
   expect(mocks.post.mock.calls.filter(([, path]) => path === "/api/session/rename")).toEqual([]);
   finish({}); await discarding;
   expect(store.getState().lanes.test).toBeUndefined();
+});
+
+describe("a held message names who it waits on", () => {
+  it("names a lane by its title, a Keel terminal by its session, and anything else by kind", async () => {
+    const { writerName } = await import("./store");
+    const lanes = { a: { title: "benchmark", session: "s-1" }, b: { title: "docs", session: "s-2" } } as unknown as Record<string, Lane>;
+    expect(writerName(lanes, "lane", "b")).toBe("docs");
+    expect(writerName(lanes, "terminal", "s-1")).toBe("benchmark");
+    expect(writerName(lanes, "terminal", "elsewhere")).toBe("terminal");
+    expect(writerName(lanes, "lane", "gone")).toBe("lane");
+  });
 });

@@ -569,7 +569,9 @@ impl AppState {
     /// Who else is writing this working tree right now, if anyone: `terminal` for a session typed
     /// in a terminal, `lane` for another of Keel's lanes. The lane asking is never its own answer.
     /// What a chat lane checks before it sends, so it can wait or move instead of being refused.
-    pub fn writer_on(&self, checkout: &Utf8Path, lane: &str) -> Option<&'static str> {
+    /// The second half names it — the lane's id, or the terminal's session — so the waiting lane
+    /// can say whose turn it is waiting on rather than "another session".
+    pub fn writer_on(&self, checkout: &Utf8Path, lane: &str) -> Option<(&'static str, String)> {
         let checkout = self
             .claim_checkout(checkout)
             .unwrap_or_else(|_| checkout.to_owned());
@@ -577,12 +579,9 @@ impl AppState {
             .locked()
             .iter()
             .find(|(holder, t)| t.writes && t.checkout == checkout && holder.as_str() != lane)
-            .map(|(holder, _)| {
-                if holder.starts_with("term:") {
-                    "terminal"
-                } else {
-                    "lane"
-                }
+            .map(|(holder, _)| match holder.strip_prefix("term:") {
+                Some(session) => ("terminal", session.to_string()),
+                None => ("lane", holder.clone()),
             })
     }
 
@@ -1756,6 +1755,7 @@ async fn api_session_tail(
         let mut last_bytes = std::time::Instant::now();
         let mut said_ended = false;
         let mut observation = None;
+        let mut shells = 0usize;
         loop {
             if tx.is_closed() {
                 break;
@@ -1977,6 +1977,20 @@ async fn api_session_tail(
                     break;
                 }
                 children = Some(current);
+            }
+            // Commands the agent left running after its turn: every agent, from its process tree.
+            let id = query.id.clone();
+            let now = blocking(move || crate::term::background(&id), 0).await;
+            if now != shells {
+                let json = serde_json::json!({ "count": now }).to_string();
+                if tx
+                    .send(Ok(Event::default().event("shells").data(json)))
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+                shells = now;
             }
             let reader = t.clone();
             if let Some(current) = blocking(move || reader.observation(), None).await {
@@ -3124,11 +3138,19 @@ mod tests {
         let repo = path.as_path();
         assert_eq!(state.writer_on(repo, "chat"), None);
         let held = state.claim("term:abc", repo, true).unwrap();
-        assert_eq!(state.writer_on(repo, "chat"), Some("terminal"));
+        assert_eq!(
+            state.writer_on(repo, "chat"),
+            Some(("terminal", "abc".to_string())),
+            "named by its session"
+        );
         state.release("term:abc", held);
         let mine = state.claim("chat", repo, true).unwrap();
         assert_eq!(state.writer_on(repo, "chat"), None);
-        assert_eq!(state.writer_on(repo, "other"), Some("lane"));
+        assert_eq!(
+            state.writer_on(repo, "other"),
+            Some(("lane", "chat".to_string())),
+            "named by its lane"
+        );
         state.release("chat", mine);
     }
 

@@ -126,6 +126,66 @@ pub fn descendants(pid: u32) -> Vec<u32> {
     found
 }
 
+/// How many commands an agent left running under it: the outermost shells in `pid`'s tree.
+///
+/// Every agent runs a command through a shell (`zsh -c …` under Claude Code and Codex), so a
+/// shell still there after its turn ended is a command running in the background — a dev server,
+/// a benchmark. Only the outermost counts: `make dev` under that shell starts `sh -c` of its own.
+/// The agent's own helpers are not shells (measured: an idle `codex` keeps only `codex
+/// app-server`), so an idle agent counts none. Windows has no `ps`; it counts none there.
+pub fn shells(pid: u32) -> usize {
+    #[cfg(unix)]
+    {
+        let Ok(out) = std::process::Command::new("ps")
+            .args(["-A", "-o", "pid=,ppid=,comm="])
+            .output()
+        else {
+            return 0;
+        };
+        outer_shells(&String::from_utf8_lossy(&out.stdout), pid)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        0
+    }
+}
+
+/// `shells` over one `ps -o pid=,ppid=,comm=` listing, kept apart so it is testable.
+fn outer_shells(listing: &str, root: u32) -> usize {
+    const SHELLS: [&str; 6] = ["sh", "bash", "zsh", "dash", "fish", "ksh"];
+    let rows: Vec<(u32, u32, bool)> = listing
+        .lines()
+        .filter_map(|l| {
+            let mut it = l.split_whitespace();
+            let pid = it.next()?.parse().ok()?;
+            let ppid = it.next()?.parse().ok()?;
+            let comm = it.collect::<Vec<_>>().join(" ");
+            let name = comm
+                .rsplit('/')
+                .next()
+                .unwrap_or("")
+                .trim_start_matches('-');
+            Some((pid, ppid, SHELLS.contains(&name)))
+        })
+        .collect();
+    let mut count = 0;
+    let mut frontier = vec![root];
+    while let Some(parent) = frontier.pop() {
+        for &(child, of, shell) in &rows {
+            if of != parent {
+                continue;
+            }
+            if shell {
+                count += 1;
+            } else {
+                frontier.push(child);
+            }
+        }
+    }
+    count
+}
+
 /// End `pid`'s tree and everything descended from it that left the group: the group asked, then
 /// each straggler — and the group of each, which is where a detached tool shell's own children are.
 #[cfg(unix)]
@@ -163,6 +223,32 @@ pub fn end_tree(pid: u32) {
 
 #[cfg(all(test, unix))]
 mod tests {
+    use super::outer_shells;
+
+    /// The listing measured under a Claude Code terminal with a benchmark and `make dev` left
+    /// running: two commands, however many shells `make` starts beneath its own.
+    #[test]
+    fn an_agent_counts_the_outermost_shells_it_left_running() {
+        let ps = "\
+ 100 1 /Users/me/.local/bin/claude
+ 201 100 /bin/zsh
+ 202 201 python
+ 203 100 /bin/zsh
+ 204 203 make
+ 205 204 /bin/sh
+ 206 205 node
+ 300 100 node
+ 301 1 -zsh";
+        assert_eq!(outer_shells(ps, 100), 2);
+    }
+
+    /// An idle agent's own helpers are not commands: measured on codex 0.177.4.
+    #[test]
+    fn an_idle_agent_counts_none() {
+        let ps = " 10 1 codex\n 11 10 /Users/me/.codex/bin/codex\n 12 10 codex";
+        assert_eq!(outer_shells(ps, 10), 0);
+    }
+
     use super::*;
     use std::process::{Command, Stdio};
 

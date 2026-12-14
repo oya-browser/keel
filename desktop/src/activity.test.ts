@@ -60,3 +60,15 @@ it.each(["claude", "codex", "antigravity"] as const)("%s terminal indicators use
   expect(workingMembers({ ...l, subagents: { ...l.subagents, connected: false } })).toEqual([]);
   expect(workingMembers({ ...l, session: "replaced" })).toEqual(["designer"]);
 });
+
+it.each(["claude", "codex", "antigravity"] as const)("a %s lane whose turn ended with commands still running says so", (agent) => {
+  expect(activity(lane({ agent, shells: 2 }))).toEqual({ label: "2 background commands running", tone: "live" });
+  expect(activity(lane({ agent, shells: 1 })).label).toBe("1 background command running");
+  expect(activity(lane({ agent, shells: 0 })).tone).toBe("idle");
+});
+
+it("a Keel job still running keeps a finished lane live, and a finished one does not", () => {
+  const job = { id: "j", lane: "l", command: "pnpm dev", dir: "/r", started: 1, log: [], reported: false };
+  expect(activity(lane({ jobs: [job] })).label).toBe("1 background command running");
+  expect(activity(lane({ jobs: [{ ...job, finished: 2, exit: 0 }] })).tone).toBe("idle");
+});

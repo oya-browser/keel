@@ -954,6 +954,21 @@ pub fn open_count() -> usize {
     running().locked().len()
 }
 
+/// The agent process each conversation's terminal runs, so its background commands can be counted.
+fn leaders() -> &'static std::sync::Mutex<std::collections::HashMap<String, u32>> {
+    static LEADERS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, u32>>> =
+        std::sync::OnceLock::new();
+    LEADERS.get_or_init(Default::default)
+}
+
+/// How many commands the agent running conversation `id` in a Keel terminal left running — every
+/// agent alike, from its process tree (`signals::shells`). Zero when no Keel terminal runs it.
+pub fn background(id: &str) -> usize {
+    use crate::lock::Locked;
+    let pid = leaders().locked().get(id).copied();
+    pid.map_or(0, crate::signals::shells)
+}
+
 /// Whether a Keel terminal is running conversation `id`.
 pub fn live(id: &str) -> bool {
     use crate::lock::Locked;
@@ -979,6 +994,15 @@ impl Live {
     /// A hold dated from when the terminal started, not from when its id was found: the first
     /// turn is asked before the id is on disk, and dated from the finding it read as a turn an
     /// earlier process died in — closed at once, with no files, checks or commit.
+    /// A hold that also names the agent process, for [`background`].
+    pub(crate) fn led(self, leader: Option<u32>) -> Self {
+        use crate::lock::Locked;
+        if let Some(pid) = leader {
+            leaders().locked().insert(self.0.clone(), pid);
+        }
+        self
+    }
+
     pub(crate) fn since(id: &str, started: String) -> Self {
         use crate::lock::Locked;
         running()
@@ -998,6 +1022,7 @@ impl Drop for Live {
             *n -= 1;
             if *n == 0 {
                 all.remove(&self.0);
+                leaders().locked().remove(&self.0);
             }
         }
     }
@@ -1228,6 +1253,7 @@ fn pty_thread(
         .as_ref()
         .and_then(|(_, lane)| crate::browser::binding_id(lane));
     let leader = child.process_id();
+    _live = _live.map(|l| l.led(leader));
     let _task_process = task_owner.as_ref().and_then(|(_, lane)| {
         leader.map(|pid| {
             use crate::lock::Locked;
@@ -1329,7 +1355,7 @@ fn pty_thread(
                 && let Some(id) =
                     crate::discover::started(agent, std::path::Path::new(cwd), *since, live, leader)
             {
-                _live = Some(Live::since(&id, started.clone()));
+                _live = Some(Live::since(&id, started.clone()).led(leader));
                 if let Some((repo, owner)) = &task_owner {
                     let _ = crate::tasks::session(repo, owner, &id);
                 }
