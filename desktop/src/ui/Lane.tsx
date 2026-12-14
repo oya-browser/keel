@@ -1,4 +1,5 @@
 // Lane surfaces preserve running terminals while exposing the selected conversation and evidence.
+import { unsaved } from "../ship";
 import { SubagentsPane } from "./SubagentsPane";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Virtuoso } from "react-virtuoso";
@@ -150,7 +151,7 @@ export function ShellDock({ lane, open, close, handle }: { lane?: string; open: 
 /// What Keel shows beside the agent: its turns, read from the transcript, and the machine's side.
 export function SidePanel({ lane, tab, setTab, expanded, toggleExpanded, close, ask }: { lane: string; tab: Tab; setTab: (t: Tab) => void; expanded: boolean; toggleExpanded: () => void; close: () => void; ask: (what: "merge" | "discard") => void }) {
   const running = useStore((s) => s.lanes[lane]?.jobs.filter((j) => !j.finished).length ?? 0);
-  const changed = useStore((s) => s.lanes[lane]?.git?.changes.length ?? 0);
+  const changed = useStore((s) => (s.lanes[lane]?.git ? unsaved(s.lanes[lane].git!) : 0));
   const ready = useStore((s) => {
     const p = s.lanes[lane]?.project;
     return p ? s.readiness[p] : undefined;

@@ -2304,6 +2304,13 @@ h3 {
   color: var(--text);
 }
 /* Time since the last message, beside the close button's reserved space. */
+/* Uncommitted files: one step brighter than the time beside it, so it is seen first. */
+.lane-dirty {
+  flex: none;
+  font: 400 var(--t-tiny) var(--mono);
+  color: var(--dim);
+  margin-right: 6px;
+}
 .lane-ago {
   flex: none;
   font: 400 var(--t-tiny) var(--mono);

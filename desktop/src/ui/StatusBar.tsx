@@ -1,4 +1,5 @@
 // The workspace footer shares reported usage and activity with the sidebar and Context panel.
+import { unsaved } from "../ship";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { AGENT_NAME, projectTrust, useStore, type Agent, type Lane } from "../store";
 import { count } from "./Turn";
@@ -92,7 +93,7 @@ export function StatusBar({ openTab, panel, togglePanel, sidebar, toggleSidebar,
         <button className="sb-branch" onClick={() => openTab("git")} title="Open Git">
           <Icon name="branch" size={14} />
           <span className="sb-mono">{branchLabel(l)}</span>
-          {git && git.changes.length > 0 && <span className="sb-pill">{git.changes.length} changed</span>}
+          {git && unsaved(git) > 0 && <span className="sb-pill">{unsaved(git)} changed</span>}
         </button>
       )}
       {l && now.label && <span className="sb-sep" />}

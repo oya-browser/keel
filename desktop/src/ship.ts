@@ -17,7 +17,8 @@ export const STEP_WORDS: Record<ShipStep, string> = { branch: "Putting your work
 
 type Git = NonNullable<Lane["git"]>;
 /** Changes a commit would take; an older daemon reports only the whole list. */
-const unsaved = (git: Git) => git.unsaved ?? git.changes.length;
+/** Files not yet committed, as the daemon counts them (paths Keel keeps out excluded). */
+export const unsaved = (git: Git) => git.unsaved ?? git.changes.length;
 /** The work as it stands, so a closed card stays closed until this changes. */
 export const shareKey = (git: Git) => `${git.head ?? ""}:${unsaved(git)}`;
 

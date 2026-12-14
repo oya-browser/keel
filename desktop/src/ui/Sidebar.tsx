@@ -1,4 +1,6 @@
 // Projects, lanes, and team members share the same observed activity indicators.
+import { Dirty } from "./LaneDirty";
+import { unsaved } from "../ship";
 import { AgentMark } from "./AgentMark";
 import { matchSessions } from "../history-search";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
@@ -63,7 +65,7 @@ export function Sidebar({ explorer, showCode, attention }: { explorer?: ReactNod
   const lane = useStore((s) => s.active);
   const preparing = useStore((s) => lane ? !!s.lanes[lane]?.isolated && !s.lanes[lane]?.wt : false);
   const selected = useIde((s) => lane ? s.lanes[lane] ?? EMPTY_IDE : EMPTY_IDE);
-  const changed = useStore((s) => lane ? s.lanes[lane]?.git?.changes.length ?? 0 : 0);
+  const changed = useStore((s) => (lane && s.lanes[lane]?.git ? unsaved(s.lanes[lane].git!) : 0));
   return (
     <nav className="sidebar" aria-label="Workspace">
       <div className="workspace-brand"><span className="brand-symbol"><BrandMark size={32} /></span><strong>Oya Factory</strong></div>
@@ -343,6 +345,7 @@ function LaneRow({ id }: { id: string }) {
   const [tone, doing] = now ? now.split("\n") : ["", ""];
   const [ctx, setCtx] = useState<DOMRect | null>(null);
   const root = useStore((s) => (l ? s.projects[l.project]?.path : undefined));
+  const dirty = useStore((s) => (s.lanes[id]?.git ? unsaved(s.lanes[id].git!) : 0));
   if (!l) return null;
   const asking = waiting(l);
   const { select } = useStore.getState();
@@ -363,7 +366,7 @@ function LaneRow({ id }: { id: string }) {
         <span className="lane-title">{l.title}</span>
         {doing && <span className={`lane-sub ${tone}`}>{doing}</span>}
       </span>
-      {asking > 0 ? <span className="count-pill">{asking}</span> : last > 0 && <time className="lane-ago" dateTime={new Date(last).toISOString()} title={`Last message ${new Date(last).toLocaleString()}`}>{ago(new Date(last).toISOString())}</time>}
+      {asking > 0 ? <span className="count-pill">{asking}</span> : <>{dirty > 0 && <Dirty count={dirty} branch={l.wt} />}{last > 0 && <time className="lane-ago" dateTime={new Date(last).toISOString()} title={`Last message ${new Date(last).toLocaleString()}`}>{ago(new Date(last).toISOString())}</time>}</>}
     </button>
     <button className="ghost lane-close" aria-label={`Close ${l.title}`} title={`Close lane (${label({ key: "w" })})`} onClick={() => ask("close")}>
       <Icon name="x" size={12} />

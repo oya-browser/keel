@@ -782,6 +782,11 @@ export const useStore = create<State>()((set, getState, api) => {
   }
 
   const gitTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  /// Lanes sharing a tree, woken by one event, share one status read. Only a read that started
+  /// within `GIT_JOIN_MS` is shared: their timers fire within a few ms of each other, and an
+  /// older read may have started before the change this refresh is for.
+  const gitReads = new Map<string, { read: Promise<GitStatus>; at: number }>();
+  const GIT_JOIN_MS = 100;
   /// Read git again shortly: a save is several events, and a turn is many.
   function gitSoon(lid: string) {
     if (gitTimers.has(lid)) return;
@@ -789,7 +794,8 @@ export const useStore = create<State>()((set, getState, api) => {
       lid,
       setTimeout(() => {
         gitTimers.delete(lid);
-        if (getState().active === lid) void getState().refreshGit(lid);
+        // Every lane, not just the one on screen: the sidebar counts each lane's uncommitted files.
+        void getState().refreshGit(lid);
       }, 300),
     );
   }
@@ -1594,11 +1600,20 @@ export const useStore = create<State>()((set, getState, api) => {
       const ep = l && getState().projects[l.project]?.endpoint;
       if (!ep) return;
       try {
-        const git = await get<GitStatus>(ep, "/api/git/status", { wt: l.wt });
+        const key = `${l.project}\n${l.wt ?? ""}`;
+        let shared = gitReads.get(key);
+        if (!shared || Date.now() - shared.at > GIT_JOIN_MS) {
+          const mine = { read: get<GitStatus>(ep, "/api/git/status", { wt: l.wt }), at: Date.now() };
+          gitReads.set(key, mine);
+          void mine.read.finally(() => gitReads.get(key) === mine && gitReads.delete(key)).catch(() => undefined);
+          shared = mine;
+        }
+        const git = await shared.read;
         lane(lid, { git });
         // An open diff follows the file: read again, or closed if the file is no longer changed.
+        // Only on screen: a hidden lane's diff is read again when it is opened.
         const { viewing, viewingStaged } = getState().lanes[lid] ?? {};
-        if (viewing) void getState().openDiff(lid, git.changes.some((c) => c.path === viewing && (viewingStaged === undefined || inArea(c, viewingStaged))) ? viewing : undefined, viewingStaged);
+        if (viewing && getState().active === lid) void getState().openDiff(lid, git.changes.some((c) => c.path === viewing && (viewingStaged === undefined || inArea(c, viewingStaged))) ? viewing : undefined, viewingStaged);
       } catch {
         // The next event reads again.
       }
