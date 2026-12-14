@@ -190,6 +190,8 @@ it("serves the phone page uncached, able to run only its own files and talk only
   expect(policy).not.toContain("unsafe");
   expect(policy).toBe("default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src wss://relay.test; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'");
   for (const header of ["strict-transport-security", "cross-origin-opener-policy", "cross-origin-resource-policy", "permissions-policy", "x-frame-options"]) expect(page.headers.get(header), header).toBeTruthy();
+  // Dictation is the page's own, and only the microphone is opened for it.
+  expect(page.headers.get("permissions-policy")).toBe("camera=(), microphone=(self), geolocation=(), payment=(), usb=()");
   const html = await page.text();
   expect(html).not.toMatch(/<script(?![^>]*\bsrc=)/);
   expect(html).not.toMatch(/https?:\/\//);

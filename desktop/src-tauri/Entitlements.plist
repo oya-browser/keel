@@ -5,5 +5,8 @@
   <!-- The bundled Node runtime needs MAP_JIT when signed with hardened runtime. -->
   <key>com.apple.security.cs.allow-jit</key>
   <true/>
+  <!-- Dictation: the hardened runtime refuses the microphone without it, whatever the person allows. -->
+  <key>com.apple.security.device.audio-input</key>
+  <true/>
 </dict>
 </plist>

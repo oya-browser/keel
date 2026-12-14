@@ -2878,6 +2878,11 @@ h3 {
 .avatar-fallback { display: grid; place-items: center; width: 42px; height: 42px; border-radius: 50%; background: var(--raised); color: var(--dim); font-weight: 600; }
 
 .composer-tools .spacer { flex: 1; }
+/* Dictation: a ghost button like attach; listening fills it with the accent and breathes. */
+.composer-tools .composer-mic { width: 28px; height: 28px; padding: 0; display: grid; place-items: center; }
+.composer-tools .composer-mic.listening { background: var(--accent-fill); color: var(--on-accent, var(--bg)); animation: dictating 1.6s ease-in-out infinite; }
+@keyframes dictating { 50% { box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent-fill) 30%, transparent); } }
+@media (prefers-reduced-motion: reduce) { .composer-tools .composer-mic.listening { animation: none; } }
 
 /* Approvals are a decision with context, anchored beside the composer. */
 .chat-dock .strip { border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow-xs); max-height: 320px; }

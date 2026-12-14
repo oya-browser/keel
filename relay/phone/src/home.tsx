@@ -5,7 +5,6 @@ import { useState } from "preact/hooks";
 import { ago } from "./changes";
 import { closedBecause, laneState, readOnly, type LaneInfo, type Project, type State } from "./controller";
 import { Icon, Mark, OyaMark, Spinner, type IconName } from "./icons";
-import { NOT_YET } from "./words";
 
 type LaneState = ReturnType<typeof laneState>;
 
@@ -157,7 +156,6 @@ export function HomeScreen({ state, top, notice, retry }: { state: State; top?: 
         {only && waiting === 0 && <p class="dim pad">Nothing is waiting on you.</p>}
         {projects && ranked(projects).map((project) => <ProjectGroup key={project.id} project={project} only={only} />)}
         {!only && notice}
-        {!only && <p class="foot">{NOT_YET}</p>}
       </div>
       {projects && projects.length > 0 && (
         <nav class="dock-bar glass" aria-label="Lanes">

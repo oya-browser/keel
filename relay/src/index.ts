@@ -29,7 +29,9 @@ const HARDENING = {
   "strict-transport-security": `max-age=${YEAR_SECONDS}; includeSubDomains`,
   "cross-origin-opener-policy": "same-origin",
   "cross-origin-resource-policy": "same-origin",
-  "permissions-policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
+  // The page's own origin may ask for the microphone, for dictation, and nothing else may: the
+  // browser still asks the person, and no frame or other origin can (`x-frame-options` too).
+  "permissions-policy": "camera=(), microphone=(self), geolocation=(), payment=(), usb=()",
 };
 
 /**

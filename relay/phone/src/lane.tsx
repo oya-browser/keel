@@ -9,6 +9,8 @@ import { laneState, readOnly, typed, waiting, type Attached, type Controller, ty
 import { STATE_WORD } from "./home";
 import { Icon, Mark, Spinner, type IconName } from "./icons";
 import { TurnView } from "./turn";
+import { MicButton, MicNote, Speaking, useMic } from "./voice";
+import { hush, unlock } from "./speak";
 
 /** Turns drawn at first; the rest are behind "Show earlier". */
 const RECENT_TURNS = 30;
@@ -114,6 +116,7 @@ function Composer({ open, app, online, seed }: { open: Open; app: Controller; on
     setText(next);
     writeDraft(open.lane, next);
   };
+  const mic = useMic(() => readDraft(open.lane), write);
   // Words offered from elsewhere in the lane land in the field, to be read and sent by hand.
   useEffect(() => {
     if (!seed) return;
@@ -121,6 +124,9 @@ function Composer({ open, app, online, seed }: { open: Open; app: Controller; on
     box.current?.focus();
   }, [seed?.n]);
   const send = async () => {
+    mic.abort();
+    hush();
+    unlock();
     // Kept until the computer has it: a failed send leaves the words and pictures where they were.
     if (!(await app.send(text, pictures.map(({ path, name, mime }) => ({ path, name, mime }))))) return box.current?.focus();
     setPictures([]);
@@ -148,6 +154,8 @@ function Composer({ open, app, online, seed }: { open: Open; app: Controller; on
       {refused && <p class="failure" role="alert">{refused}</p>}
       {open.view.error && !open.view.running && <p class="failure" role="alert">{open.view.error}</p>}
       <p class="sr" role="status">{open.sending ? "Sending…" : ""}</p>
+      <Speaking />
+      <MicNote mic={mic} />
       <Waiting open={open} app={app} />
       {/* With nothing typed and nothing running: the things said most often, one tap from the
           field. They fill it; the person reads and sends. */}
@@ -159,16 +167,17 @@ function Composer({ open, app, online, seed }: { open: Open; app: Controller; on
       <Pictures pictures={pictures} adding={adding} remove={(path) => setPictures((now) => now.filter((p) => p.path !== path))} />
       <div class="compose-row">
         <button class="attach" aria-label="Attach a picture" disabled={!online || adding || open.sending} onClick={() => picker.current?.click()}><Icon name="photo" size={22} /></button>
+        <MicButton mic={mic} disabled={!online || open.sending} />
         <input ref={picker} class="sr" type="file" accept="image/*" tabIndex={-1} aria-hidden="true" onChange={(e) => { const input = e.target as HTMLInputElement; void add(input.files?.[0]); input.value = ""; }} />
         <div class="compose">
           <textarea
             ref={box}
             aria-label="Message"
-            placeholder={placeholder(laneState(undefined, undefined, open), online)}
+            placeholder={mic.listening ? "Listening…" : placeholder(laneState(undefined, undefined, open), online)}
             rows={1}
             value={text}
             disabled={!online || open.sending}
-            onInput={(e) => write((e.target as HTMLTextAreaElement).value)}
+            onInput={(e) => { if (mic.listening && (e as InputEvent).isTrusted) mic.abort(); write((e.target as HTMLTextAreaElement).value); }}
           />
           <Go ready={ready} running={open.view.running} open={open} online={online} send={() => void send()} stop={() => void app.stop()} />
         </div>

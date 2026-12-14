@@ -8,6 +8,7 @@ import { EMPTY, fold, followed, type LaneView, type Pending } from "./fold";
 import { type Pairing } from "./link";
 import { Cut, type Socket } from "./session";
 import { create, type Store } from "./store";
+import { hush, speak, watcher } from "./speak";
 
 /** How often an unconfirmed phone asks whether it has been confirmed. */
 const CONFIRM_POLL_MS = 3000;
@@ -441,12 +442,18 @@ export function start(pairing: Pairing | "bad" | undefined, seams: Seams): Contr
     // A queued message has been sent and its turn has not been seen to start yet: the next one
     // waits for that turn, not for the moment between the two.
     let sent = false;
+    // Read-aloud: a turn watched open on this screen and ended done, read once (`speak.ts`). A
+    // followed lane's reconnect replays its transcript from nothing, which would look like a turn
+    // opening and finishing: the watcher stands down from the reset until the replay catches up.
+    let finished: ReturnType<typeof watcher> | undefined = watcher();
     const draw = () => {
       due = undefined;
       const view = staged;
       staged = undefined;
       if (!view || id !== watching) return;
       lane({ view });
+      const done = finished?.(view);
+      if (done) speak(done);
       if (view.running) sent = false;
       // A terminal's program has taken what was handed to it once its turn is over.
       if (!view.running && view.loaded && store.get().open?.queued.some((q) => q.handed)) queue(laneId, (waiting) => waiting.filter((q) => !q.handed));
@@ -474,7 +481,8 @@ export function start(pairing: Pairing | "bad" | undefined, seams: Seams): Contr
         const first = fresh && !begun;
         if (first) begun = true;
         const clean = fresh && event.event === "turn";
-        if (clean) fresh = begun = false;
+        if (clean) { fresh = begun = false; finished = undefined; }
+        if (event.event === "caught-up") finished = watcher();
         const from = first ? { ...view, cut: false } : view;
         return followed(clean ? { ...from, conv: EMPTY.conv } : from, event);
       });
@@ -494,6 +502,7 @@ export function start(pairing: Pairing | "bad" | undefined, seams: Seams): Contr
   }
 
   function leave() {
+    hush();
     further = undefined;
     watching++;
     stops.splice(0).forEach((stop) => stop());

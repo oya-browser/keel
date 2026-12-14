@@ -1,6 +1,7 @@
 // The phone app's entry (`mobile/`): the same screens as the browser page, a pairing that comes
 // from the camera or the clipboard rather than the address bar, Wi-Fi and Tailscale through the
 // app's native code (`native.ts`), and 4G through the relay the link named.
+import { ThisPhone } from "./voice";
 import { AppTile, Icon, Spinner } from "./icons";
 import { render } from "preact";
 import { useEffect, useState } from "preact/hooks";
@@ -186,8 +187,8 @@ function Notifications({ app }: { app: Controller }) {
 }
 
 /** On the demo's home screen: that these lanes are samples, and the way to the real thing. */
-/** The computer this phone is paired with: reconnect it now, or forget it to pair another.
- *  Forget asks twice, because it cannot be undone from the phone. */
+/** The computer this phone is paired with, as a Settings-style group: who it is, then what can
+ *  be done to it — Reconnect, and Forget in red, which asks again because the phone cannot undo it. */
 function Computer({ app }: { app: Controller }) {
   const name = useStore(app.store, (s) => s.name);
   const [sure, setSure] = useState(false);
@@ -198,12 +199,14 @@ function Computer({ app }: { app: Controller }) {
     location.reload();
   };
   return (
-    <div class="notice">
-      <span class="tile"><Icon name="laptop" size={18} /></span>
-      <p class="notice-text"><b>{name}</b><span>{sure ? "Forget it? You’ll need to pair again." : "Paired computer"}</span></p>
-      {!sure && <button class="link" onClick={app.retry}>Reconnect</button>}
-      <button class="link" onClick={forget}>{sure ? "Forget" : "Forget…"}</button>
-    </div>
+    <section class="group" aria-label="Paired computer">
+      <div class="group-row">
+        <span class="tile"><Icon name="laptop" size={18} /></span>
+        <p class="notice-text"><b>{name}</b><span>Paired computer</span></p>
+      </div>
+      <button class="group-row action" onClick={app.retry}>Reconnect</button>
+      <button class="group-row action danger" onClick={forget}>{sure ? "Tap again to forget — you’ll pair again" : "Forget This Computer"}</button>
+    </section>
   );
 }
 
@@ -252,15 +255,15 @@ function useHash(): string {
   return hash;
 }
 
-/** On Home, in the app: where the 4G plan is bought. */
+/** On Home, in the app: where the 4G plan is bought — one row that opens it. */
 function PlanRow() {
   if (!useOnSale()) return null;
   return (
-    <div class="notice">
+    <a class="group group-row" href="#plan">
       <span class="tile"><Icon name="globe" size={18} /></span>
       <p class="notice-text"><b>4G plan</b><span>Reach your computer from anywhere.</span></p>
-      <a class="on" href="#plan">See plan</a>
-    </div>
+      <Icon class="chevron" name="forward" size={16} />
+    </a>
   );
 }
 
@@ -312,7 +315,7 @@ function AppRoot() {
   }
   const inDemo = isDemo(kept) || demoing;
   if (app && hash === "#plan") return <PlanScreen app={app} name={inDemo ? "your computer" : (kept?.name ?? "your computer")} demo={inDemo} close={() => history.back()} />;
-  if (app) return <App app={app} homeNotice={inDemo ? <><PlanRow /><LeaveDemo /></> : <><PlanRow /><Notifications app={app} /><Computer app={app} /></>} />;
+  if (app) return <App app={app} homeNotice={inDemo ? <><PlanRow /><LeaveDemo /></> : <><PlanRow /><Notifications app={app} /><ThisPhone /><Computer app={app} /></>} />;
   return starting ? <Connecting /> : <Unpaired use={use} said={failed ? "failed" : "start"} />;
 }
 

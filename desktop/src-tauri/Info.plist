@@ -12,5 +12,10 @@
 <dict>
   <key>SUPublicEDKey</key>
   <string>ZIFattUB3gjHibsfBwO0YfzTj9hDRcCtPUIYn9j28pk=</string>
+  <!-- Asked when the person taps the mic in a chat's message box, and never before. -->
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Oya Factory uses the microphone only while you dictate a message.</string>
+  <key>NSSpeechRecognitionUsageDescription</key>
+  <string>Oya Factory turns what you dictate into text for your message.</string>
 </dict>
 </plist>

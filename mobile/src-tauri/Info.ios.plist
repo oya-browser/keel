@@ -7,6 +7,11 @@
   <string>Oya Factory uses the camera to scan the pairing code on your computer.</string>
   <key>NSLocalNetworkUsageDescription</key>
   <string>Oya Factory connects to your computer on this Wi-Fi to show and steer its lanes.</string>
+  <!-- Dictation. iOS ends an app that reaches for either without its sentence, so they ship with the button. -->
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Oya Factory uses the microphone only while you dictate a message.</string>
+  <key>NSSpeechRecognitionUsageDescription</key>
+  <string>Oya Factory turns what you dictate into text for your message.</string>
   <!-- Export compliance: only Apple's own encryption (WebCrypto in the web view) and plain http to
        the computer, so the App Store's exemption applies and TestFlight need not ask each build. -->
   <key>ITSAppUsesNonExemptEncryption</key>

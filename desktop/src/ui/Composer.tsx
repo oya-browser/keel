@@ -9,6 +9,8 @@ import { Icon } from "./icons";
 import { useFileDrag } from "../file-drag";
 import { consumeChatFocus } from "../chat-focus";
 import { FileReferences } from "./FileReferences";
+import { useDictation, type Dictation } from "../voice/useDictation";
+import { Banner } from "./kit";
 
 export function patchLane(lane: string, patch: Partial<Lane>) {
   useStore.setState((s) => s.lanes[lane] ? { lanes: { ...s.lanes, [lane]: { ...s.lanes[lane], ...patch } } } : s);
@@ -44,6 +46,7 @@ export function Composer({ lane }: { lane: string }) {
   useEffect(() => { if (input.current) consumeChatFocus(lane, input.current); }, [lane]);
   const picker = useRef<HTMLInputElement>(null);
   const write = (text: string) => useStore.getState().draft(lane, text);
+  const dictation = useDictation(() => useStore.getState().lanes[lane]?.draft ?? "", write);
   const refreshSubagents = () => void readSubagents(lane).then(setSubagents, () => undefined);
   const token = /(?:^|\s)([@/][^\s]*)$/.exec(draft)?.[1];
   const candidates = suggestions(token, files, commands, dismissed, subagents);
@@ -85,6 +88,7 @@ export function Composer({ lane }: { lane: string }) {
     const mentions = new Set(Array.from(prompt.matchAll(/(?:^|\s)@([a-z0-9-]+)(?=$|\s|[.,!?])/g), (match) => match[1]));
     const tagged = subagents.filter((agent) => mentions.has(agent.name));
     const system = tagged.length ? `The user explicitly tagged these Claude Code subagents: ${tagged.map((agent) => `\`${agent.name}\``).join(", ")}. Use the Agent tool (called Task in older versions) to delegate the requested work to each tagged subagent, using its exact name as subagent_type. Pass the request and relevant context, then integrate their results. A direct mention does not require unrelated pipeline stages. If a member cannot run, report the actual blocker. The visible user message is the request; the @name tokens identify the subagents.` : undefined;
+    dictation.abort();
     void useStore.getState().send(lane, prompt, attachments, system, references);
   }
   async function upload(picked: File[]) {
@@ -95,6 +99,7 @@ export function Composer({ lane }: { lane: string }) {
   return <div className="chat-dock" data-reference-target={lane}>
     <LaneDock lane={lane} />
     <QueuedMessages lane={lane} onEdit={(id) => { useStore.getState().editQueued(lane, id); input.current?.focus(); }} />
+    <DictationNote dictation={dictation} />
     <ComposerStatus lane={lane} disconnected={disconnected} elsewhere={elsewhere} submitting={submitting} uploading={uploading} busy={busy} />
     {receipt && !submitting && <div className="chat-retry">Oya Factory couldn’t confirm this message was sent. <button onClick={() => void useStore.getState().send(lane, receipt.prompt, receipt.attachments, receipt.system, receipt.references)}>Send again</button><button onClick={() => useStore.getState().discardReceipt(lane)}>Discard</button></div>}
     <div className={composerClass(dragOver, busy)}>
@@ -105,12 +110,13 @@ export function Composer({ lane }: { lane: string }) {
       })}</div>}
       <Attachments lane={lane} />
       <FileReferences lane={lane} />
-      <textarea ref={input} data-chat-input={lane} value={draft} aria-label={`Message ${agentName}`} placeholder="Describe what you want to build or change…" spellCheck={false}
+      <textarea ref={input} data-chat-input={lane} value={draft} aria-label={`Message ${agentName}`} placeholder={dictation.placeholder("Describe what you want to build or change…")} spellCheck={false}
         aria-controls={candidates.length ? "composer-options" : undefined} aria-activedescendant={candidates.length ? `suggestion-${choice}` : undefined}
         onChange={(e) => { write(e.target.value); if (e.target.value.endsWith("@")) void refreshSubagents(); }}
         onPaste={(e) => { const images = Array.from(e.clipboardData.files); if (images.length) { e.preventDefault(); void upload(images); } }}
         onKeyDown={(e) => {
           if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+          if (dictation.key(e)) return;
           if (candidates.length && (e.key === "ArrowDown" || e.key === "ArrowUp")) { e.preventDefault(); setChoice((i) => (i + (e.key === "ArrowDown" ? 1 : -1) + candidates.length) % candidates.length); return; }
           if (e.key === "Escape" && candidates.length) { e.preventDefault(); setDismissed(true); return; }
           if (candidates.length && (e.key === "Tab" || e.key === "Enter") && !e.shiftKey) { e.preventDefault(); choose(candidates[choice]); return; }
@@ -120,6 +126,7 @@ export function Composer({ lane }: { lane: string }) {
         }} />
       <div className="composer-tools"><input ref={picker} type="file" multiple hidden onChange={(e) => { void upload(Array.from(e.target.files ?? [])); e.target.value = ""; }} />
         <button className="ghost composer-attach" disabled={uploading} onClick={() => picker.current?.click()} aria-label="Attach files"><Icon name="plus" size={16} /></button>
+        <MicButton dictation={dictation} />
         <ComposerSettings lane={lane} model={model} models={models} busy={busy} />
         <span className="spacer" />{busy && <button className="composer-stop" onClick={() => void useStore.getState().stop(lane)} title="Stop the turn (Esc)">Stop</button>}<button className="primary composer-send" disabled={!hasMessage || unavailable} onClick={send}>{busy && !joins ? "Queue" : "Send"}<span aria-hidden="true">↑</span></button>
       </div>
@@ -243,4 +250,16 @@ export async function uploadFiles(lane: string, picked: File[]) {
     patchLane(lane, { attachments: [...current, { path: attachment.path, name: file.name, mime: file.type, preview: file.type.startsWith("image/") ? URL.createObjectURL(file) : undefined }] });
   }
 
+}
+
+/** The mic in the tools row; not drawn where this webview cannot dictate. */
+function MicButton({ dictation }: { dictation: Dictation }) {
+  if (!dictation.supported) return null;
+  const label = dictation.listening ? "Stop dictating" : "Dictate";
+  return <button className={`ghost composer-mic${dictation.listening ? " listening" : ""}`} aria-pressed={dictation.listening} onClick={dictation.toggle} aria-label={label} title={label}><Icon name="mic" size={16} /></button>;
+}
+
+/** Why the last dictation ended badly, above the box until the next one. */
+function DictationNote({ dictation }: { dictation: Dictation }) {
+  return dictation.message ? <Banner tone="warn">{dictation.message}</Banner> : null;
 }

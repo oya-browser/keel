@@ -32,5 +32,3 @@ export const STILL_TRYING: Record<"wifi" | "tailscale" | "relay", (name: string)
 /** "123 456": the code as the computer draws it. */
 export const spaced = (code: string) => `${code.slice(0, 3)} ${code.slice(3)}`;
 
-/** What is not on the phone yet, said rather than discovered. */
-export const NOT_YET = "Not on the phone yet: starting or finishing lanes, pull requests, previews and settings.";

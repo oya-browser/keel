@@ -2,6 +2,7 @@
 // routing by the address's fragment, and the question asked before a link replaces a pairing.
 // Each entry (`main.tsx` for the browser, `app.tsx` for the app) says only how it reaches the
 // computer and where a pairing comes from.
+import { ThisPhone } from "./voice";
 import { AppTile } from "./icons";
 import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
@@ -160,5 +161,5 @@ export function Root({ first, begin }: { first: Start; begin(pairing: Start["pai
   const [asking, setAsking] = useState(first.instead);
   const [app, setApp] = useState<Controller | undefined>(() => (first.instead ? undefined : begin(first.pairing)));
   if (asking) return <Replace from={first.pairing as Pairing} to={asking} choose={(pairing) => (setAsking(undefined), setApp(begin(pairing)))} />;
-  return app ? <App app={app} /> : null;
+  return app ? <App app={app} homeNotice={<ThisPhone />} /> : null;
 }

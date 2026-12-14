@@ -196,7 +196,11 @@ fn show_or_create(
         // origin. Windows asks for the top frame only; there the capability scoping is the wall.
         .on_navigation(|to| web_only(to) || matches!(to.scheme(), "about" | "blob" | "data"))
         // Nothing the page offers lands in ~/Downloads unasked.
-        .on_download(|_, _| false);
+        .on_download(|_, _| false)
+        // The dev server's page runs the project's dependencies. On macOS a webview with no
+        // handler is granted the microphone without a prompt once the app holds it — which it
+        // does for dictation — so this one is refused every device, as the Browser tab is.
+        .on_permission_request(|_, _| tauri::webview::PermissionResponse::Deny);
     let view = window
         .add_child(builder, rect.position, rect.size)
         .map_err(|e| e.to_string())?;
@@ -471,6 +475,36 @@ mod tests {
         assert!(
             read >= 2,
             "read {read} capability files from {}",
+            dir.display()
+        );
+    }
+
+    /// Only the app's own page may use the microphone. A webview built with no permission handler
+    /// is granted it on macOS without a prompt once the app holds it, so every webview this app
+    /// builds must refuse — checked from the source, so a new one cannot forget.
+    #[test]
+    fn every_webview_but_the_app_refuses_the_microphone() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut built = 0;
+        for entry in std::fs::read_dir(&dir).expect("src") {
+            let path = entry.expect("entry").path();
+            let source = std::fs::read_to_string(&path).unwrap_or_default();
+            let source = source.split("#[cfg(test)]").next().unwrap_or_default();
+            let made = source.matches("WebviewBuilder::new(").count();
+            built += made;
+            assert!(
+                made <= source
+                    .matches(
+                        "on_permission_request(|_, _| tauri::webview::PermissionResponse::Deny)"
+                    )
+                    .count(),
+                "{} builds a webview that does not refuse device permissions",
+                path.display()
+            );
+        }
+        assert!(
+            built >= 2,
+            "read {built} webview builders from {}",
             dir.display()
         );
     }
