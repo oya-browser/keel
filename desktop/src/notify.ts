@@ -49,9 +49,11 @@ export async function systemAllows(): Promise<boolean> {
   }
 }
 
-/// Only when the window is not the one in front: a banner about what you are looking at is noise.
-export async function notify(title: string, body: string) {
-  if (!notificationsOn() || document.hasFocus() || !(await permitted())) return;
+/// Only when what it is about is not on screen: a banner about what you are looking at is noise.
+/// `seen` defaults to "the window is in front"; a lane's end passes whether that lane is the one
+/// showing, because a lane finishing behind the one you are reading is exactly the news.
+export async function notify(title: string, body: string, seen = document.hasFocus()) {
+  if (!notificationsOn() || seen || !(await permitted())) return;
   try {
     sendNotification({ title, body });
   } catch {

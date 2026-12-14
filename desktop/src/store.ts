@@ -858,7 +858,7 @@ export const useStore = create<State>()((set, getState, api) => {
   }
 
   /// A turn that ended while it was being watched: its lane, how long, and what the checks said.
-  /// Nothing for a turn the person stopped — they were there.
+  /// Nothing for a turn the person stopped — they were there — nor for the lane on screen.
   function announceEnd(lid: string, key: string | null) {
     const l = getState().lanes[lid];
     if (!l) return;
@@ -866,7 +866,7 @@ export const useStore = create<State>()((set, getState, api) => {
     const t = (key ? turns.find((x) => x.key === key) : undefined) ?? turns.at(-1);
     if (t) track("turn_finished", { agent: l.agent ?? "claude", surface: l.interface, gate: t.gate?.status ?? "none", files: t.files.length, committed: !!t.commit, ms: t.ms, cost_usd: t.usage?.cost });
     const said = t && endBanner(t);
-    if (said) void notify(l.title, said);
+    if (said) void notify(l.title, said, document.hasFocus() && getState().active === lid);
   }
 
   function announceStop(lid: string, why: string) {
