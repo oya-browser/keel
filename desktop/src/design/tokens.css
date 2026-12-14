@@ -99,11 +99,13 @@
   --dim: color-mix(in srgb, var(--paper) 30%, var(--ink));
   --accent: var(--ink);
   --accent-hover: color-mix(in srgb, var(--lime) 88%, var(--ink));
-  --fill-edge: var(--ink);
+  /* A lime fill needs an edge on paper, but a black one read as a cartoon outline: a darker lime. */
+  --fill-edge: color-mix(in srgb, var(--lime) 72%, var(--ink));
   --add: color-mix(in srgb, var(--lime) 34%, var(--ink));
   --del: color-mix(in srgb, var(--red) 58%, var(--ink));
   --warn: color-mix(in srgb, var(--amber) 42%, var(--ink));
-  --tint: color-mix(in srgb, var(--lime) 30%, transparent);
+  /* Selection on paper is a quiet grey, as on a Mac; a 30% lime wash made every selected row shout. */
+  --tint: color-mix(in srgb, var(--ink) 7%, transparent);
   --hairline: color-mix(in srgb, var(--ink) 10%, transparent);
   --shadow-xs: 0 1px 1px color-mix(in srgb, var(--ink) 4%, transparent), 0 0 0 0.5px var(--hairline);
   --shadow-sm: 0 2px 4px color-mix(in srgb, var(--ink) 4%, transparent), 0 6px 18px color-mix(in srgb, var(--ink) 3%, transparent), 0 0 0 0.5px var(--hairline);

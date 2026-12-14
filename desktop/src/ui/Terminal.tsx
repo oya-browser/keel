@@ -184,9 +184,10 @@ export function Terminal({ lane, agent = false, hidden = false, onExit, onTitle 
       wheelScrollsHistory(term);
       term.open(host.current);
       const unfollow = followBottom(term, host.current);
-      // Every terminal follows the appearance, live. A running agent keeps the colours it started
-      // with until it next starts — Claude Code reads its theme once, at launch.
-      const untheme = onAppearance(() => { term.options.theme = theme(); setBg(theme().background); });
+      // A shell follows the appearance, live. An agent's terminal keeps the colours it started in:
+      // Claude Code reads its theme once, at launch, so repainting under it put its dark diff
+      // blocks and panels on a light background. It takes the new colours when it next starts.
+      const untheme = agent ? () => undefined : onAppearance(() => { term.options.theme = theme(); setBg(theme().background); });
       const current = useStore.getState().lanes[lane];
       const params = new URLSearchParams();
       if (wt) params.set("wt", wt);

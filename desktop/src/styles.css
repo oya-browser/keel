@@ -2278,6 +2278,30 @@ h3 {
   flex-direction: row-reverse;
   gap: 8px;
 }
+/* The update offer: release notes in a scrolling box, and Skip on the far left as on a Mac. */
+.update-notes {
+  margin: 0 0 16px;
+  max-height: 200px;
+  overflow: auto;
+  padding: 10px 12px;
+  border-radius: var(--r-md);
+  background: var(--well);
+  font: 400 var(--t-small) / 1.5 var(--font);
+  color: var(--dim);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.dialog .actions .update-skip {
+  margin-right: auto;
+}
+/* Three answers on one row, as a Mac's update sheet has them; the default width wrapped Skip. */
+.dialog:has(.update-prompt) {
+  width: min(560px, 100%);
+}
+.update-prompt .actions {
+  flex-wrap: nowrap;
+  white-space: nowrap;
+}
 .lane-row {
   position: relative;
 }

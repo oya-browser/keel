@@ -92,8 +92,30 @@ export async function restart(): Promise<void> {
 
 /// Once per app: a dev build never checks, since there is nothing to update it to.
 export function watchForUpdates() {
+  // `VITE_UPDATE_DEMO=1 make dev` shows the update dialog with a pretend version, so the offer
+  // can be looked at without a release; Install does nothing there, since nothing downloaded.
+  if (import.meta.env.DEV && import.meta.env.VITE_UPDATE_DEMO && !started) {
+    started = true;
+    put({ state: "ready", version: "9.9.9", notes: "• A finished lane says so, unless it is the one on screen.\n• Lane times read \"1m ago\".\n• Uncommitted files read \"12 uncommitted\"." });
+  }
   if (started || import.meta.env.DEV) return;
   started = true;
   void check();
   setInterval(() => void check(), SIX_HOURS);
+}
+
+export const SKIP = "keel.update.skip";
+
+/// The version the person chose to skip: it is not offered again on its own, only from the button.
+export function skipped(): string | null {
+  try {
+    return localStorage.getItem(SKIP);
+  } catch {
+    return null;
+  }
+}
+
+/// Whether the offer opens by itself: once per launch, and never for a skipped version.
+export function offers(version: string, skip: string | null, dismissed: boolean): boolean {
+  return !dismissed && skip !== version;
 }

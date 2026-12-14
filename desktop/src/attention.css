@@ -6,7 +6,7 @@
 .attention-entry kbd.attention-count { background: none; box-shadow: none; color: var(--faint); font: 450 var(--t-small) var(--font); padding: 0; }
 /* A count is a badge, as in Slack: a filled pill, shown only when there is something to count. */
 .attention-entry .attention-count { margin-left: auto; font-variant-numeric: tabular-nums; }
-.attention-entry span.attention-count { min-width: 20px; height: 20px; padding: 0 6px; border-radius: 10px; display: inline-flex; align-items: center; justify-content: center; background: var(--accent); color: var(--on-accent); font: 650 .75rem/1 var(--font); }
+.attention-entry span.attention-count { min-width: 20px; height: 20px; padding: 0 6px; border-radius: 10px; display: inline-flex; align-items: center; justify-content: center; background: var(--accent-fill); color: var(--on-accent); font: 650 .75rem/1 var(--font); }
 .statusbar > .attention-entry { flex: none; font-size: .875rem; min-height: 32px; }
 .attention-entry:hover { background: var(--hover); color: var(--text); }
 .dialog-backdrop:has(.attention-content), .dialog:has(.attention-content) { animation: none; }
