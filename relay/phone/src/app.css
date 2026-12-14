@@ -240,7 +240,8 @@ a.row:active { background: var(--fill); }
 /* A table wider than the phone scrolls on its own; the page never does. */
 .prose .table { overflow-x: auto; border-radius: 10px; box-shadow: inset 0 0 0 0.5px var(--separator); }
 .prose table { border-collapse: collapse; font: var(--subhead); min-width: 100%; }
-.prose th, .prose td { padding: 8px 12px; text-align: left; vertical-align: top; box-shadow: inset 0 -0.5px 0 var(--separator); }
+/* A cell breaks between words, never inside one: a narrow column was one letter a line. */
+.prose th, .prose td { overflow-wrap: normal; padding: 8px 12px; text-align: left; vertical-align: top; box-shadow: inset 0 -0.5px 0 var(--separator); }
 .prose th { font-weight: 600; background: var(--surface); white-space: nowrap; }
 .prose tr:last-child td { box-shadow: none; }
 .prose.dim { font: var(--subhead); }

@@ -22,6 +22,13 @@ export const STOPPED: Record<Why, (name: string) => Notice> = {
 /** After this long reconnecting, the banner says what to check. */
 export const STILL_TRYING_MS = 30_000;
 
+/** What to check after `STILL_TRYING_MS`, by how the phone was paired. */
+export const STILL_TRYING: Record<"wifi" | "tailscale" | "relay", (name: string) => Notice> = {
+  wifi: (name) => ({ title: `Can’t reach ${name}.`, body: `This phone was paired on ${name}’s Wi-Fi, so it connects only there. To use it anywhere, pair again with 4G chosen in Settings › Devices on the computer.` }),
+  tailscale: (name) => ({ title: `Can’t reach ${name}.`, body: `Check that Tailscale is on, on this phone and on ${name}.` }),
+  relay: (name) => ({ title: `Can’t reach ${name}.`, body: `Check that ${name} is awake and Oya Factory is open.` }),
+};
+
 /** "123 456": the code as the computer draws it. */
 export const spaced = (code: string) => `${code.slice(0, 3)} ${code.slice(3)}`;
 

@@ -123,6 +123,8 @@ export interface Queued {
 
 export interface State {
   name: string;
+  /** How this pairing reaches the computer: a Wi-Fi one works only on that network. */
+  reach?: "wifi" | "tailscale" | "relay";
   pair: Pair;
   status: Status;
   projects?: Project[];
@@ -275,7 +277,8 @@ export function start(pairing: Pairing | "bad" | undefined, seams: Seams): Contr
     ? new Direct({ ...heard, ask: seams.ask ?? ((input, init) => fetch(input, init)) })
     : new Connection({ ...heard, dial: () => seams.dial(kept.r), r: kept.r, k: kept.k });
   const calls: Api = api(connection, () => kept.token, revoked);
-  store.set({ name: kept.name, status: connection.status, pair: kept.confirmed ? { kind: "paired" } : { kind: "connecting" } });
+  const reach = !kept.direct ? "relay" : tailnet(kept.address ?? globalThis.location?.host ?? "") ? "tailscale" : "wifi";
+  store.set({ name: kept.name, reach, status: connection.status, pair: kept.confirmed ? { kind: "paired" } : { kind: "connecting" } });
 
   function end(pair: Pair) {
     over = true;

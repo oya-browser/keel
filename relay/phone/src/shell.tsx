@@ -11,7 +11,7 @@ import { LaneScreen } from "./lane";
 import { looksLikeLink, type Pairing, type Start } from "./link";
 import { PairScreen } from "./pair";
 import { useStore } from "./store";
-import { STOPPED } from "./words";
+import { STILL_TRYING, STILL_TRYING_MS, STOPPED } from "./words";
 
 const LANE = /^#lane\/([^/]+)\/(.+)$/;
 
@@ -35,11 +35,42 @@ function route(app: Controller) {
   if (open?.project !== project || open.lane !== id) app.open(project, id);
 }
 
-/** A connection that ended and needs the person: said in the page, under its title. */
+/** True once `since` is `STILL_TRYING_MS` old, and from then on. */
+function useLate(since: number | undefined): boolean {
+  const [late, setLate] = useState(false);
+  useEffect(() => {
+    setLate(false);
+    if (since === undefined) return;
+    const left = since + STILL_TRYING_MS - Date.now();
+    if (left <= 0) return setLate(true);
+    const timer = setTimeout(() => setLate(true), left);
+    return () => clearTimeout(timer);
+  }, [since]);
+  return late;
+}
+
+/** Leave this pairing for the pairing screen: what a Wi-Fi pairing away from home needs. */
+function pairAgain(app: Controller) {
+  app.forget();
+  location.hash = "";
+  location.reload();
+}
+
+/** A connection that ended, or has been trying for a while, and needs the person: said in the
+ *  page, under its title. A short reconnect is said where the screen already names the
+ *  connection (home's eyebrow, a lane's status), not by a card. */
 function Banner({ state, app }: { state: State; app: Controller }) {
-  const { status, name } = state;
-  // Reconnecting is said where the screen already names the connection (home's eyebrow, a
-  // lane's status), not by a banner over the title. Only an ending that needs the person is a card.
+  const { status, name, reach = "relay" } = state;
+  const late = useLate(status.kind === "reconnecting" ? status.since : undefined);
+  if (status.kind === "reconnecting" && late) {
+    const notice = STILL_TRYING[reach](name);
+    return (
+      <div class="notice stopped" role="status">
+        <span class="notice-text"><b>{notice.title}</b><span>{notice.body}</span></span>
+        {reach === "wifi" ? <button class="on" onClick={() => pairAgain(app)}>Pair Again</button> : <button class="on" onClick={app.retry}>Try Now</button>}
+      </div>
+    );
+  }
   if (status.kind !== "stopped") return null;
   const notice = STOPPED[status.why](name);
   return (

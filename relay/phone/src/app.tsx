@@ -186,6 +186,27 @@ function Notifications({ app }: { app: Controller }) {
 }
 
 /** On the demo's home screen: that these lanes are samples, and the way to the real thing. */
+/** The computer this phone is paired with: reconnect it now, or forget it to pair another.
+ *  Forget asks twice, because it cannot be undone from the phone. */
+function Computer({ app }: { app: Controller }) {
+  const name = useStore(app.store, (s) => s.name);
+  const [sure, setSure] = useState(false);
+  const forget = () => {
+    if (!sure) return setSure(true);
+    app.forget();
+    location.hash = "";
+    location.reload();
+  };
+  return (
+    <div class="notice">
+      <span class="tile"><Icon name="laptop" size={18} /></span>
+      <p class="notice-text"><b>{name}</b><span>{sure ? "Forget it? You’ll need to pair again." : "Paired computer"}</span></p>
+      {!sure && <button class="link" onClick={app.retry}>Reconnect</button>}
+      <button class="link" onClick={forget}>{sure ? "Forget" : "Forget…"}</button>
+    </div>
+  );
+}
+
 function LeaveDemo() {
   const leave = () => {
     save(localStorage, undefined);
@@ -291,7 +312,7 @@ function AppRoot() {
   }
   const inDemo = isDemo(kept) || demoing;
   if (app && hash === "#plan") return <PlanScreen app={app} name={inDemo ? "your computer" : (kept?.name ?? "your computer")} demo={inDemo} close={() => history.back()} />;
-  if (app) return <App app={app} homeNotice={inDemo ? <><PlanRow /><LeaveDemo /></> : <><PlanRow /><Notifications app={app} /></>} />;
+  if (app) return <App app={app} homeNotice={inDemo ? <><PlanRow /><LeaveDemo /></> : <><PlanRow /><Notifications app={app} /><Computer app={app} /></>} />;
   return starting ? <Connecting /> : <Unpaired use={use} said={failed ? "failed" : "start"} />;
 }
 

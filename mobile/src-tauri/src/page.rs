@@ -31,10 +31,11 @@ use tauri::{
 /// the page starts to need one this build lacks, so older apps keep the page they were built with.
 pub const NATIVE: u32 = 1;
 /// The public half of the key `publish-app.mjs` signs with. Changing it strands every installed app
-/// on the page it shipped with.
+/// on the page it shipped with. The private half is the `PHONE_PAGE_KEY` GitHub secret and
+/// `~/.oya/phone-page.pem`; the first key lived only on one laptop and was lost with it.
 const KEY: [u8; 32] = [
-    228, 24, 227, 14, 29, 71, 54, 151, 113, 166, 1, 88, 62, 246, 15, 107, 154, 61, 14, 207, 71,
-    213, 240, 138, 176, 3, 2, 210, 37, 172, 110, 149,
+    183, 89, 220, 25, 148, 94, 22, 229, 140, 154, 22, 126, 41, 225, 198, 76, 127, 236, 34, 3, 44,
+    195, 103, 134, 26, 140, 62, 65, 199, 119, 255, 222,
 ];
 /// Where published pages are.
 const FEED: &str = "https://oya-factory-relay.mk-c73.workers.dev/app/";
