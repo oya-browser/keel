@@ -290,6 +290,25 @@ pub fn detect_all(root: &Utf8Path) -> Vec<Check> {
     out
 }
 
+/// A POSIX shell's exit status for a command it could not find.
+const NOT_FOUND: i32 = 127;
+
+/// What a check that could not start says: a red verdict with no reason read as the project's
+/// tests failing, when the runner it names (`pnpm`, most often) is not installed for the app.
+fn not_found(command: &str) -> Problem {
+    let program = command.split_whitespace().next().unwrap_or(command);
+    Problem {
+        file: String::new(),
+        line: 0,
+        col: 0,
+        severity: "error",
+        message: format!(
+            "`{program}` was not found, so `{command}` could not run. Install it, or add a \
+             `check` target to your Makefile that runs what you use."
+        ),
+    }
+}
+
 /// One thing the gate said while it ran.
 pub enum GateEvent {
     /// No check could be found; the string says what to add.
@@ -438,6 +457,11 @@ async fn run_within(
                 command,
                 problems,
             };
+        }
+        if code == NOT_FOUND {
+            let p = not_found(&check.command);
+            sink(GateEvent::Problem(p.clone()));
+            problems.push(p);
         }
         if code != 0 && worst == 0 {
             worst = code;
@@ -850,5 +874,19 @@ mod tests {
         assert_eq!(verdict.status, "aborted");
         assert!(verdict.command.contains("ceiling"), "{}", verdict.command);
         assert!(started.elapsed() < std::time::Duration::from_secs(20));
+    }
+
+    #[test]
+    fn a_check_whose_runner_is_missing_says_which() {
+        let code = std::process::Command::new(crate::path::posix_shell())
+            .args(["-c", "no-such-runner-xyz run test"])
+            .output()
+            .unwrap()
+            .status
+            .code();
+        assert_eq!(code, Some(NOT_FOUND), "the shell's own word for it");
+        let p = not_found("pnpm run lint && pnpm run test");
+        assert_eq!(p.message.split('`').nth(1), Some("pnpm"));
+        assert_eq!(p.severity, "error");
     }
 }

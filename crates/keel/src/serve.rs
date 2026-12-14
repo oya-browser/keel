@@ -309,6 +309,14 @@ impl AppState {
         Ok(checkout)
     }
 
+    /// The working tree a session's folder belongs to: what a followed turn's checks run in and
+    /// its files are counted against. A session's `cwd` follows the agent's own `cd`, so a turn
+    /// that went into `desktop/` ran `desktop/`'s package scripts as the project's gate — the
+    /// wrong check, failing in milliseconds on a runner that was not even installed.
+    pub fn working_tree(&self, dir: &Utf8Path) -> Utf8PathBuf {
+        tree_of(&self.repo(), dir)
+    }
+
     /// Take the lane, and the right to write its checkout, for one turn.
     ///
     /// Both refusals were previously guarded only in `SessionModel.start`, which is one window's
@@ -2736,6 +2744,24 @@ async fn api_state(State(state): State<Arc<AppState>>) -> Json<StateResponse> {
     })
 }
 
+/// The nearest folder at or above `dir` holding a `.git` (a linked worktree's is a file), never
+/// above `project`: a folder of repositories has no `.git` of its own, and the home directory
+/// above it may. A folder outside the project (an allowed parent) is kept as it is.
+pub fn tree_of(project: &Utf8Path, dir: &Utf8Path) -> Utf8PathBuf {
+    let project = project.real().unwrap_or_else(|_| project.to_owned());
+    let Ok(dir) = dir.real() else {
+        return dir.to_owned();
+    };
+    if !dir.starts_with(&project) {
+        return dir;
+    }
+    dir.ancestors()
+        .take_while(|a| a.starts_with(&project))
+        .find(|a| std::fs::symlink_metadata(a.join(".git")).is_ok())
+        .map(|a| a.to_owned())
+        .unwrap_or(project)
+}
+
 #[cfg(test)]
 mod tests {
     /// Every route handler here keeps its blocking work off the executor.
@@ -3131,6 +3157,34 @@ mod tests {
 
     /// A lane can ask who else writes its tree: a terminal session is named as one, and the
     /// lane's own turn is never the answer.
+    #[test]
+    fn a_turn_in_a_subfolder_is_checked_as_its_whole_working_tree() {
+        let (_dir, path) = temporary_checkout();
+        let repo = path.real().unwrap();
+        std::fs::create_dir_all(repo.join("desktop/src")).unwrap();
+        assert_eq!(
+            tree_of(&repo, &repo.join("desktop/src")),
+            repo,
+            "the agent's cd does not move the gate"
+        );
+        assert_eq!(tree_of(&repo, &repo), repo);
+        let lane = repo.join(".keel/worktrees/x");
+        std::fs::create_dir_all(lane.join("relay")).unwrap();
+        std::fs::write(lane.join(".git"), "gitdir: elsewhere\n").unwrap();
+        assert_eq!(
+            tree_of(&repo, &lane.join("relay")),
+            lane,
+            "a lane's checkout is its own tree"
+        );
+        let plain = tempfile::tempdir().unwrap();
+        let ws = Utf8PathBuf::from_path_buf(plain.path().to_owned())
+            .unwrap()
+            .real()
+            .unwrap();
+        std::fs::create_dir_all(ws.join("a/b")).unwrap();
+        assert_eq!(tree_of(&ws, &ws.join("a/b")), ws, "never above the project");
+    }
+
     #[test]
     fn a_lane_can_see_who_else_writes_its_tree() {
         let state = AppState::empty();

@@ -1524,10 +1524,12 @@ impl Follower {
             return;
         }
         self.close_open().await;
-        let checkout = self
-            .state
-            .session_dir_checked(cwd.as_deref())
-            .unwrap_or_else(|| self.repo.clone());
+        let checkout = self.state.working_tree(
+            &self
+                .state
+                .session_dir_checked(cwd.as_deref())
+                .unwrap_or_else(|| self.repo.clone()),
+        );
         let (claim, refused) = match self.state.claim_terminal(&self.session, &checkout) {
             Ok(token) => (Some(token), None),
             Err(why) => {
