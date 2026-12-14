@@ -4,8 +4,9 @@
 // to be the button alone, and a faint word in the corner was an update nobody saw.
 import { useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { DOWNLOAD_PAGE, offers, restart, SKIP, skipped, useUpdate } from "../update";
+import { DOWNLOAD_PAGE, installWhenIdle, offers, restart, SKIP, skipped, stopWaiting, useUpdate } from "../update";
 import { useStore } from "../store";
+import { working } from "../activity";
 import { Dialog } from "./kit";
 
 let dismissedThisLaunch = false;
@@ -32,9 +33,9 @@ export function UpdateButton() {
   return (
     <>
       <button className="update" onClick={() => setOpen(true)} title={`Oya Factory ${u.version} is downloaded`}>
-        Update now
+        {u.waiting ? "Updates when lanes finish" : "Update now"}
       </button>
-      {shown && <UpdatePrompt version={u.version} notes={u.notes} onLater={close} onSkip={() => {
+      {shown && <UpdatePrompt version={u.version} notes={u.notes} waiting={!!u.waiting} onLater={close} onSkip={() => {
         try {
           localStorage.setItem(SKIP, u.version);
         } catch {
@@ -46,21 +47,30 @@ export function UpdateButton() {
   );
 }
 
-/// The dialog itself: what is new, what a restart stops, and the three answers.
-function UpdatePrompt({ version, notes, onLater, onSkip }: { version: string; notes?: string; onLater: () => void; onSkip: () => void }) {
-  const running = useStore((s) => Object.values(s.lanes).filter((l) => l.running).length);
+/** How many lanes a relaunch would interrupt right now. */
+const busyLanes = () => Object.values(useStore.getState().lanes).filter(working).length;
+
+/// The dialog itself: what is new, what a relaunch would stop, and the answers. With a lane
+/// working, the first answer waits for it: an update is never a reason to lose a turn.
+function UpdatePrompt({ version, notes, waiting, onLater, onSkip }: { version: string; notes?: string; waiting: boolean; onLater: () => void; onSkip: () => void }) {
+  const busy = useStore((s) => Object.values(s.lanes).filter(working).length);
+  const lanes = `${busy} lane${busy === 1 ? "" : "s"}`;
+  const wait = () => (installWhenIdle(busyLanes, useStore.subscribe), onLater());
   return (
     <Dialog title="A new version of Oya Factory is available" onClose={onLater}>
       <div className="update-prompt">
         <p>
           Oya Factory {version} is downloaded and ready to install.
-          {running > 0 && ` ${running} lane${running === 1 ? " is" : "s are"} running a turn, and relaunching stops ${running === 1 ? "it" : "them"}; the conversations resume from History.`}
+          {waiting
+            ? ` It relaunches on its own once ${busy ? `the ${lanes} still working finish` : "every lane is idle"}.`
+            : busy > 0 && ` ${lanes} ${busy === 1 ? "is" : "are"} working — a turn, its checks or a background command — and relaunching now stops ${busy === 1 ? "it" : "them"}. Conversations come back after the relaunch; the work in flight does not.`}
         </p>
         {notes?.trim() && <pre className="update-notes">{notes.trim()}</pre>}
         <div className="actions">
-          <button className="primary" onClick={() => void restart()}>
-            Install and Relaunch
-          </button>
+          {waiting ? <button onClick={() => (stopWaiting(), onLater())}>Don’t Wait</button>
+            : busy > 0 ? <button className="primary" onClick={wait}>Install When Lanes Finish</button>
+            : <button className="primary" onClick={() => void restart()}>Install and Relaunch</button>}
+          {(waiting || busy > 0) && <button onClick={() => void restart()}>Relaunch Now</button>}
           <button onClick={onLater}>Remind Me Later</button>
           <button className="update-skip" onClick={onSkip}>
             Skip This Version

@@ -1,6 +1,6 @@
 // Display activity must track current work without changing the execution state used by queues.
 import { describe, expect, it } from "vitest";
-import { activity, waiting, workingMembers, memberInvocations } from "./activity";
+import { activity, waiting, working, workingMembers, memberInvocations } from "./activity";
 import type { Lane } from "./store";
 
 const lane = (over: Partial<Lane> = {}): Lane => ({ id: "l", project: "/r", title: "Agy", agent: "antigravity", known: false, isolated: false, jobs: [], queued: [], conv: { turns: [] }, running: false, loaded: true, pending: [], ...over });
@@ -71,4 +71,11 @@ it("a Keel job still running keeps a finished lane live, and a finished one does
   const job = { id: "j", lane: "l", command: "pnpm dev", dir: "/r", started: 1, log: [], reported: false };
   expect(activity(lane({ jobs: [job] })).label).toBe("1 background command running");
   expect(activity(lane({ jobs: [{ ...job, finished: 2, exit: 0 }] })).tone).toBe("idle");
+});
+
+it("a relaunch would interrupt a lane with a turn, a background command or a queued message, and nothing idle", () => {
+  expect(working(lane())).toBe(false);
+  expect(working(lane({ running: true }))).toBe(true);
+  expect(working(lane({ shells: 1 }))).toBe(true);
+  expect(working(lane({ queued: [{ id: "q", text: "next", attachments: [] }] as Lane["queued"] }))).toBe(true);
 });

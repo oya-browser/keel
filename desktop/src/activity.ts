@@ -23,6 +23,12 @@ function backgroundCommands(l: Lane): number {
 }
 
 /** Use current observations for visuals while keeping the parent turn's execution state intact. */
+/** Whether a relaunch would stop something in this lane: a turn (chat or terminal), its checks,
+ *  a question waiting, a background command, or a message queued behind any of them. */
+export function working(l: Lane): boolean {
+  return l.queued.length > 0 || activity(l).tone !== "idle";
+}
+
 export function activity(l: Lane): { label: string; since?: string; tone: "idle" | "live" | "warn" } {
   const questions = waiting(l);
   if (questions) return { label: questions > 1 ? `paused — ${questions} questions waiting` : "waiting for you", tone: "warn" };

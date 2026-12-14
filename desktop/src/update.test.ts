@@ -74,3 +74,48 @@ it("allows a fresh check after installation fails, without relaunching", async (
   await update.restart();
   expect(mocks.relaunch).toHaveBeenCalledTimes(1);
 });
+
+it("installing when lanes finish waits for every lane to stay idle, and never interrupts one", async () => {
+  vi.useFakeTimers();
+  try {
+    const install = vi.fn(async () => {});
+    mocks.check.mockResolvedValue({ version: "9.0.0", download: vi.fn(async () => {}), install });
+    const update = await import("./update");
+    await update.check();
+    let busy = 2;
+    let poke = () => {};
+    update.installWhenIdle(() => busy, (l) => ((poke = l), () => {}));
+    vi.advanceTimersByTime(update.QUIET_MS * 3);
+    expect(install).not.toHaveBeenCalled();
+    busy = 0; poke();
+    vi.advanceTimersByTime(update.QUIET_MS - 1);
+    busy = 1; poke();
+    vi.advanceTimersByTime(update.QUIET_MS * 2);
+    expect(install).not.toHaveBeenCalled();
+    busy = 0; poke(); poke(); poke();
+    await vi.advanceTimersByTimeAsync(update.QUIET_MS);
+    vi.useRealTimers();
+    await vi.waitFor(() => expect(mocks.relaunch).toHaveBeenCalledTimes(1));
+    expect(install).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("don't wait leaves the update downloaded and offered", async () => {
+  vi.useFakeTimers();
+  try {
+    const install = vi.fn(async () => {});
+    mocks.check.mockResolvedValue({ version: "9.0.0", download: vi.fn(async () => {}), install });
+    const update = await import("./update");
+    await update.check();
+    const unsubscribe = vi.fn();
+    update.installWhenIdle(() => 1, () => unsubscribe);
+    update.stopWaiting();
+    await vi.advanceTimersByTimeAsync(update.QUIET_MS * 2);
+    expect(unsubscribe).toHaveBeenCalled();
+    expect(install).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});

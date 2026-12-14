@@ -13,7 +13,8 @@ export type Update =
   /// package manager owns. Said, with the way to get it, and never downloaded.
   | { state: "available"; version: string }
   | { state: "downloading"; version: string }
-  | { state: "ready"; version: string; notes?: string }
+  /// `waiting`: the person chose to install once every lane is idle (`installWhenIdle`).
+  | { state: "ready"; version: string; notes?: string; waiting?: boolean }
   | { state: "installing"; version: string }
   | { state: "failed"; why: string };
 
@@ -73,6 +74,7 @@ async function canSelfUpdate(): Promise<unknown> {
 export async function restart(): Promise<void> {
   if (!pending || now.state !== "ready") return;
   const update = pending;
+  stopWaiting();
   put({ state: "installing", version: now.version });
   try {
     // The daemons first: the installer replaces `keel` beside the app, and Windows will not
@@ -88,6 +90,46 @@ export async function restart(): Promise<void> {
     pending = undefined;
     put({ state: "failed", why: `The update could not install: ${e instanceof Error ? e.message : String(e)}. ${MAC ? "Move Oya Factory to Applications and try again." : `Download the new version from ${DOWNLOAD_PAGE}.`}` });
   }
+}
+
+/// How long every lane must stay idle before a waiting install relaunches: a turn's end, its
+/// checks and the commit after them are separate moments, and the gap between two is not the end.
+export const QUIET_MS = 5_000;
+
+let stopWait: (() => void) | undefined;
+
+/// Install once nothing is working, rather than stopping what is. `working` counts the lanes a
+/// relaunch would interrupt; `subscribe` says when that may have changed. A lane that starts
+/// working in the quiet spell puts the install off again.
+export function installWhenIdle(working: () => number, subscribe: (listener: () => void) => () => void): void {
+  if (stopWait || now.state !== "ready") return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const look = () => {
+    if (working() > 0) {
+      clearTimeout(timer);
+      timer = undefined;
+    } else {
+      timer ??= setTimeout(() => {
+        if (working() > 0) return void (timer = undefined);
+        stopWaiting();
+        void restart();
+      }, QUIET_MS);
+    }
+  };
+  const unsubscribe = subscribe(look);
+  stopWait = () => {
+    clearTimeout(timer);
+    unsubscribe();
+    stopWait = undefined;
+    if (now.state === "ready") put({ ...now, waiting: false });
+  };
+  put({ ...now, waiting: true });
+  look();
+}
+
+/// Stop waiting for the lanes: the update stays downloaded and offered.
+export function stopWaiting(): void {
+  stopWait?.();
 }
 
 /// Once per app: a dev build never checks, since there is nothing to update it to.
