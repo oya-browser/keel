@@ -241,6 +241,69 @@ struct Recent {
     /// closed terminal's program alive.
     input: Option<std::sync::mpsc::Sender<Cmd>>,
     ended: bool,
+    /// The modes set by output that has left the ring.
+    modes: Modes,
+}
+
+/// The most private modes remembered: a terminal program uses a handful.
+const MOST_MODES: usize = 64;
+/// The longest parameter list read in one mode sequence; anything longer is not one.
+const MOST_PARAMS: usize = 32;
+
+/// The DEC private modes (`ESC [ ? n h` / `l`) a terminal's dropped output left set.
+///
+/// A full-screen program says "alternate screen, report the mouse" once, when it starts, and
+/// then repaints. Its repaints pushed that out of the ring within minutes, so a phone that
+/// opened the terminal later drew Claude Code on the normal screen with the mouse off, and a
+/// swipe scrolled nothing. What leaves the ring is read here, and a screen that starts from the
+/// ring's first byte is told these first.
+#[derive(Default)]
+struct Modes {
+    set: std::collections::BTreeMap<u16, bool>,
+    /// Where the reader is: 0 text, 1 after ESC, 2 after `ESC [`, 3 inside `ESC [ ?`.
+    at: u8,
+    params: Vec<u8>,
+}
+
+impl Modes {
+    fn read(&mut self, byte: u8) {
+        self.at = match (self.at, byte) {
+            (_, 0x1b) => 1,
+            (1, b'[') => 2,
+            (2, b'?') => {
+                self.params.clear();
+                3
+            }
+            (3, b'0'..=b'9' | b';') if self.params.len() < MOST_PARAMS => {
+                self.params.push(byte);
+                3
+            }
+            (3, b'h' | b'l') => {
+                self.apply(byte == b'h');
+                0
+            }
+            _ => 0,
+        };
+    }
+
+    fn apply(&mut self, on: bool) {
+        let params = String::from_utf8_lossy(&self.params).into_owned();
+        for mode in params.split(';').filter_map(|n| n.parse::<u16>().ok()) {
+            if self.set.len() < MOST_MODES || self.set.contains_key(&mode) {
+                self.set.insert(mode, on);
+            }
+        }
+    }
+
+    /// The sequences that put a fresh terminal in these modes.
+    fn preamble(&self) -> Vec<u8> {
+        let mut out = String::new();
+        for (mode, on) in &self.set {
+            let end = if *on { 'h' } else { 'l' };
+            out.push_str(&format!("\x1b[?{mode}{end}"));
+        }
+        out.into_bytes()
+    }
 }
 
 impl Recent {
@@ -290,6 +353,7 @@ impl Screen {
                 phone: None,
                 input,
                 ended: false,
+                modes: Modes::default(),
             }),
             changed: tokio::sync::watch::channel(0).0,
         }
@@ -306,7 +370,9 @@ impl Screen {
         self.change(|recent| {
             recent.ring.extend(bytes);
             let over = recent.ring.len().saturating_sub(RING);
-            recent.ring.drain(..over);
+            for byte in recent.ring.drain(..over) {
+                recent.modes.read(byte);
+            }
             recent.start += over as u64;
         });
     }
@@ -320,8 +386,16 @@ impl Screen {
         let reset = cursor.is_some_and(|at| at < recent.start);
         let from = cursor.filter(|_| !reset).unwrap_or(recent.start);
         let skip = (from - recent.start) as usize;
-        let bytes: Vec<u8> = recent.ring.iter().skip(skip).take(CHUNK).copied().collect();
-        let next = from + bytes.len() as u64;
+        // Starting from the ring's first byte: the modes set before it go first.
+        let mut bytes = if cursor.is_none() || reset {
+            recent.modes.preamble()
+        } else {
+            Vec::new()
+        };
+        let room = CHUNK - bytes.len();
+        let kept = bytes.len();
+        bytes.extend(recent.ring.iter().skip(skip).take(room));
+        let next = from + (bytes.len() - kept) as u64;
         let step = Step {
             reset,
             bytes,
@@ -1392,6 +1466,22 @@ mod tests {
             CHUNK,
             "one frame at a time, however far behind"
         );
+    }
+
+    /// A full-screen program's modes outlive the ring: a screen that opens after they scrolled
+    /// out is put in them first, so a phone draws Claude Code on its alternate screen with the
+    /// mouse on, and a swipe scrolls it.
+    #[test]
+    fn modes_that_left_the_ring_are_sent_first() {
+        let screen = Screen::new(DEFAULT_SIZE);
+        screen.push(b"\x1b[?1049h\x1b[?1000;1006h\x1b[?25l\x1b[?25h\x1b[?2004");
+        screen.push(b"h");
+        screen.push(&vec![b'x'; RING]);
+        let (step, at) = screen.after(None);
+        let first = b"\x1b[?25h\x1b[?1000h\x1b[?1006h\x1b[?1049h\x1b[?2004h";
+        assert!(step.bytes.starts_with(first));
+        assert_eq!(step.bytes[first.len()..], vec![b'x'; CHUNK - first.len()]);
+        assert!(!screen.after(Some(at)).0.bytes.starts_with(b"\x1b"));
     }
 
     /// A terminal that goes ends its watchers, after the last of its output and not before.
