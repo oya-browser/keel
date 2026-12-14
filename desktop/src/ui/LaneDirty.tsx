@@ -9,7 +9,7 @@ export function Dirty({ count, branch }: { count: number; branch?: string }) {
   const where = branch ? ` on keel/${branch}` : " in the project's working tree — shared with other lanes";
   return (
     <span className="lane-dirty" title={files + where}>
-      <span aria-hidden>±{count > DIRTY_SHOWN ? `${DIRTY_SHOWN}+` : count}</span>
+      <span aria-hidden>{count > DIRTY_SHOWN ? `${DIRTY_SHOWN}+` : count} uncommitted</span>
       <span className="sr-only">, {files}</span>
     </span>
   );

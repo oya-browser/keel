@@ -6,7 +6,7 @@ import { Dirty } from "./LaneDirty";
 describe("a lane's uncommitted files", () => {
   it("names the branch the files are on", () => {
     const html = renderToStaticMarkup(<Dirty count={3} branch="fix-login" />);
-    expect(html).toContain("±3");
+    expect(html).toContain("3 uncommitted");
     expect(html).toContain('title="3 uncommitted files on keel/fix-login"');
   });
 
@@ -16,7 +16,7 @@ describe("a lane's uncommitted files", () => {
 
   it("caps the drawn number and keeps the real one for a screen reader", () => {
     const html = renderToStaticMarkup(<Dirty count={1234} />);
-    expect(html).toContain("±99+");
+    expect(html).toContain("99+ uncommitted");
     expect(html).toContain(", 1234 uncommitted files");
   });
 });

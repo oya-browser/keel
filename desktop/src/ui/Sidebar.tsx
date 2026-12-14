@@ -366,7 +366,7 @@ function LaneRow({ id }: { id: string }) {
         <span className="lane-title">{l.title}</span>
         {doing && <span className={`lane-sub ${tone}`}>{doing}</span>}
       </span>
-      {asking > 0 ? <span className="count-pill">{asking}</span> : <>{dirty > 0 && <Dirty count={dirty} branch={l.wt} />}{last > 0 && <time className="lane-ago" dateTime={new Date(last).toISOString()} title={`Last message ${new Date(last).toLocaleString()}`}>{ago(new Date(last).toISOString())}</time>}</>}
+      {asking > 0 ? <span className="count-pill">{asking}</span> : <>{dirty > 0 ? <Dirty count={dirty} branch={l.wt} /> : last > 0 && <time className="lane-ago" dateTime={new Date(last).toISOString()} title={`Last message ${new Date(last).toLocaleString()}`}>{ago(new Date(last).toISOString())}</time>}</>}
     </button>
     <button className="ghost lane-close" aria-label={`Close ${l.title}`} title={`Close lane (${label({ key: "w" })})`} onClick={() => ask("close")}>
       <Icon name="x" size={12} />

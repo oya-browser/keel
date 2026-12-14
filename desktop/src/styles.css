@@ -2304,12 +2304,16 @@ h3 {
   color: var(--text);
 }
 /* Time since the last message, beside the close button's reserved space. */
-/* Uncommitted files: one step brighter than the time beside it, so it is seen first. */
+/* Uncommitted files: a filled pill in words, in place of the time, so it reads at a glance and
+   says what the number is. The outlined warn pill stays the one for a waiting question. */
 .lane-dirty {
   flex: none;
-  font: 400 var(--t-tiny) var(--mono);
-  color: var(--dim);
-  margin-right: 6px;
+  font: 500 var(--t-tiny) var(--font);
+  color: var(--text);
+  background: color-mix(in srgb, var(--warn) 22%, transparent);
+  border-radius: 999px;
+  padding: 1px 7px;
+  white-space: nowrap;
 }
 .lane-ago {
   flex: none;
