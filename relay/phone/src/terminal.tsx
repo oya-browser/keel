@@ -8,6 +8,7 @@ import { Spinner } from "./icons";
 import { plain } from "./glyphs";
 import { Keys } from "./keys";
 import { settle } from "./settle";
+import { drawAhead } from "./ahead";
 
 /** The size text is drawn at, in CSS pixels: the smallest that reads comfortably on a phone. */
 const FONT_PX = 13;
@@ -129,19 +130,24 @@ export default function TerminalPane({ app, lane, online }: { app: Controller; l
     // touches alone while that is on: measured, one sets ?1000/1002/1003/1006 and ?1049, so a
     // swipe scrolled nothing on a phone while the wheel scrolled it on the computer. Otherwise
     // xterm's own touch scrolling moves through the scrollback, as before.
+    // Each row the finger travels is one wheel step, and the program's redraw is a round trip
+    // away, so the screen is moved with the finger at once and the redraw catches up behind it.
+    const ahead = drawAhead(xterm, frame.current!);
     let swiped: number | undefined;
     const swipeStart = (event: TouchEvent) => (swiped = event.touches[0]?.clientY);
     const swipe = (event: TouchEvent) => {
       const touch = event.touches[0];
       if (!touch || swiped === undefined || xterm.modes.mouseTrackingMode === "none") return;
-      const deltaY = swiped - touch.clientY;
+      const moved = touch.clientY - swiped;
       swiped = touch.clientY;
-      if (!deltaY) return;
+      if (!moved) return;
       event.preventDefault();
-      xterm.element?.dispatchEvent(new WheelEvent("wheel", { deltaY, deltaMode: WheelEvent.DOM_DELTA_PIXEL, clientX: touch.clientX, clientY: touch.clientY, bubbles: true, cancelable: true }));
+      ahead.drag(moved);
     };
+    const swipeEnd = () => ahead.release();
     frame.current!.addEventListener("touchstart", swipeStart, { passive: true });
     frame.current!.addEventListener("touchmove", swipe, { passive: false });
+    frame.current!.addEventListener("touchend", swipeEnd, { passive: true });
     setState("opening");
     // What the keyboard types goes to the terminal as it is, a burst at a time. With Ctrl held,
     // the next letter is that control key.
@@ -208,7 +214,7 @@ export default function TerminalPane({ app, lane, online }: { app: Controller; l
           fit();
           shown.resize();
         } else if (event.event === "reset") xterm.reset();
-        else if (event.event === "out") (xterm.write(plain(decoder.decode(bytes(event.data), { stream: true }))), shown.output());
+        else if (event.event === "out") (xterm.write(plain(decoder.decode(bytes(event.data), { stream: true })), ahead.redrawn), shown.output());
         else if (event.event === "ended") (setState("ended"), shown.stop());
       },
       (reason) => {
@@ -227,6 +233,8 @@ export default function TerminalPane({ app, lane, online }: { app: Controller; l
       unadopt();
       frame.current?.removeEventListener("touchstart", swipeStart);
       frame.current?.removeEventListener("touchmove", swipe);
+      frame.current?.removeEventListener("touchend", swipeEnd);
+      ahead.stop();
       xterm.dispose();
     };
   }, [lane.id, again]);
