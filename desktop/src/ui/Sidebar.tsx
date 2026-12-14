@@ -1,6 +1,6 @@
 // Projects, lanes, and team members share the same observed activity indicators.
 import { Dirty } from "./LaneDirty";
-import { unsaved } from "../ship";
+import { laneUnsaved, unsaved } from "../ship";
 import { AgentMark } from "./AgentMark";
 import { matchSessions } from "../history-search";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
@@ -345,7 +345,7 @@ function LaneRow({ id }: { id: string }) {
   const [tone, doing] = now ? now.split("\n") : ["", ""];
   const [ctx, setCtx] = useState<DOMRect | null>(null);
   const root = useStore((s) => (l ? s.projects[l.project]?.path : undefined));
-  const dirty = useStore((s) => (s.lanes[id]?.git ? unsaved(s.lanes[id].git!) : 0));
+  const dirty = useStore((s) => { const x = s.lanes[id]; return x?.git ? laneUnsaved(x.git, x.conv.turns, !x.wt) : 0; });
   if (!l) return null;
   const asking = waiting(l);
   const { select } = useStore.getState();

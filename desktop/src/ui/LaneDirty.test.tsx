@@ -10,8 +10,8 @@ describe("a lane's uncommitted files", () => {
     expect(html).toContain('title="3 uncommitted files on keel/fix-login"');
   });
 
-  it("says a shared lane's files are in the project's tree, in the singular for one", () => {
-    expect(renderToStaticMarkup(<Dirty count={1} />)).toContain("1 uncommitted file in the project&#x27;s working tree — shared with other lanes");
+  it("says a shared lane's files are the ones it changed, in the singular for one", () => {
+    expect(renderToStaticMarkup(<Dirty count={1} />)).toContain("1 uncommitted file this lane changed in the project&#x27;s working tree");
   });
 
   it("caps the drawn number and keeps the real one for a screen reader", () => {

@@ -19,6 +19,23 @@ type Git = NonNullable<Lane["git"]>;
 /** Changes a commit would take; an older daemon reports only the whole list. */
 /** Files not yet committed, as the daemon counts them (paths Keel keeps out excluded). */
 export const unsaved = (git: Git) => git.unsaved ?? git.changes.length;
+
+/** Whether a path git reports is one a turn wrote: turns record what the tool was given, which
+ *  may be absolute, and git reports from the tree's root; an untracked folder covers its files. */
+function wrote(change: { path: string; dir: boolean }, files: Set<string>): boolean {
+  const p = change.path.replace(/\/$/, "");
+  for (const f of files) if (f === p || f.endsWith(`/${p}`) || (change.dir && (f.startsWith(`${p}/`) || f.includes(`/${p}/`)))) return true;
+  return false;
+}
+
+/** A lane's uncommitted files. A lane on its own branch owns its whole checkout, so that is its
+ *  count. A lane sharing the project's tree counts only the files its own turns wrote: every
+ *  shared lane showed the project's total, which said nothing about the lane. */
+export function laneUnsaved(git: Git, turns: { files: string[] }[], shared: boolean): number {
+  if (!shared) return unsaved(git);
+  const files = new Set(turns.flatMap((t) => t.files));
+  return files.size ? git.changes.filter((c) => wrote(c, files)).length : 0;
+}
 /** The work as it stands, so a closed card stays closed until this changes. */
 export const shareKey = (git: Git) => `${git.head ?? ""}:${unsaved(git)}`;
 

@@ -2,7 +2,7 @@
 import { describe, expect, it, vi } from "vitest";
 vi.mock("./api", () => ({ post: vi.fn() }));
 vi.mock("./prereview", () => ({ openPullRequest: vi.fn() }));
-import { branchName, needsBranch, shareKey, shareOffer, shipTitle } from "./ship";
+import { branchName, laneUnsaved, needsBranch, shareKey, shareOffer, shipTitle } from "./ship";
 import type { Lane } from "./store";
 
 const conv = (prompt: string) => ({ turns: [{ prompt }] }) as unknown as Lane["conv"];
@@ -45,5 +45,21 @@ describe("ship", () => {
     expect(shareOffer(git, shareKey(git))).toBeUndefined();
     expect(shareOffer(work({ ahead: 2, head: "bbb" }), shareKey(git))).toBe("open");
     expect(shareOffer(work({ ahead: 1, unsaved: 1 }), shareKey(git))).toBe("open");
+  });
+});
+
+describe("a lane's uncommitted count", () => {
+  const change = (path: string, dir = false) => ({ path, status: "M", label: "", staged: false, dir });
+  const git = { is_repo: true, branch: "main", changes: [change("src/a.ts"), change("src/b.ts"), change("docs/", true), change("README.md")], unsaved: 4 } as unknown as NonNullable<Lane["git"]>;
+
+  it("is the whole checkout for a lane on its own branch", () => {
+    expect(laneUnsaved(git, [], false)).toBe(4);
+  });
+  it("is only what a shared lane's turns wrote, absolute paths and new folders included", () => {
+    expect(laneUnsaved(git, [{ files: ["/Users/me/repo/src/a.ts"] }, { files: ["docs/new.md"] }], true)).toBe(2);
+  });
+  it("is nothing for a shared lane that wrote nothing still uncommitted", () => {
+    expect(laneUnsaved(git, [], true)).toBe(0);
+    expect(laneUnsaved(git, [{ files: ["src/committed.ts"] }], true)).toBe(0);
   });
 });
