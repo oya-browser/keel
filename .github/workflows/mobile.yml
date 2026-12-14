@@ -19,10 +19,11 @@ permissions:
 
 jobs:
   ios:
-    # macos-15 rather than macos-26: the newer image went unassigned for 15 minutes for lack of
-    # capacity. Its default Xcode is 16, which Apple refuses (ITMS-90725), so the step below picks
-    # the newest Xcode 26 the image carries.
-    runs-on: macos-15
+    # macos-15-intel, as release.yml uses: arm64 macOS runners (macos-26, then macos-15) went
+    # unassigned for 15 minutes for lack of capacity. Its default Xcode is 16, which Apple refuses
+    # (ITMS-90725), so the step below picks the newest Xcode 26 the image carries. An Intel Mac
+    # cross-compiles for aarch64-apple-ios like any other.
+    runs-on: macos-15-intel
     timeout-minutes: 60
     env:
       ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
