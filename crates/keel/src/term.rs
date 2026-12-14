@@ -216,8 +216,10 @@ const RING: usize = 256 * 1024;
 /// The most one `out` event carries, so that as base64 it is one relay frame.
 const CHUNK: usize = 24 * 1024;
 /// How often a watcher is sent what was written: a TUI repaints many times a second, and a
-/// phone on a mobile network should be sent the result rather than every step of it.
-const COALESCE: std::time::Duration = std::time::Duration::from_millis(50);
+/// phone on a mobile network should be sent the result rather than every step of it. One
+/// screen frame: at 50 ms every redraw of a scroll reached the phone up to 50 ms late, at
+/// twenty frames a second, and a swipe lagged behind the finger.
+const COALESCE: std::time::Duration = std::time::Duration::from_millis(16);
 /// How long a watcher that was up to date waits after the terminal writes again: long enough
 /// to take a keystroke's echo whole, short enough that typing does not feel late. The 50 ms
 /// above was paid on every key, and a person typing felt each one.
@@ -698,7 +700,10 @@ pub async fn send(axum::Json(typed): axum::Json<Typed>) -> Response {
             .map(|(_, tx)| tx.clone());
         return match input {
             Some(input) => {
-                let sent = input.send(Cmd::Input(raw.as_bytes().to_vec())).is_ok();
+                let sent = match wheel_steps(raw) {
+                    Some(steps) => send_spaced(&input, steps).await,
+                    None => input.send(Cmd::Input(raw.as_bytes().to_vec())).is_ok(),
+                };
                 axum::Json(serde_json::json!({ "ok": sent })).into_response()
             }
             None => (StatusCode::CONFLICT, NO_TERMINAL).into_response(),
@@ -736,6 +741,49 @@ pub async fn send(axum::Json(typed): axum::Json<Typed>) -> Response {
     tokio::time::sleep(SUBMIT_GAP).await;
     let _ = input.send(Cmd::Input(b"\r".to_vec()));
     axum::Json(serde_json::json!({ "ok": true })).into_response()
+}
+
+/// The least time between two wheel steps a phone sends. Claude Code scrolls one line a step
+/// when steps come 40 ms apart and more each when they come faster (measured on 2.1.346:
+/// eight steps 40 ms apart moved 8 lines, 35 ms apart 13). A phone's steps arrive in batches,
+/// one request at a time, so unspaced they always came fast, and a swipe the phone drew ahead
+/// landed lines past the finger.
+const WHEEL_GAP: std::time::Duration = std::time::Duration::from_millis(45);
+/// The most wheel steps taken from one request: past this, a request would hold the phone's
+/// next keystroke for over a second.
+const MOST_WHEEL_STEPS: usize = 24;
+
+/// `raw` split into its steps, when it is nothing but SGR mouse wheel steps (`ESC [ < 64 ; x ;
+/// y M` up, `65` down).
+fn wheel_steps(raw: &str) -> Option<Vec<&str>> {
+    let mut steps = Vec::new();
+    let mut rest = raw;
+    while !rest.is_empty() {
+        let end = rest.find('M')? + 1;
+        let (step, after) = rest.split_at(end);
+        let place = step
+            .strip_prefix("\x1b[<64;")
+            .or_else(|| step.strip_prefix("\x1b[<65;"))?
+            .strip_suffix('M')?;
+        if !place.bytes().all(|b| b.is_ascii_digit() || b == b';') {
+            return None;
+        }
+        steps.push(step);
+        rest = after;
+    }
+    Some(steps)
+}
+
+/// Each wheel step on its own, `WHEEL_GAP` after the one before; the request ends a gap after
+/// the last, so the phone's next one cannot follow it sooner.
+async fn send_spaced(input: &std::sync::mpsc::Sender<Cmd>, steps: Vec<&str>) -> bool {
+    for step in steps.into_iter().take(MOST_WHEEL_STEPS) {
+        if input.send(Cmd::Input(step.as_bytes().to_vec())).is_err() {
+            return false;
+        }
+        tokio::time::sleep(WHEEL_GAP).await;
+    }
+    true
 }
 
 /// What the pty sends back.
@@ -1482,6 +1530,19 @@ mod tests {
         assert!(step.bytes.starts_with(first));
         assert_eq!(step.bytes[first.len()..], vec![b'x'; CHUNK - first.len()]);
         assert!(!screen.after(Some(at)).0.bytes.starts_with(b"\x1b"));
+    }
+
+    /// A phone's wheel steps are taken one by one; anything else typed is not.
+    #[test]
+    fn only_wheel_steps_are_spaced() {
+        let swipe = "\x1b[<64;23;11M\x1b[<65;23;12M";
+        assert_eq!(
+            wheel_steps(swipe),
+            Some(vec!["\x1b[<64;23;11M", "\x1b[<65;23;12M"])
+        );
+        assert_eq!(wheel_steps("\x1b[<0;23;11M"), None, "a click");
+        assert_eq!(wheel_steps("\x1b[<64;23;11Mhi"), None, "typing after");
+        assert_eq!(wheel_steps("Make it so"), None);
     }
 
     /// A terminal that goes ends its watchers, after the last of its output and not before.
