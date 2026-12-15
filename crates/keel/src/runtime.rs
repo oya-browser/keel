@@ -669,6 +669,7 @@ async fn run(state: Arc<AppState>, q: ChatQuery, tx: &Tx) -> Result<(), String> 
         started: begun.started.clone(),
         snapshot: begun.snapshot.clone(),
         prompt: q.prompt.chars().take(200).collect(),
+        dirty: begun.dirty(),
     };
     emit(
         tx,

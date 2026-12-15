@@ -71,6 +71,9 @@ export interface Turn {
   usage?: Usage;
   failures: Failure[];
   files: string[];
+  /// What was already uncommitted when the turn began; what appears past it is the turn's own
+  /// while it runs, since a heredoc or a subagent writes no `Edit` and `files` lands at the end.
+  dirty?: string[];
   gate?: Gate;
   commit?: string;
   /// Why the turn was not saved, when it was not: said by the daemon as `turn.shared`.
@@ -308,6 +311,7 @@ export function applyFact(conv: Conversation, fact: Fact): Conversation {
     case "turn.started":
       t.snapshot = (fact.snapshot as string | null) ?? undefined;
       t.startedAt = fact.started as string;
+      if (Array.isArray(fact.dirty)) t.dirty = fact.dirty as string[];
       break;
     case "turn.ended":
       t.ended = true;

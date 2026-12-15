@@ -31,10 +31,16 @@ function wrote(change: { path: string; dir: boolean }, files: Set<string>): bool
 /** A lane's uncommitted files. A lane on its own branch owns its whole checkout, so that is its
  *  count. A lane sharing the project's tree counts only the files its own turns wrote: every
  *  shared lane showed the project's total, which said nothing about the lane. */
-export function laneUnsaved(git: Git, turns: { files: string[] }[], shared: boolean): number {
+export function laneUnsaved(git: Git, turns: { files: string[]; dirty?: string[]; ended?: boolean }[], shared: boolean, running = false): number {
   if (!shared) return unsaved(git);
   const files = new Set(turns.flatMap((t) => t.files));
-  return files.size ? git.changes.filter((c) => wrote(c, files)).length : 0;
+  // The turn still running: anything uncommitted now that was not when it began is its work,
+  // since one lane writes a tree at a time. Counted until `turn.files` says exactly. Only while
+  // the lane runs: a turn cut off by a quit never ends, and its baseline would claim every
+  // later change to the tree.
+  const last = turns[turns.length - 1];
+  const before = running && last && !last.ended && last.dirty ? new Set(last.dirty) : undefined;
+  return git.changes.filter((c) => wrote(c, files) || (before && !before.has(c.path))).length;
 }
 /** The work as it stands, so a closed card stays closed until this changes. */
 export const shareKey = (git: Git) => `${git.head ?? ""}:${unsaved(git)}`;

@@ -2294,12 +2294,13 @@ h3 {
 .dialog .actions .update-skip {
   margin-right: auto;
 }
-/* Three answers on one row, as a Mac's update sheet has them; the default width wrapped Skip. */
+/* The answers on one row where they fit, as a Mac's update sheet has them. With a lane working
+   there are four, which do not: the row wraps rather than running out of the dialog. */
 .dialog:has(.update-prompt) {
   width: min(560px, 100%);
 }
 .update-prompt .actions {
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   white-space: nowrap;
 }
 .lane-row {

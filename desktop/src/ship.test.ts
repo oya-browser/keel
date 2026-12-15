@@ -62,4 +62,16 @@ describe("a lane's uncommitted count", () => {
     expect(laneUnsaved(git, [], true)).toBe(0);
     expect(laneUnsaved(git, [{ files: ["src/committed.ts"] }], true)).toBe(0);
   });
+  it("counts what appeared since a running turn began, heredocs and subagents included", () => {
+    expect(laneUnsaved(git, [{ files: [], dirty: ["src/a.ts", "README.md"], ended: false }], true, true)).toBe(2);
+    expect(laneUnsaved(git, [{ files: ["src/a.ts"], dirty: ["src/a.ts", "README.md"], ended: false }], true, true)).toBe(3);
+    // A clean start is a baseline too: everything uncommitted now is the turn's.
+    expect(laneUnsaved(git, [{ files: [], dirty: [], ended: false }], true, true)).toBe(4);
+  });
+  it("ignores the baseline of a turn cut off by a quit once the lane is idle", () => {
+    expect(laneUnsaved(git, [{ files: [], dirty: [], ended: false }], true, false)).toBe(0);
+  });
+  it("stops guessing once the turn has ended and its files are known", () => {
+    expect(laneUnsaved(git, [{ files: ["src/b.ts"], dirty: [], ended: true }], true)).toBe(1);
+  });
 });

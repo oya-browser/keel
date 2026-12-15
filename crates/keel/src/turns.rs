@@ -83,6 +83,9 @@ pub struct Record {
     /// restores to.
     #[serde(default)]
     pub snapshot: Option<String>,
+    /// What was uncommitted when it began; replayed only while the turn is still open.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dirty: Vec<String>,
     #[serde(default)]
     pub files: Vec<String>,
     #[serde(default)]
@@ -209,6 +212,12 @@ pub enum Fact {
         started: String,
         snapshot: Option<String>,
         prompt: String,
+        /// The paths already uncommitted when the turn began. A shared lane counts what appears
+        /// past these as its own while the turn runs: a heredoc or a subagent writes no `Edit`,
+        /// and `turn.files` only arrives at the end. Always sent, empty too: a clean start is
+        /// the commonest baseline, and an absent one counts nothing past the `Edit`s.
+        #[serde(default)]
+        dirty: Vec<String>,
     },
     #[serde(rename = "turn.files")]
     Files { files: Vec<String> },
@@ -309,6 +318,7 @@ impl Record {
                 started,
                 snapshot,
                 prompt,
+                dirty,
             } => {
                 // The first word on when a turn began is the true one. A daemon that restarts
                 // mid-turn follows the transcript again and opens the same turn a second time,
@@ -317,6 +327,7 @@ impl Record {
                 if self.started.is_none() {
                     self.started = Some(started.clone());
                     self.snapshot = snapshot.clone();
+                    self.dirty = dirty.clone();
                 }
                 if self.prompt.is_empty() {
                     self.prompt = truncated(prompt, 200);
@@ -425,6 +436,11 @@ impl Record {
                     started: at(&self.started),
                     snapshot: self.snapshot.clone(),
                     prompt: self.prompt.clone(),
+                    dirty: if self.ended.is_none() {
+                        self.dirty.clone()
+                    } else {
+                        Vec::new()
+                    },
                 },
                 at(&self.started),
             );
@@ -773,6 +789,20 @@ pub struct Begun {
     /// commit, most often — leaves nothing in `git status` by the time it goes idle, and the
     /// files it changed are in the commits it made since this.
     pub head: Option<String>,
+}
+
+impl Begun {
+    /// The paths the fingerprint holds, for `turn.started`.
+    pub fn dirty(&self) -> Vec<String> {
+        let mut paths: Vec<String> = self
+            .fingerprint
+            .iter()
+            .map(|e| e.split('\0').next().unwrap_or(e).to_string())
+            .collect();
+        paths.sort();
+        paths.dedup();
+        paths
+    }
 }
 
 /// Photograph the tree and note what git already had to say about it. Blocking: two gits.
@@ -1557,6 +1587,7 @@ impl Follower {
                     .unwrap_or_else(|| begun.started.clone()),
                 snapshot: begun.snapshot.clone(),
                 prompt: truncated(&prompt, 200),
+                dirty: begun.dirty(),
             };
             crate::serve::blocking(
                 move || {
@@ -1821,6 +1852,7 @@ mod tests {
                 started: now(),
                 snapshot: None,
                 prompt: "turn 8".into(),
+                dirty: vec![],
             },
         );
         let back = read(&repo, "abc-123");
@@ -2021,6 +2053,7 @@ mod tests {
                 started: now(),
                 snapshot: Some("t".repeat(40)),
                 prompt: "do it".into(),
+                dirty: vec![],
             },
         );
         emit(&repo, "s", "u-1", files(&["a.rs"]));

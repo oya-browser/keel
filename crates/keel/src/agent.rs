@@ -857,6 +857,7 @@ pub async fn chat(
             started: begun.started.clone(),
             snapshot: begun.snapshot.clone(),
             prompt: query.prompt.chars().take(200).collect(),
+            dirty: begun.dirty(),
         };
         // Straight to the app, keyless — the only turn a chat stream can be about is the one it
         // has open — and held for the record until the key arrives.
