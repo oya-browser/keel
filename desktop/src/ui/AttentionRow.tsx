@@ -42,12 +42,15 @@ function useLaneFacts(id: string) {
   };
 }
 
+/** Where focus may land on its own: the row's Open, never a card's Allow — Enter would answer. */
+const ROW_ACTION = ":scope > .actions button";
+
 /** Answering a card in a row that stays (another request waits, or news) drops focus on the
  *  body: the card's own `after()` aims at the terminal, which is inert behind the dialog. */
 function useKeepFocus(request?: string) {
   const row = useRef<HTMLLIElement>(null), was = useRef(request);
   useEffect(() => {
-    if (was.current !== request && document.activeElement === document.body) row.current?.querySelector<HTMLElement>("button")?.focus();
+    if (was.current !== request && document.activeElement === document.body) row.current?.querySelector<HTMLElement>(ROW_ACTION)?.focus();
     was.current = request;
   }, [request]);
   return row;
@@ -71,7 +74,7 @@ export function AttentionRow({ item, first, activate }: { item: AttentionItem; f
         <Icon name={REASON_ICON[reason.kind]} size={14} /><span>{reason.text}</span>
       </li>)}</ul>
       {item.disconnected && <p className="attention-disconnected">Disconnected — details may be out of date.</p>}
-      {inline && <div className="attention-request"><RequestCard lane={item.lane} p={f.request!} count={f.count} /></div>}
+      {inline && <div className="attention-request"><RequestCard key={f.request!.id} lane={item.lane} p={f.request!} count={f.count} /></div>}
     </div>
     <div className="actions">
       <button className={first && !inline ? "primary" : undefined} onClick={() => activate(item.lane)} aria-label={`${item.action} — ${item.projectName} — ${item.title} — ${item.project}`}>{item.action}</button>

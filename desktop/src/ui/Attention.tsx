@@ -47,7 +47,7 @@ function useAttentionModal(root: React.RefObject<HTMLDivElement | null>, ids: st
     if (focused.current && !ids.includes(focused.current) && document.activeElement === document.body) {
       const at = previous.current.indexOf(focused.current);
       const next = [...previous.current.slice(at + 1), ...previous.current.slice(0, at).reverse()].find((id) => ids.includes(id));
-      const row = next && root.current?.querySelector<HTMLElement>(`[data-attention-row="${CSS.escape(next)}"] button`);
+      const row = next && root.current?.querySelector<HTMLElement>(`[data-attention-row="${CSS.escape(next)}"] > .actions button`);
       (row || root.current?.querySelector<HTMLElement>(".attention-close"))?.focus();
     }
     previous.current = ids;
