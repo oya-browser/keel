@@ -550,7 +550,10 @@ mod tests {
             "com.apple.security.cs.allow-unsigned-executable-memory",
             "com.apple.security.device.audio-input",
         ] {
-            assert!(plist.contains(&format!("<key>{key}</key>")), "{key} is missing");
+            assert!(
+                plist.contains(&format!("<key>{key}</key>")),
+                "{key} is missing"
+            );
         }
     }
 

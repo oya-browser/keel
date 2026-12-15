@@ -5,6 +5,7 @@ All notable changes to Keel are recorded here. Format follows Keep a Changelog.
 ## [Unreleased]
 
 ### Changed
+- Made Windows CI stop at the first failed desktop command. Updated checkout tests to distinguish a lane that never started a session from an existing session whose rename failed.
 - On macOS, selecting Oya Browser now connects on first use with an updated signed browser. The Browser tab shows connection errors without referring to a footer.
 - Added the SaaSCity directory badge to the Oya Factory homepage footer.
 - Added lane-gated page evaluation, frame-aware reads and hit testing with native browser,

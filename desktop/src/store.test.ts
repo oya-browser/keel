@@ -473,14 +473,26 @@ it.each(["codex", "antigravity"] as const)("keeps %s background replay when its 
   expect(store.getState().lanes.test.conv.background).toEqual({ A1: "pm" });
 });
 
-it.each(["merge", "discard"] as const)("%s never removes a checkout before resolving its pending session name", async (action) => {
+it.each(["merge", "discard"] as const)("%s can close a named lane that never started a session", async (action) => {
   const store = await fixture();
   store.setState((s) => ({ lanes: { test: { ...s.lanes.test, agent: "codex", known: false, isolated: true, wt: "feature", naming: { revision: 0, pending: "Early name", edit: "pending" } } } }));
+  mocks.post.mockResolvedValue({});
   if (action === "merge") await store.getState().merge("test");
   else await store.getState().discard("test", true);
-  expect(mocks.post).not.toHaveBeenCalled();
-  expect(store.getState().lanes.test).toMatchObject({ wt: "feature", title: "Test" });
-  expect(store.getState().lanes.test.nameError).toContain("Start this conversation");
+  const path = action === "merge" ? "/api/worktree/finish" : "/api/worktree/discard";
+  expect(mocks.post.mock.calls.map(([, route]) => route)).toEqual([path, "/api/chat/control"]);
+  expect(store.getState().lanes.test).toBeUndefined();
+});
+
+it.each(["merge", "discard"] as const)("%s keeps the checkout when an existing session's rename fails", async (action) => {
+  const store = await fixture();
+  store.setState((s) => ({ lanes: { test: { ...s.lanes.test, agent: "codex", known: true, session: "s1", isolated: true, wt: "feature", naming: { revision: 1, pending: "New name", edit: "pending" } } } }));
+  mocks.post.mockRejectedValueOnce(new Error("Rename unavailable"));
+  if (action === "merge") await store.getState().merge("test");
+  else await store.getState().discard("test", true);
+  expect(mocks.post.mock.calls.map(([, route]) => route)).toEqual(["/api/session/rename"]);
+  expect(store.getState().lanes.test).toMatchObject({ wt: "feature", naming: { pending: "New name" } });
+  expect(store.getState().lanes.test.nameError).toContain("Rename again to retry");
 });
 
 it("locks renaming while a checkout removal is awaiting its result", async () => {

@@ -75,7 +75,10 @@ jobs:
       # Node is on the runner image; pnpm comes from npm rather than another third-party action.
       - name: Desktop app
         working-directory: desktop
+        # A later successful bundle must not mask a failed desktop test on Windows.
+        shell: bash
         run: |
+          set -e
           npm install -g pnpm@10
           pnpm install --frozen-lockfile
           pnpm exec tsc --noEmit
