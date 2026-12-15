@@ -1,6 +1,7 @@
 // Projects, lanes, and team members share the same observed activity indicators.
 import { Dirty } from "./LaneDirty";
 import { laneUnsaved, unsaved } from "../ship";
+import { ago, lastAt } from "../when";
 import { AgentMark } from "./AgentMark";
 import { matchSessions } from "../history-search";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
@@ -313,14 +314,6 @@ function startRename(id: string) {
   useStore.setState({ renaming: id });
 }
 
-/// When the lane last heard anything: its last turn's end, or its start while it runs. A number,
-/// so the selector is stable between store updates.
-function lastAt(l?: Lane): number {
-  const t = l?.conv.turns.at(-1);
-  const start = t?.startedAt ? Date.parse(t.startedAt) : NaN;
-  return Number.isFinite(start) ? start + (t?.ms ?? 0) : 0;
-}
-
 // One clock for every row, so "4m" becomes "5m" on an idle lane nothing else re-renders.
 let minute = Date.now();
 const MINUTE_MS = 60_000;
@@ -345,7 +338,7 @@ function LaneRow({ id }: { id: string }) {
   const [tone, doing] = now ? now.split("\n") : ["", ""];
   const [ctx, setCtx] = useState<DOMRect | null>(null);
   const root = useStore((s) => (l ? s.projects[l.project]?.path : undefined));
-  const dirty = useStore((s) => { const x = s.lanes[id]; return x?.git ? laneUnsaved(x.git, x.conv.turns, !x.wt) : 0; });
+  const dirty = useStore((s) => { const x = s.lanes[id]; return x?.git ? laneUnsaved(x.git, x.conv.turns, !x.wt, x.running) : 0; });
   if (!l) return null;
   const asking = waiting(l);
   const { select } = useStore.getState();
@@ -469,13 +462,3 @@ function pointer(e: { clientX: number; clientY: number }): DOMRect {
   return new DOMRect(e.clientX, e.clientY, 0, 0);
 }
 
-function ago(stamp?: string | null): string {
-  if (!stamp) return "";
-  const s = (Date.now() - Date.parse(stamp)) / 1000;
-  if (!Number.isFinite(s)) return "";
-  if (s < 60) return "now";
-  // "ago" in words: a bare "1m" beside a lane read as a count, not a time.
-  if (s < 3600) return `${Math.floor(s / 60)}m ago`;
-  if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
-  return `${Math.floor(s / 86400)}d ago`;
-}

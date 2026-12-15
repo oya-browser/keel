@@ -80,8 +80,8 @@ describe("workspace attention", () => {
 
 describe("ending evidence", () => {
   it.each([
-    [turn(), "Finished · Not checked"],
-    [turn({ commit: "abc" }), "Finished · Not checked"],
+    [turn(), "Finished · No checks ran"],
+    [turn({ commit: "abc" }), "Finished · No checks ran"],
     [turn({ gate: { status: "passed" } }), "Finished · Checks passed"],
     [turn({ gate: { status: "running" } }), "Finished · Checks running"],
     [turn({ gate: { status: "future" } }), "Finished · Check status unavailable"],
@@ -89,10 +89,10 @@ describe("ending evidence", () => {
     [turn({ gate: { status: "toString" } }), "Finished · Check status unavailable"],
     [turn({ gate: { status: "__proto__" } }), "Finished · Check status unavailable"],
     [turn({ closed: "stopped", gate: { status: "passed" } }), "Stopped · Checks passed"],
-    [turn({ closed: "interrupted" }), "Stopped · Not checked"],
+    [turn({ closed: "interrupted" }), "Stopped · No checks ran"],
     [turn({ closed: "failed", gate: { status: "passed" } }), "Did not finish · Checks passed"],
-    [turn({ failures: [{ kind: "runtime", message: "failed", history: false }] }), "Did not finish · Not checked"],
-    [turn({ closed: "future" }), "New update · Not checked"],
+    [turn({ failures: [{ kind: "runtime", message: "failed", history: false }] }), "Did not finish · No checks ran"],
+    [turn({ closed: "future" }), "New update · No checks ran"],
     [undefined, "New update"],
   ] as const)("keeps execution and check outcomes independent: %s", (t, expected) => expect(attentionEnding(t)).toBe(expected));
 });

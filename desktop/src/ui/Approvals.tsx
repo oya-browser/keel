@@ -63,7 +63,8 @@ function sessionNames(rules: string[]): string {
   return names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
 }
 
-function Row({ lane, p, count }: { lane: string; p: Pending; count: number }) {
+/** One waiting request with its own answers, whatever kind it is; Attention draws it in its list. */
+export function Row({ lane, p, count }: { lane: string; p: Pending; count: number }) {
   const answer = useStore((s) => s.answer);
   const plain = usePlain(lane);
   const [all, setAll] = useState(false);

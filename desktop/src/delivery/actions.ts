@@ -35,3 +35,11 @@ export async function watchReceipt(ep: Endpoint, id: string, lane?: string, seen
   }
   if (lane) await refreshDelivery(ep, lane); return receipt;
 }
+
+/** The recurring dispatcher's revision: it is one object, never edited, so always 0. */
+export const CONTROLLER_REVISION = 0;
+/** Resume the paused recurring dispatcher — Attention and the Recurring list both offer it. */
+export async function resumeSchedules(ep: Endpoint): Promise<void> {
+  await post(ep, "/api/delivery/schedules/dispatcher", { action: "retry", revision: CONTROLLER_REVISION, receipt: null });
+  deliveryChanged(ep);
+}

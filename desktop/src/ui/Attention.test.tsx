@@ -16,7 +16,7 @@ const render = () => renderToStaticMarkup(<AttentionDialog close={() => {}} acti
 it("exposes all live reasons, disconnection and a unique action name without embedding HTML", () => {
   state([lane("q", { title: '<img src=x onerror="alert(1)">', error: '<script>unsafe</script>', pending: [{ id: "p", lane: "q", session_id: "s", tool: "AskUserQuestion", command: "", input: {}, rules: [] }], disconnected: true })]);
   const html = render();
-  expect(html).toContain("Needs your answer"); expect(html).toContain("Lane error");
+  expect(html).toContain("Needs your answer"); expect(html).toContain("unsafe");
   expect(html).toContain("Disconnected — details may be out of date.");
   expect(html).toContain("&lt;script&gt;unsafe&lt;/script&gt;"); expect(html).not.toContain("<script>"); expect(html).not.toContain("<img ");
   expect(html).toContain("Answer question — Project");
@@ -29,15 +29,28 @@ it("counts lanes and gives only the first row a primary action", () => {
   expect((render().match(/class="primary"/g) ?? []).length).toBe(1);
   expect(renderToStaticMarkup(<AttentionButton open={() => {}} />)).toContain('aria-label="Attention · 2 lanes"');
   const [item] = attentionItems(fake.state);
-  expect(renderToStaticMarkup(<AttentionRow item={item} first={false} activate={() => {}} />)).not.toContain('class="primary"');
+  // A row's own action is never primary off the top; its request card keeps its Allow.
+  expect(renderToStaticMarkup(<AttentionRow item={item} first={false} activate={() => {}} />)).not.toContain('class="primary" aria-label="Review request');
 });
 
 it("does not call an empty partial list all clear and offers a real first-use action", () => {
   state([lane("unloaded", { loaded: false })]);
-  expect(render()).toContain("No loaded updates yet."); expect(render()).toContain("Some conversations haven’t loaded yet.");
+  expect(render()).toContain("No loaded updates yet."); expect(render()).toContain("1 conversation hasn’t loaded yet — open it to see its updates.");
   expect(render()).not.toContain("All clear");
-  state([]); expect(render()).toContain("No attention items in loaded conversations.");
+  state([]); expect(render()).toContain("You’re all caught up.");
   fake.state.order = [];
   expect(render()).toContain("Open a project to see questions"); expect(render()).toContain("Open project…");
   expect((render().match(/class="primary"/g) ?? []).length).toBe(1);
+});
+
+it("puts what waits on the person above the news, answers requests in place, and offers Mark read", () => {
+  const said = { turns: [{ id: "t", key: null, prompt: "go", steps: ["b:1"], blocks: { 1: { kind: "say", text: "Moved the  store\nto disk." } }, calls: {}, children: {}, failures: [], files: [], raw: 0, ended: true, closed: "done" }] } as unknown as Lane["conv"];
+  state([lane("news", { unseen: true, conv: said }), lane("ask", { pending: [{ id: "p", lane: "ask", session_id: "s", tool: "Bash", command: "ls", input: {}, rules: [] }] })]);
+  const html = render();
+  expect(html.indexOf("Needs you")).toBeLessThan(html.indexOf("Updates"));
+  expect(html.indexOf("Needs you")).toBeLessThan(html.indexOf('data-attention-row="ask"'));
+  expect(html.indexOf("Updates")).toBeLessThan(html.indexOf('data-attention-row="news"'));
+  expect(html).toContain("Moved the store to disk.");
+  expect(html).toContain("Mark read");
+  expect(html).toContain("approval-deny");
 });

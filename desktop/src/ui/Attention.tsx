@@ -1,12 +1,15 @@
-// One current-state list opens existing recovery surfaces without answering or dismissing them.
+// One inbox across open projects: what waits on the person first, then what is news, each row
+// answerable where it stands — a request's own card, Mark read, Resume — or opened.
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "../store";
 import { attentionCoverage, attentionItems, type AttentionItem } from "../attention";
 import { Dialog } from "./kit";
-import { Icon, type IconName } from "./icons";
+import { Icon } from "./icons";
+import { AttentionRow, SavedAttentionRow, type SavedRow } from "./AttentionRow";
+import { ATTENTION_PRIORITY } from "../delivery/constants";
 import { projectDelivery,savedAttention,useDeliveryRevision,openTask,orderAttention } from "../delivery";
 
-function useSavedItems() {
+function useSavedItems(): SavedRow[] {
   useDeliveryRevision();
   const projects = useStore((s) => s.projects), order = useStore((s) => s.order);
   return order.flatMap((path) => {
@@ -16,8 +19,6 @@ function useSavedItems() {
     return savedAttention(data?.tasks, data?.schedules).map((item) => ({ ...item, project: path, projectName: project.name, ep, disconnected: !!data?.error }));
   });
 }
-
-const REASON_ICON: Record<string, IconName> = { input: "hand", error: "x-circle", checks: "x-circle", update: "list" };
 
 /** A primitive selector keeps streaming text in other lanes from rerendering the entry. */
 export function AttentionButton({ open }: { open: () => void }) {
@@ -30,20 +31,7 @@ export function AttentionButton({ open }: { open: () => void }) {
   </button>;
 }
 
-/** This plain-text row keeps every reason readable while offering just its current destination. */
-export function AttentionRow({ item, first, activate }: { item: AttentionItem; first: boolean; activate: (lane: string) => void }) {
-  return <li className="attention-row" data-attention-row={item.lane}>
-    <div className="attention-identity">
-      <span className="attention-project" title={item.project}>{item.projectName}</span>
-      <strong className="attention-title" title={item.title}>{item.title}</strong>
-      <ul className="attention-reasons">{item.reasons.map((reason, index) => <li key={`${reason.kind}:${index}`} className={`attention-reason ${reason.kind}`}>
-        <Icon name={REASON_ICON[reason.kind]} size={14} /><span>{reason.text}</span>
-      </li>)}</ul>
-      {item.disconnected && <p className="attention-disconnected">Disconnected — details may be out of date.</p>}
-    </div>
-    <div className="actions"><button className={first ? "primary" : undefined} onClick={() => activate(item.lane)} aria-label={`${item.action} — ${item.projectName} — ${item.title} — ${item.project}`}>{item.action}</button></div>
-  </li>;
-}
+export { AttentionRow } from "./AttentionRow";
 
 function useAttentionModal(root: React.RefObject<HTMLDivElement | null>, ids: string[]) {
   const focused = useRef<string | undefined>(undefined);
@@ -74,24 +62,39 @@ export function AttentionDialog({ close, activate, openProject, openRecurring }:
   const source = useMemo(() => ({ order, projects, lanes }), [order, projects, lanes]);
   const items = useMemo(() => attentionItems(source), [source]), coverage = attentionCoverage(source);
   const saved = useSavedItems(), rows=orderAttention(items,saved,order);
-  async function openSaved(item: typeof saved[number]) { try { if (item.recurring) { openRecurring?.(item.project); close(); } else if (item.task) { await openTask(item.project, item.ep, item.task, item.title); close(); } } catch (error) { setError(String(error)); } }
+  async function openSaved(item: SavedRow) { try { if (item.recurring) { openRecurring?.(item.project); close(); } else if (item.task) { await openTask(item.project, item.ep, item.task, item.title); close(); } } catch (error) { setError(String(error)); } }
   const root = useRef<HTMLDivElement>(null), onFocus = useAttentionModal(root, rows.map(row=>row.kind==="live"?row.item.lane:`${row.item.project}:${row.item.id}`));
-  const empty = !coverage.projects ? "Open a project to see questions, errors, failed checks, and new endings here." : coverage.unloaded ? "No loaded updates yet." : "No attention items in loaded conversations.";
+  const empty = !coverage.projects ? "Open a project to see questions, errors, failed checks, and new endings here." : coverage.unloaded ? "No loaded updates yet." : "You’re all caught up.";
   async function pick() {
     setPicking(true); setError(undefined);
     try { await openProject(); } catch { setError("Couldn’t open a project. Try again."); }
     finally { setPicking(false); }
   }
   return <Dialog title="Attention" onClose={close}><div className="attention-content" ref={root} onFocusCapture={(event) => onFocus(event.target)}>
-    <p className="attention-subtitle">Across open projects · Updates Oya Factory has received</p>
+    <p className="attention-subtitle">Across open projects</p>
     <span className="sr-only" role="status" aria-live="polite">{rows.length} items in Attention</span>
-    <div className="attention-scroll">{rows.length ? <ol className="attention-list">{rows.map((row,index)=>row.kind==="live" ? <AttentionRow key={row.item.lane} item={row.item} first={index===0} activate={activate} /> : <SavedAttentionRow key={`${row.item.project}:${row.item.id}`} item={row.item} first={index===0} open={openSaved} />)}</ol> : <p className="attention-empty">{empty}</p>}</div>
-    {!!coverage.unloaded && <p className="attention-coverage">Some conversations haven’t loaded yet. This list includes updates Oya Factory has received.</p>}
+    <div className="attention-scroll">{rows.length ? <Groups rows={rows} activate={activate} open={openSaved} /> : <p className="attention-empty">{empty}</p>}</div>
+    {!!coverage.unloaded && <p className="attention-coverage">{coverage.unloaded} conversation{coverage.unloaded === 1 ? " hasn’t" : "s haven’t"} loaded yet — open {coverage.unloaded === 1 ? "it" : "them"} to see {coverage.unloaded === 1 ? "its" : "their"} updates.</p>}
     {error && <p role="alert">{error}</p>}
     <div className="actions attention-footer">{!coverage.projects && <button className="primary" disabled={picking} onClick={() => void pick()}>{picking ? "Opening project…" : "Open project…"}</button>}<button className={`attention-close${!rows.length && coverage.projects ? " primary" : ""}`} onClick={close}>Close</button></div>
   </div></Dialog>;
 }
 
-function SavedAttentionRow({item,first,open}:{item:ReturnType<typeof useSavedItems>[number];first:boolean;open:(item:ReturnType<typeof useSavedItems>[number])=>Promise<void>}) {
-  return <li className="attention-row" data-attention-row={`${item.project}:${item.id}`}><div className="attention-identity"><span className="attention-project">{item.projectName}</span><strong className="attention-title">{item.title}</strong><ul className="attention-reasons">{item.reasons.map((reason,index)=><li key={index}>{reason}</li>)}</ul>{item.disconnected&&<p>Disconnected — saved details may be out of date.</p>}</div><button className={first?"primary":undefined} onClick={()=>void open(item)}>{item.recurring?"Review recurring task":"Open delivery"}</button></li>;
+type Rows = ReturnType<typeof orderAttention<SavedRow>>;
+/** Waiting on the person, then news: a row is news once its first reason is a correction or an ending. */
+const GROUPS = [{ title: "Needs you", news: false }, { title: "Updates", news: true }];
+
+/** The two halves, newest-first within each as the order gives them; only the very first row is primary. */
+function Groups({ rows, activate, open }: { rows: Rows; activate: (lane: string) => void; open: (item: SavedRow) => Promise<void> }) {
+  const first = rows[0];
+  return <>{GROUPS.map(({ title, news }) => {
+    const mine = rows.filter((row) => (row.priority >= ATTENTION_PRIORITY.correction) === news);
+    if (!mine.length) return null;
+    return <section key={title} className="attention-group" aria-label={title}>
+      <h3 className="attention-group-title">{title}<span className="attention-group-count">{mine.length}</span></h3>
+      <ol className="attention-list">{mine.map((row) => row.kind === "live"
+        ? <AttentionRow key={row.item.lane} item={row.item} first={row === first} activate={activate} />
+        : <SavedAttentionRow key={`${row.item.project}:${row.item.id}`} item={row.item} first={row === first} open={open} />)}</ol>
+    </section>;
+  })}</>;
 }

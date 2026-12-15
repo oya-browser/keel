@@ -2,12 +2,11 @@
 import { useState } from "react";
 import { get, post, type Endpoint } from "../api";
 import { AGENT_NAME, type Agent } from "../store";
-import { deliveryChanged, requestId, forgetRequest, type Occurrence, type Schedule, type SchedulePage } from "../delivery";
+import { deliveryChanged, requestId, forgetRequest, CONTROLLER_REVISION, type Occurrence, type Schedule, type SchedulePage } from "../delivery";
 import { Floating } from "./Menu";
 import { Icon } from "./icons";
 
 const SECONDS_PER_MINUTE = 60, DEFAULT_INTERVAL_MINUTES = 1440, DEFAULT_DURATION_MINUTES = 30;
-const CONTROLLER_REVISION = 0;
 /// The units an interval is written in, largest first so 1440 minutes reads as "1 day".
 const UNITS = [{ id: "days", minutes: 1440 }, { id: "hours", minutes: 60 }, { id: "minutes", minutes: 1 }] as const;
 type Unit = typeof UNITS[number]["id"];

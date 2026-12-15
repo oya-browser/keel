@@ -49,8 +49,8 @@ export function attentionEnding(turn?: Turn): string {
   const stopped = turn.closed === "stopped" || turn.closed === "interrupted";
   const failed = turn.closed === "failed" || turn.failures.some((failure) => !failure.history);
   const ending = stopped ? "Stopped" : failed ? "Did not finish" : turn.closed === "done" ? "Finished" : "New update";
-  const checks: Record<string, string> = { passed: "Checks passed", failed: "Checks failed", running: "Checks running", none: "Not checked" };
-  return `${ending} · ${turn.gate ? Object.hasOwn(checks, turn.gate.status) ? checks[turn.gate.status] : "Check status unavailable" : "Not checked"}`;
+  const checks: Record<string, string> = { passed: "Checks passed", failed: "Checks failed", running: "Checks running", none: "No checks ran" };
+  return `${ending} · ${turn.gate ? Object.hasOwn(checks, turn.gate.status) ? checks[turn.gate.status] : "Check status unavailable" : "No checks ran"}`;
 }
 
 function input(lane: Lane): { reason: AttentionReason; action: string; destination: AttentionDestination } | undefined {
@@ -67,7 +67,7 @@ function input(lane: Lane): { reason: AttentionReason; action: string; destinati
 function errors(lane: Lane): AttentionReason[] {
   const delivery = lane.pending.map((request) => lane.questionDrafts?.[request.id]?.error);
   const messages = [...new Set([lane.error, lane.nameError, ...delivery].filter((text): text is string => !!text))];
-  return messages.map((text) => ({ kind: "error", text: `Lane error · ${text.slice(0, ERROR_PREVIEW_LENGTH)}${text.length > ERROR_PREVIEW_LENGTH ? "…" : ""}` }));
+  return messages.map((text) => ({ kind: "error", text: `${text.slice(0, ERROR_PREVIEW_LENGTH)}${text.length > ERROR_PREVIEW_LENGTH ? "…" : ""}` }));
 }
 
 function item(lane: Lane, source: AttentionSource): AttentionItem | undefined {
@@ -95,3 +95,4 @@ export function attentionItems(source: AttentionSource): AttentionItem[] {
 export function attentionSelection(source: AttentionSource, lane: string): AttentionItem | undefined {
   return attentionItems(source).find((row) => row.lane === lane);
 }
+

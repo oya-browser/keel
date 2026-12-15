@@ -348,6 +348,8 @@ interface State {
   resume(project: string, session: Session): void;
   discard(lane: string, force: boolean): Promise<void>;
   select(lane: string): void;
+  /** Clears a lane's unread ending without opening it, as selecting it would. */
+  markSeen(lane: string): void;
   /// Read a lane's conversation back if it has one and it is not on screen yet.
   load(lane: string): void;
   /** Start every project's daemon, so a paired phone can list them all; see `wake`. */
@@ -1502,6 +1504,11 @@ export const useStore = create<State>()((set, getState, api) => {
       getState().select(lid);
       requestChatFocus(lid);
       return lid;
+    },
+    markSeen(lid) {
+      if (!getState().lanes[lid]?.unseen) return;
+      lane(lid, { unseen: false });
+      save(getState());
     },
     select(lid) {
       set((s) => ({ active: lid, settings: false, creating: false, extensions: false, opened: s.opened.includes(lid) ? s.opened : [...s.opened, lid], ...(s.lanes[lid]?.unseen ? { lanes: { ...s.lanes, [lid]: { ...s.lanes[lid], unseen: false } } } : {}) }));
