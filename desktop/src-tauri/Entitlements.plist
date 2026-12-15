@@ -5,6 +5,11 @@
   <!-- The bundled Node runtime needs MAP_JIT when signed with hardened runtime. -->
   <key>com.apple.security.cs.allow-jit</key>
   <true/>
+  <!-- And on Intel, V8 makes ordinary pages executable rather than MAP_JIT ones: without this,
+       keel-node died ~3 s into every chat turn (V8 "Check failed: 12 == errno" in
+       SetPermissions) and the lane said only "The agent runtime exited unexpectedly". -->
+  <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+  <true/>
   <!-- Dictation: the hardened runtime refuses the microphone without it, whatever the person allows. -->
   <key>com.apple.security.device.audio-input</key>
   <true/>

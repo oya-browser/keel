@@ -538,6 +538,22 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    /// The signed bundle's entitlements, which every binary in it is signed with. Each key here
+    /// was learned from a crash or a silent refusal on a real Mac: the bundled Node needs both
+    /// JIT keys (Intel V8 uses unsigned executable pages, and without that key every chat turn
+    /// died three seconds in), and dictation needs the microphone.
+    #[test]
+    fn the_bundle_keeps_the_entitlements_its_runtime_needs() {
+        let plist = include_str!("../Entitlements.plist");
+        for key in [
+            "com.apple.security.cs.allow-jit",
+            "com.apple.security.cs.allow-unsigned-executable-memory",
+            "com.apple.security.device.audio-input",
+        ] {
+            assert!(plist.contains(&format!("<key>{key}</key>")), "{key} is missing");
+        }
+    }
+
     #[test]
     fn a_panic_is_written_down() {
         let home = tempfile::tempdir().unwrap();
