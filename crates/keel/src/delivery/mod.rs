@@ -89,7 +89,7 @@ fn guard_with(
         .filter(|r| r.ownership_guard && r.owner.checkout == checkout.as_str())
         .map(|r| r.task.clone())
         .collect();
-    let control = crate::execution::Repository::new(repo)?.read()?;
+    let control = crate::execution::Repository::new(repo)?.read_for_guard()?;
     for receipt in control
         .receipts
         .values()

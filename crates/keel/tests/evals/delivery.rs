@@ -93,6 +93,7 @@ impl DeliveryDaemon {
         stop_daemon(&mut daemon);
         self.daemon = Some(with_window_token(
             Command::new(self.repo.path().join(".git/delivery-package/keel"))
+                .current_dir(self.repo.path())
                 .arg("serve")
                 .arg(self.repo.path())
                 .args(["--port", &self.port.to_string(), "--no-open"])
@@ -285,11 +286,16 @@ fn eval_supervised_delivery_survives_retries_restart_and_recurrence() {
                 .any(|o| o["id"] == "delivery-occurrence" && o["phase"] == "completed")
         })
     });
+    assert_eq!(history["occurrences"].as_array().unwrap().len(), 1);
     let recurring = history["occurrences"][0]["task"].as_str().unwrap();
+    let task = f.read(&format!("/api/tasks/{recurring}"));
+    let checkout = std::path::Path::new(task["owner"]["checkout"].as_str().unwrap());
+    // The controlled provider appends one line per invocation in the scheduled checkout.
     assert_eq!(
-        f.read(&format!("/api/tasks/{recurring}"))["record"]["source"]["kind"],
-        "recurring"
+        std::fs::read_to_string(checkout.join("delivery.txt")).unwrap(),
+        "change\n"
     );
+    assert_eq!(task["record"]["source"]["kind"], "recurring");
     let no_token = Command::new("curl")
         .args([
             "-s",

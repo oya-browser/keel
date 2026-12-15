@@ -7,6 +7,8 @@ pub(crate) const OCCURRENCE_LIMIT: usize = 1000;
 pub(super) const RETRY_HEADROOM_BYTES: u64 = 128 * 1024;
 pub(super) const AREA: &str = "execution";
 pub(super) const LOCK_ATTEMPTS: usize = 20;
+/// Startup can overlap the accepted receipt and the running occurrence being synced back to back.
+pub(super) const GUARD_READ_ATTEMPTS: usize = 3;
 pub(super) const LOCK_RETRY: std::time::Duration = std::time::Duration::from_millis(5);
 pub(crate) const MIN_INTERVAL: u64 = 60;
 pub(crate) const MAX_INTERVAL: u64 = 30 * 24 * 60 * 60;

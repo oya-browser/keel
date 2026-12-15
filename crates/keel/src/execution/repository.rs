@@ -102,6 +102,11 @@ impl Repository {
         locked_named(&self.lock_name(), || self.load())
     }
 
+    /// A checkout claim may race its own launch writes. Only retry before acquiring the lease.
+    pub(crate) fn read_for_guard(&self) -> Result<Store, String> {
+        guard_snapshot(|| self.read_snapshot())
+    }
+
     fn lock_name(&self) -> String {
         format!("execution-{}.lock", self.key)
     }
@@ -202,6 +207,19 @@ impl Repository {
             }
         })
     }
+}
+
+/// Never retry a failed storage operation or allow a stale snapshot to authorize a checkout.
+pub(super) fn guard_snapshot<T>(
+    mut read: impl FnMut() -> Result<T, LeaseError>,
+) -> Result<T, String> {
+    for _ in 1..GUARD_READ_ATTEMPTS {
+        match read() {
+            Err(LeaseError::Busy) => continue,
+            result => return result.map_err(String::from),
+        }
+    }
+    read().map_err(String::from)
 }
 
 /// Storage families share bounded leases while keeping dispatcher recovery independent of history size.

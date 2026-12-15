@@ -1,5 +1,5 @@
 //! Receipt persistence tests use the existing isolated permission directory, never the user's HOME.
-use super::{Repository, constants::*};
+use super::{LeaseError, Repository, constants::*, repository::guard_snapshot};
 use camino::Utf8PathBuf;
 use serde_json::json;
 
@@ -12,6 +12,45 @@ fn root() -> (tempfile::TempDir, Utf8PathBuf) {
 
 fn file(path: &camino::Utf8Path, suffix: &str) -> String {
     format!("{}.{suffix}", crate::permissions::key_of(path).unwrap())
+}
+
+#[test]
+fn a_guard_reads_the_newly_committed_snapshot_after_contention() {
+    let (_dir, path) = root();
+    let repository = Repository::new(&path).unwrap();
+    let mut remaining = GUARD_READ_ATTEMPTS - 1;
+    let store = guard_snapshot(|| {
+        if remaining > 0 {
+            remaining -= 1;
+            return Err(LeaseError::Busy);
+        }
+        repository.reserve("new", "issue", json!({}), 1).unwrap();
+        repository.read_snapshot()
+    })
+    .unwrap();
+    assert!(store.receipts.contains_key("new"));
+}
+
+#[test]
+fn a_guard_exhausts_its_busy_budget_without_falling_back_to_empty_state() {
+    let mut attempts = 0;
+    let result = guard_snapshot::<()>(|| {
+        attempts += 1;
+        Err(LeaseError::Busy)
+    });
+    assert_eq!(attempts, GUARD_READ_ATTEMPTS);
+    assert_eq!(result.unwrap_err(), String::from(LeaseError::Busy));
+}
+
+#[test]
+fn a_guard_never_retries_a_storage_failure_even_with_busy_message_text() {
+    let mut attempts = 0;
+    let result = guard_snapshot::<()>(|| {
+        attempts += 1;
+        Err(LeaseError::Storage(LeaseError::Busy.into()))
+    });
+    assert!(result.is_err());
+    assert_eq!(attempts, 1);
 }
 
 #[test]
@@ -65,6 +104,7 @@ fn damaged_execution_state_never_authorizes_a_fresh_dispatch() {
         .reserve("launch-1", "issue", json!({}), 1)
         .unwrap();
     crate::permissions::replace_local(AREA, &file(&path, "json"), b"damaged").unwrap();
+    assert!(repository.read_for_guard().is_err());
     assert!(
         Repository::new(&path)
             .unwrap()

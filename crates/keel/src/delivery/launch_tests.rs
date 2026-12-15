@@ -25,6 +25,28 @@ async fn one_issue_launch_keeps_the_root_checkout_and_pins_its_original_task() {
     assert!(git(&fixture.root, &["status", "--porcelain"]).is_empty());
 }
 #[tokio::test]
+async fn contention_never_grants_a_checkout_to_the_wrong_lane() {
+    let f = Fixture::new();
+    let receipt = f.service.clone().start_issue(f.issue()).await.unwrap();
+    let plan: LaunchPlan = serde_json::from_value(receipt.result.unwrap()).unwrap();
+    let checkout = camino::Utf8Path::new(&plan.owner.checkout);
+    let lock = format!(
+        "execution-{}.lock",
+        crate::permissions::key_of(&f.root).unwrap()
+    );
+    let lease = crate::permissions::try_lease(&lock).unwrap().unwrap();
+    assert!(super::guard(&f.root, &plan.owner.lane, checkout).is_err());
+    drop(lease);
+    super::guard(&f.root, &plan.owner.lane, checkout).unwrap();
+    super::guard_registration(&f.root, &plan.owner).unwrap();
+    let mut other = plan.owner.clone();
+    other.lane = "unrelated".into();
+    assert!(super::guard(&f.root, &other.lane, checkout).is_err());
+    assert!(super::guard_registration(&f.root, &other).is_err());
+    assert_eq!(f.runtime.calls.locked().len(), 1);
+}
+
+#[tokio::test]
 async fn retry_after_a_lost_response_and_service_restart_never_submits_twice() {
     let fixture = Fixture::new();
     let input = fixture.issue();
