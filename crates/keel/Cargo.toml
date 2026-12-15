@@ -4,6 +4,7 @@ name = "keel"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 
 [[bin]]
 name = "keel"
@@ -14,7 +15,6 @@ path = "src/main.rs"
 getrandom = "0.3"
 sentry.workspace = true
 keel-harness.workspace = true
-keel-mcp.workspace = true
 keel-scanner.workspace = true
 keel-providers.workspace = true
 keel-generator.workspace = true

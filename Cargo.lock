@@ -1131,7 +1131,6 @@ dependencies = [
  "image",
  "keel-generator",
  "keel-harness",
- "keel-mcp",
  "keel-providers",
  "keel-scanner",
  "keel-workspace",
@@ -1163,9 +1162,6 @@ dependencies = [
 name = "keel-generator"
 version = "0.4.148"
 dependencies = [
- "anyhow",
- "camino",
- "serde",
  "serde_json",
  "tempfile",
 ]
@@ -1179,24 +1175,19 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "thiserror 2.0.20",
 ]
 
 [[package]]
 name = "keel-mcp"
 version = "0.4.148"
 dependencies = [
- "anyhow",
- "camino",
  "serde",
- "serde_json",
 ]
 
 [[package]]
 name = "keel-providers"
 version = "0.4.148"
 dependencies = [
- "anyhow",
  "camino",
  "keyring",
  "libc",
@@ -1204,7 +1195,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "thiserror 2.0.20",
  "tokio",
 ]
 
@@ -1224,7 +1214,6 @@ dependencies = [
 name = "keel-workspace"
 version = "0.4.148"
 dependencies = [
- "anyhow",
  "camino",
  "libc",
  "rusqlite",

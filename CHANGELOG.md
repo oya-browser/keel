@@ -5,6 +5,7 @@ All notable changes to Keel are recorded here. Format follows Keep a Changelog.
 ## [Unreleased]
 
 ### Changed
+- Removed unused Cargo dependencies and kept the generator’s JSON parser in its test dependencies so regular builds no longer request it.
 - Gave checkout ownership checks a short extra wait when a task starts while its launch is still being saved. A failed read still blocks the task.
 - Made Windows CI stop at the first failed desktop command. Updated checkout tests to distinguish a lane that never started a session from an existing session whose rename failed.
 - Removed “Recurring tasks paused” from Attention for projects without schedules or active runs. A busy read before dispatch now waits for the next tick without saving a new halt or replacing an existing one.
