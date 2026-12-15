@@ -1,6 +1,6 @@
 //! One cross-daemon dispatcher skips missed ticks and retains uncertain active slots through restart.
 use super::super::{Failure, Service};
-use crate::execution::{Occurrence, Phase};
+use crate::execution::{LeaseError, Occurrence, Phase};
 use crate::lock::Locked;
 use std::{collections::BTreeMap, sync::Arc, time::Instant};
 
@@ -11,7 +11,6 @@ impl Service {
         tokio::spawn(async move {
             let mut lease = None;
             let mut started = BTreeMap::<String, Instant>::new();
-            let mut first = true;
             let mut last = None;
             loop {
                 tokio::time::sleep(super::super::constants::RUNNER_TICK).await;
@@ -19,10 +18,6 @@ impl Service {
                 if !service.runtime.current() {
                     continue;
                 }
-                let owner = service.clone();
-                let _ =
-                    crate::serve::in_blocking(move || Ok::<_, Failure>(owner.controller_status()))
-                        .await;
                 if lease.is_none() {
                     let root = service.root.clone();
                     lease = crate::serve::in_blocking(move || {
@@ -35,43 +30,45 @@ impl Service {
                     .ok()
                     .flatten();
                     if lease.is_none() {
+                        let _ =
+                            crate::serve::in_blocking(move || service.controller_status()).await;
                         continue;
                     }
                 }
-                let now = service.clock.now();
-                if service.controller_error.locked().is_none()
-                    && last.is_some_and(|previous| super::cadence::shifted(previous, now))
-                {
-                    let owner = service.clone();
-                    if let Err(error) = crate::serve::in_blocking(move || owner.reanchor()).await {
-                        service.pause_dispatcher(error.message());
-                        tracing::debug!("Recurring cadence remains paused: {}", error.message());
-                        continue;
-                    }
-                }
-                last = Some(now);
-                service.recover_tick(&mut started, &mut first).await;
+                service.recover_tick(&mut started, &mut last).await;
             }
         });
     }
 
-    /// A failed initial observation retains restart recovery until the original active slot is reconciled.
+    /// Only a completed observation consumes restart quarantine or a pending clock adjustment.
     pub(super) async fn recover_tick(
         self: &Arc<Self>,
         started: &mut BTreeMap<String, Instant>,
-        first: &mut bool,
+        last: &mut Option<u64>,
     ) {
-        if self.tick(started, *first).await.is_ok() {
-            *first = false;
+        let now = self.clock.now();
+        let shifted = last.is_some_and(|previous| super::cadence::shifted(previous, now));
+        if let Ok(true) = self.checked_tick(started, last.is_none(), shifted).await {
+            *last = Some(now);
         }
     }
 
+    #[cfg(test)]
     pub(super) async fn tick(
         self: &Arc<Self>,
         started: &mut BTreeMap<String, Instant>,
         restarted: bool,
-    ) -> Result<(), Failure> {
-        let result = self.run_tick(started, restarted).await;
+    ) -> Result<bool, Failure> {
+        self.checked_tick(started, restarted, false).await
+    }
+
+    async fn checked_tick(
+        self: &Arc<Self>,
+        started: &mut BTreeMap<String, Instant>,
+        restarted: bool,
+        shifted: bool,
+    ) -> Result<bool, Failure> {
+        let result = self.run_tick(started, restarted, shifted).await;
         if let Err(error) = &result {
             self.pause_dispatcher(error.message());
         }
@@ -82,17 +79,24 @@ impl Service {
         self: &Arc<Self>,
         started: &mut BTreeMap<String, Instant>,
         restarted: bool,
-    ) -> Result<(), Failure> {
+        shifted: bool,
+    ) -> Result<bool, Failure> {
         let service = self.clone();
-        let (store, trust) = crate::serve::in_blocking(move || {
-            service.controller_status();
-            service
-                .execution
-                .read()
-                .map(|store| (store, crate::permissions::trust_stamp(&service.root)))
+        let snapshot = crate::serve::in_blocking(move || {
+            let status = service.controller_status();
+            let store = service.execution.read_snapshot()?;
+            Ok((
+                store,
+                status,
+                crate::permissions::trust_stamp(&service.root),
+            ))
         })
-        .await
-        .map_err(Failure::Unavailable)?;
+        .await;
+        let (store, status, trust) = match snapshot {
+            Ok(snapshot) => snapshot,
+            Err(LeaseError::Busy) => return Ok(false),
+            Err(LeaseError::Storage(message)) => return Err(Failure::Unavailable(message)),
+        };
         let initial_active = if restarted {
             self.initial_active
                 .locked()
@@ -135,16 +139,27 @@ impl Service {
             )
             .await?;
         }
+        // Quarantine is complete even if cadence recovery must wait. Repeating it on the
+        // next tick could overwrite a Stop requested after this observation.
+        if initial_active.is_some() {
+            *self.initial_active.locked() = Some(None);
+        }
+        // Unknown controller state blocks new automatic work, never active observation.
+        let Ok(halt) = status else { return Ok(false) };
+        if halt.is_some() || self.controller_error.locked().is_some() {
+            return Ok(true);
+        }
         let service = self.clone();
-        if self.controller_error.locked().is_some() {
-            return Ok(());
+        if shifted && store.schedules.values().any(|s| s.enabled) {
+            crate::serve::in_blocking(move || service.reanchor()).await?;
+            return Ok(true);
         }
         if !store.schedules.values().any(|s| {
             s.enabled
                 && (trust.as_deref() != Some(&s.trust)
                     || s.next_at.is_none_or(|at| at <= self.clock.now()))
         }) {
-            return Ok(());
+            return Ok(true);
         }
         let due = crate::serve::in_blocking(move || service.advance_definitions(restarted)).await?;
         for id in due {
@@ -158,7 +173,7 @@ impl Service {
                 self.observe_occurrence(&occurrence, started, false).await?;
             }
         }
-        Ok(())
+        Ok(true)
     }
 
     async fn observe_occurrence(

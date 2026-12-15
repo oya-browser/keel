@@ -39,6 +39,7 @@ export function RecurringTasks({ ep, page, open }: { ep: Endpoint; page?: Schedu
   const schedules = page?.schedules ?? [];
   return <section aria-label="Recurring tasks" className="recurring">
     <div className="recurring-head"><p>A saved instruction, run on a schedule while Oya Factory is open.</p><button className="recurring-new" onClick={() => setEditing("new")}><Icon name="plus" size={13} />New</button></div>
+    {page?.controller_pending && <div className="recurring-halt" role="status">Couldn’t check whether recurring tasks are running. Use Refresh to check again.</div>}
     {page?.controller_error && <div className="recurring-halt" role="alert"><p><strong>Recurring dispatch paused:</strong> {page.controller_error}</p><p className="small muted">New runs wait; an active run can still be stopped.</p><button disabled={!!busy} onClick={() => void act({ id: "dispatcher", revision: CONTROLLER_REVISION }, "retry")}>Retry recurring dispatcher</button></div>}
     {schedules.length === 0 && page && <p className="recurring-empty">Nothing scheduled yet.</p>}
     <ul className="task-list">{schedules.map((schedule) => <ScheduleRow key={schedule.id} schedule={schedule} halted={!!page?.controller_error} running={active?.schedule === schedule.id} busy={!!busy} act={act} edit={() => setEditing(schedule)} />)}</ul>

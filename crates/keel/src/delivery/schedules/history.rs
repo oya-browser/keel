@@ -10,6 +10,8 @@ pub(crate) struct SchedulePage {
     pub active_occurrence: Option<Occurrence>,
     pub next: Option<String>,
     pub controller_error: Option<String>,
+    /// A competing read prevents confirmation without creating a halt that needs Retry.
+    pub controller_pending: bool,
     pub defaults: serde_json::Value,
 }
 impl Service {
@@ -45,13 +47,15 @@ impl Service {
                     .map(|occurrence| format!("{}:{}", occurrence.due_at, occurrence.id))
             })
             .flatten();
+        let status = self.controller_status();
         Ok(SchedulePage {
             schedules: store.schedules.into_values().collect(),
             occurrences,
             active: store.active,
             active_occurrence,
             next,
-            controller_error: self.controller_status(),
+            controller_pending: status.is_err(),
+            controller_error: status.ok().flatten(),
             defaults: serde_json::json!({"interval":crate::execution::DEFAULT_INTERVAL,"duration":crate::execution::DEFAULT_DURATION}),
         })
     }

@@ -42,4 +42,4 @@ export interface Schedule { id: string; revision: number; name: string; prompt: 
 /** Uncertain execution retains its project slot until explicit reconciliation. */
 export interface Occurrence { id: string; schedule: string; task?: string | null; phase: string; due_at: number; reason?: string | null }
 /** Bounded history distinguishes skipped ticks and active occurrences. */
-export interface SchedulePage { schedules: Schedule[]; occurrences: Occurrence[]; active?: string | null; active_occurrence?: Occurrence | null; next?: string | null; controller_error?: string|null }
+export interface SchedulePage { schedules: Schedule[]; occurrences: Occurrence[]; active?: string | null; active_occurrence?: Occurrence | null; next?: string | null; controller_error?: string|null; controller_pending?: boolean }

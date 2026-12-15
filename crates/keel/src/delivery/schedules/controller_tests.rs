@@ -64,9 +64,9 @@ async fn unreadable_startup_state_quarantines_the_first_recovered_active_slot() 
     let restarted = Arc::new(Service::new(&f.root, f.runtime.clone(), f.clock.clone()).unwrap());
     assert!(restarted.initial_active.locked().is_none());
     drop(lease);
-    let mut first = true;
+    let mut last = None;
     restarted
-        .recover_tick(&mut BTreeMap::new(), &mut first)
+        .recover_tick(&mut BTreeMap::new(), &mut last)
         .await;
     let page = restarted.schedules().unwrap();
     assert_eq!(page.active.as_deref(), Some("active"));
@@ -80,13 +80,14 @@ async fn a_failed_first_tick_keeps_restart_quarantine_until_reconciliation_succe
     reserve(&f, &s).await;
     let restarted = Arc::new(Service::new(&f.root, f.runtime.clone(), f.clock.clone()).unwrap());
     let lease = execution_lease(&f);
-    let mut first = true;
+    let mut last = None;
     let mut started = BTreeMap::new();
-    restarted.recover_tick(&mut started, &mut first).await;
-    assert!(first);
+    restarted.recover_tick(&mut started, &mut last).await;
+    assert!(last.is_none());
     drop(lease);
-    restarted.recover_tick(&mut started, &mut first).await;
-    assert!(!first);
+    assert!(restarted.schedules().unwrap().controller_error.is_none());
+    restarted.recover_tick(&mut started, &mut last).await;
+    assert!(last.is_some());
     assert_eq!(
         restarted
             .schedules()
@@ -96,17 +97,173 @@ async fn a_failed_first_tick_keeps_restart_quarantine_until_reconciliation_succe
             .phase,
         Phase::Unconfirmed
     );
-    restarted.recover_tick(&mut started, &mut first).await;
+    restarted.recover_tick(&mut started, &mut last).await;
     assert!(f.runtime.calls.locked().is_empty());
+}
+#[tokio::test]
+async fn a_busy_snapshot_defers_dispatch_without_persisting_a_halt() {
+    let f = Fixture::new();
+    schedule(&f, true).await;
+    let mut started = BTreeMap::new();
+    let lease = execution_lease(&f);
+    f.clock.0.store(61_000, Ordering::SeqCst);
+    let mut last = None;
+    f.service.recover_tick(&mut started, &mut last).await;
+    assert!(last.is_none());
+    assert!(f.runtime.calls.locked().is_empty());
+    drop(lease);
+    let other = Service::new(&f.root, f.runtime.clone(), f.clock.clone()).unwrap();
+    assert!(other.schedules().unwrap().controller_error.is_none());
+    f.service.recover_tick(&mut started, &mut last).await;
+    assert!(last.is_some());
+    assert!(f.runtime.calls.locked().is_empty());
+    assert_eq!(
+        other.schedules().unwrap().schedules[0].next_at,
+        Some(121_000)
+    );
+    f.clock.0.store(121_000, Ordering::SeqCst);
+    f.service.tick(&mut started, false).await.unwrap();
+    assert_eq!(f.runtime.calls.locked().len(), 1);
+}
+
+fn dispatcher_lease(f: &Fixture) -> crate::permissions::Lease {
+    crate::permissions::try_lease(&format!(
+        "dispatcher-{}.lock",
+        crate::permissions::key_of(&f.root).unwrap()
+    ))
+    .unwrap()
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_busy_status_blocks_dispatch_only_until_it_can_be_read() {
+    let f = Fixture::new();
+    schedule(&f, true).await;
+    let lease = dispatcher_lease(&f);
+    let mut started = BTreeMap::new();
+    f.clock.0.store(61_000, Ordering::SeqCst);
+    let page = f.service.schedules().unwrap();
+    assert!(page.controller_error.is_none());
+    assert!(page.controller_pending);
+    assert_eq!(page.schedules.len(), 1);
+    assert!(!f.service.tick(&mut started, false).await.unwrap());
+    assert!(f.runtime.calls.locked().is_empty());
+    drop(lease);
+    let page = f.service.schedules().unwrap();
+    assert!(!page.controller_pending);
+    assert!(page.controller_error.is_none());
+    f.service.tick(&mut started, false).await.unwrap();
+    assert_eq!(f.runtime.calls.locked().len(), 1);
+}
+
+#[tokio::test]
+async fn a_busy_restart_quarantines_once_and_preserves_a_subsequent_stop() {
+    let f = Fixture::new();
+    let s = schedule(&f, false).await;
+    f.runtime.running.store(true, Ordering::SeqCst);
+    reserve(&f, &s).await;
+    f.service.tick(&mut BTreeMap::new(), false).await.unwrap();
+    let restarted = Arc::new(Service::new(&f.root, f.runtime.clone(), f.clock.clone()).unwrap());
+    let lease = dispatcher_lease(&f);
+    let mut started = BTreeMap::new();
+    let mut last = None;
+    restarted.recover_tick(&mut started, &mut last).await;
+    assert!(last.is_none());
+    assert_eq!(
+        restarted
+            .schedules()
+            .unwrap()
+            .active_occurrence
+            .unwrap()
+            .phase,
+        Phase::Unconfirmed
+    );
+    restarted.stop_occurrence(&s.id, false).await.unwrap();
+    drop(lease);
+    restarted.recover_tick(&mut started, &mut last).await;
+    let page = restarted.schedules().unwrap();
+    assert!(page.active.is_none());
+    assert_eq!(page.occurrences[0].phase, Phase::Stopped);
+    assert_eq!(f.runtime.calls.locked().len(), 1);
+}
+
+#[tokio::test]
+async fn a_busy_wake_read_keeps_the_clock_gap_until_reanchored() {
+    let f = Fixture::new();
+    schedule(&f, true).await;
+    let mut last = Some(f.service.clock.now());
+    let mut started = BTreeMap::new();
+    f.clock.0.store(61_000, Ordering::SeqCst);
+    let lease = execution_lease(&f);
+    f.service.recover_tick(&mut started, &mut last).await;
+    drop(lease);
+    f.service.recover_tick(&mut started, &mut last).await;
+    let page = f.service.schedules().unwrap();
+    assert!(page.controller_error.is_none());
+    assert_eq!(page.schedules[0].next_at, Some(121_000));
+    assert_eq!(page.occurrences.len(), 1);
+    assert!(f.runtime.calls.locked().is_empty());
+}
+
+#[tokio::test]
+async fn a_busy_status_still_allows_duration_stop() {
+    let f = Fixture::new();
+    let s = schedule(&f, false).await;
+    f.runtime.running.store(true, Ordering::SeqCst);
+    reserve(&f, &s).await;
+    let mut started = BTreeMap::new();
+    f.service.tick(&mut started, false).await.unwrap();
+    let lease = dispatcher_lease(&f);
+    f.clock.0.store(61_001, Ordering::SeqCst);
+    assert!(!f.service.tick(&mut started, false).await.unwrap());
+    assert!(!f.runtime.running.load(Ordering::SeqCst));
+    assert_eq!(
+        f.service.schedules().unwrap().active.as_deref(),
+        Some("active")
+    );
+    drop(lease);
+    let page = f.service.schedules().unwrap();
+    assert!(page.controller_error.is_none());
+    assert_eq!(page.active_occurrence.unwrap().phase, Phase::Stopping);
+}
+
+#[tokio::test]
+async fn contention_preserves_an_existing_halt_across_daemons() {
+    let f = Fixture::new();
+    schedule(&f, true).await;
+    f.service.pause_dispatcher("Storage failure");
+    let lease = execution_lease(&f);
+    f.service
+        .recover_tick(&mut BTreeMap::new(), &mut None)
+        .await;
+    drop(lease);
+    let other = Service::new(&f.root, f.runtime.clone(), f.clock.clone()).unwrap();
+    assert_eq!(
+        other.schedules().unwrap().controller_error.as_deref(),
+        Some("Storage failure")
+    );
+    let lease = dispatcher_lease(&f);
+    let page = f.service.schedules().unwrap();
+    assert!(page.controller_error.is_none());
+    assert!(page.controller_pending);
+    assert_eq!(
+        f.service.controller_error.locked().as_deref(),
+        Some("Storage failure")
+    );
+    drop(lease);
+    assert_eq!(
+        f.service.schedules().unwrap().controller_error.as_deref(),
+        Some("Storage failure")
+    );
 }
 #[tokio::test]
 async fn a_confirmed_empty_startup_still_allows_a_new_manual_reservation() {
     let f = Fixture::new();
     let s = schedule(&f, false).await;
     reserve(&f, &s).await;
-    let mut first = true;
+    let mut last = None;
     f.service
-        .recover_tick(&mut BTreeMap::new(), &mut first)
+        .recover_tick(&mut BTreeMap::new(), &mut last)
         .await;
     assert_eq!(f.runtime.calls.locked().len(), 1);
 }

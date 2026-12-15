@@ -2,6 +2,7 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { get, type Endpoint } from "../api";
 import type { TaskView, TaskPage, SchedulePage } from "./model";
+import { CONTROLLER_RECHECK_MS } from "./constants";
 interface Snapshot { view?: TaskView | null; tasks?: TaskPage; schedules?: SchedulePage; error?: string; loading: boolean }
 const snapshots = new Map<string, Snapshot>(), listeners = new Set<() => void>(), tickets = new Map<string, number>();
 const bindings = new Map<string, { ep: Endpoint; lane?: string }>();
@@ -26,8 +27,25 @@ export async function refreshDelivery(ep: Endpoint, lane?: string) {
     if (tickets.get(key) !== ticket) return;
     const confirmed = Object.fromEntries(Object.entries(patch).filter(([, value]) => value !== undefined));
     snapshots.set(key, { ...snapshots.get(key), ...confirmed, error: "error" in patch ? patch.error : undefined, loading: false });
+    if ("schedules" in patch && patch.schedules?.controller_pending) {
+      setTimeout(() => void recheckSchedules(ep, key, ticket), CONTROLLER_RECHECK_MS);
+    }
   } catch (error) { if (tickets.get(key) === ticket) snapshots.set(key, { ...snapshots.get(key), loading: false, error: String(error) }); }
   emit();
+}
+
+// Retry only the pending read once. A newer refresh owns both the data and any further retry.
+async function recheckSchedules(ep: Endpoint, key: string, ticket: number) {
+  if (tickets.get(key) !== ticket) return;
+  try {
+    const schedules = await get<SchedulePage>(ep, "/api/delivery/schedules");
+    const snapshot = snapshots.get(key);
+    if (!snapshot || tickets.get(key) !== ticket) return;
+    snapshots.set(key, { ...snapshot, schedules });
+    emit();
+  } catch {
+    // The original notice and manual Refresh remain available.
+  }
 }
 async function project(ep: Endpoint) {
   const [tasks, schedules] = await Promise.allSettled([get<TaskPage>(ep, "/api/tasks"), get<SchedulePage>(ep, "/api/delivery/schedules")]);

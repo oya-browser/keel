@@ -1,5 +1,6 @@
 //! A visible controller halt blocks new automation while retaining active observation and explicit recovery.
 use super::{Failure, Service, milliseconds};
+use crate::execution::LeaseError;
 use crate::lock::Locked;
 impl Service {
     /// A changed failure emits one status update instead of repeating an invisible retry every tick.
@@ -22,7 +23,7 @@ impl Service {
         }
     }
     /// Non-owner daemons observe the same halt and another daemon's successful explicit Retry.
-    pub(super) fn controller_status(&self) -> Option<String> {
+    pub(super) fn controller_status(&self) -> Result<Option<String>, Failure> {
         match self.execution.dispatcher_status() {
             Ok(Some(status)) => self.apply_controller_status(status),
             Ok(None) => {
@@ -32,7 +33,9 @@ impl Service {
                     );
                 }
             }
-            Err(error) => {
+            // A busy read cannot confirm or supersede a cached decision.
+            Err(LeaseError::Busy) => return Err(Failure::Unavailable(LeaseError::Busy.into())),
+            Err(LeaseError::Storage(error)) => {
                 let mut current = self.controller_error.locked();
                 if current.as_ref() != Some(&error) {
                     *current = Some(error);
@@ -40,7 +43,7 @@ impl Service {
                 }
             }
         }
-        self.controller_error.locked().clone()
+        Ok(self.controller_error.locked().clone())
     }
     /// Retry proves current write capacity and moves enabled definitions to a future tick without replay.
     pub(super) fn retry_dispatcher(&self) -> Result<(), Failure> {

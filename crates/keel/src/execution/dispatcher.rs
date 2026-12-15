@@ -1,5 +1,5 @@
 //! Separate private dispatcher status survives store capacity exhaustion and is shared by daemon owners.
-use super::{Repository, constants::*, repository::locked_named};
+use super::{LeaseError, Repository, constants::*, repository::locked_named};
 use serde::{Deserialize, Serialize};
 const STATUS_BYTES: u64 = 16 * 1024;
 const ERROR_CHARS: usize = 1024;
@@ -47,7 +47,7 @@ impl Repository {
         Ok(status)
     }
     /// Status is independent of execution-history capacity and uses one short cross-daemon lease.
-    pub(crate) fn dispatcher_status(&self) -> Result<Option<DispatcherStatus>, String> {
+    pub(crate) fn dispatcher_status(&self) -> Result<Option<DispatcherStatus>, LeaseError> {
         locked_named(&format!("dispatcher-{}.lock", self.key), || {
             self.read_dispatcher()
         })
@@ -58,6 +58,7 @@ impl Repository {
             let before = self.read_dispatcher()?;
             self.write_dispatcher(before, Some(error))
         })
+        .map_err(String::from)
     }
     /// Recovery and clearing shared status are serialized against any daemon reporting a new failure.
     pub(crate) fn retry_dispatcher(
@@ -69,5 +70,6 @@ impl Repository {
             recover()?;
             self.write_dispatcher(before, None)
         })
+        .map_err(String::from)
     }
 }

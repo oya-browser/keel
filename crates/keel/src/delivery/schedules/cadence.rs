@@ -7,18 +7,9 @@ pub(super) fn shifted(previous: u64, now: u64) -> bool {
     now < previous || now.saturating_sub(previous) > super::super::constants::TICK_GAP_MS
 }
 impl Service {
+    /// The runner has already seen an enabled schedule in its snapshot. Recheck under the write lease.
     pub(super) fn reanchor(&self) -> Result<(), Failure> {
         let now = self.clock.now();
-        if !self
-            .execution
-            .read()
-            .map_err(Failure::Unavailable)?
-            .schedules
-            .values()
-            .any(|schedule| schedule.enabled)
-        {
-            return Ok(());
-        }
         self.execution
             .change(|store| {
                 for schedule in store

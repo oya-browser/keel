@@ -16,6 +16,23 @@ pub(crate) enum ReserveError {
     Conflict,
     Storage(String),
 }
+
+/// Only contention before entering a read is safe to defer without a recovery decision.
+#[derive(Debug)]
+pub(crate) enum LeaseError {
+    Busy,
+    Storage(String),
+}
+
+impl From<LeaseError> for String {
+    fn from(error: LeaseError) -> Self {
+        match error {
+            LeaseError::Busy => "Execution state is busy. Retry the same operation.".into(),
+            LeaseError::Storage(message) => message,
+        }
+    }
+}
+
 impl Repository {
     /// The existing trust identity prevents replacement clones from inheriting enabled schedules.
     pub(crate) fn new(project: &Utf8Path) -> Result<Self, String> {
@@ -77,12 +94,16 @@ impl Repository {
 
     /// Readers share the same short lease as writers so no partial control decision is observable.
     pub(crate) fn read(&self) -> Result<Store, String> {
-        self.locked(|| self.load())
+        self.read_snapshot().map_err(String::from)
     }
 
-    fn locked<T>(&self, action: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
-        let name = format!("execution-{}.lock", self.key);
-        locked_named(&name, action)
+    /// A scheduler can skip a busy snapshot before it has made any dispatch decisions.
+    pub(crate) fn read_snapshot(&self) -> Result<Store, LeaseError> {
+        locked_named(&self.lock_name(), || self.load())
+    }
+
+    fn lock_name(&self) -> String {
+        format!("execution-{}.lock", self.key)
     }
 
     /// Mutations preserve the previous state on validation errors and sync receipts before returning.
@@ -94,7 +115,7 @@ impl Repository {
         if self.fail_writes.load(std::sync::atomic::Ordering::SeqCst) {
             return Err("Controlled execution write failure.".into());
         }
-        self.locked(|| {
+        locked_named(&self.lock_name(), || {
             let mut store = self.load()?;
             let result = action(&mut store)?;
             store.revision = store
@@ -110,6 +131,7 @@ impl Repository {
             crate::permissions::replace_local(AREA, &self.filename(), &bytes)?;
             Ok(result)
         })
+        .map_err(String::from)
     }
 
     /// Explicit recovery reserves room for a new bounded operation and verifies atomic write access.
@@ -186,16 +208,16 @@ impl Repository {
 pub(super) fn locked_named<T>(
     name: &str,
     action: impl FnOnce() -> Result<T, String>,
-) -> Result<T, String> {
+) -> Result<T, LeaseError> {
     for attempt in 0..LOCK_ATTEMPTS {
-        if let Some(_lease) = crate::permissions::try_lease(name)? {
-            return action();
+        if let Some(_lease) = crate::permissions::try_lease(name).map_err(LeaseError::Storage)? {
+            return action().map_err(LeaseError::Storage);
         }
         if attempt + 1 < LOCK_ATTEMPTS {
             std::thread::sleep(LOCK_RETRY);
         }
     }
-    Err("Execution state is busy. Retry the same operation.".into())
+    Err(LeaseError::Busy)
 }
 
 /// Receipt IDs are opaque components, never user-selected filesystem paths or shell arguments.

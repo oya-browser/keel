@@ -5,6 +5,27 @@ vi.mock("../delivery",()=>({deliveryChanged:vi.fn(),requestId:vi.fn(),forgetRequ
 import { renderToStaticMarkup } from "react-dom/server";
 import { RecurringTasks } from "./TaskSchedules";
 import type { SchedulePage } from "../delivery";
+it("keeps Stop without offering Retry while the controller status is unknown", () => {
+  const page: SchedulePage = {
+    controller_pending: true, active: "run", occurrences: [],
+    active_occurrence: { id: "run", schedule: "s", phase: "unconfirmed", due_at: 1 },
+    schedules: [{ id: "s", revision: 1, name: "Audit", prompt: "test", provider: "codex", base: "main", interval: 60, duration: 60, enabled: true }],
+  };
+  const html = renderToStaticMarkup(<RecurringTasks ep={{port:123,token:"test"}} page={page} open={async()=>{}} />);
+  expect(html).toContain('role="status"');
+  expect(html).toContain("Use Refresh");
+  expect(html).toContain("Stop active run");
+  expect(html).toContain("Confirm original run stopped");
+  expect(html).not.toContain("Retry recurring dispatcher");
+  expect(html).not.toContain("Dispatch paused");
+});
+it("keeps the saved halt and Retry in Recurring even without any schedules", () => {
+  const page = { controller_error: "Execution state is busy.", schedules: [], occurrences: [] };
+  const html = renderToStaticMarkup(<RecurringTasks ep={{port:123,token:"test"}} page={page} open={async()=>{}} />);
+  expect(html).toContain("Nothing scheduled yet.");
+  expect(html).toContain(page.controller_error);
+  expect(html).toContain("Retry recurring dispatcher");
+});
 it("renders Stop and confirmation from the independently returned active occurrence",()=>{
   const page={schedules:[{id:"schedule",name:"Daily",enabled:true,interval:60,duration:60}],occurrences:[],active:"old",active_occurrence:{id:"old",schedule:"schedule",phase:"unconfirmed",due_at:1,reason:"Inspect original task"},next:"100:cursor"} as unknown as SchedulePage;
   const html=renderToStaticMarkup(<RecurringTasks ep={{port:123,token:"test"}} page={page} open={async()=>{}}/>);

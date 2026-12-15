@@ -12,7 +12,12 @@ export function savedAttention(tasks?: TaskPage, schedules?: SchedulePage): Save
     const reasons = [schedule.error, active && ["unconfirmed", "stopping", "interrupted"].includes(active.phase) ? `Active run: ${active.phase}` : undefined].filter((reason): reason is string => !!reason);
     if (reasons.length) items.push({ id: `schedule:${schedule.id}`, title: schedule.name, lanes: [], reasons, recurring: true,priority:PRIORITY.error });
   }
-  if(schedules?.controller_error)items.push({id:"dispatcher",title:"Recurring tasks paused",lanes:[],reasons:[`New runs wait until you resume them. ${schedules.controller_error}`],recurring:true,priority:PRIORITY.error});
+  if (schedules?.controller_error && (schedules.schedules.length || schedules.active || schedules.active_occurrence)) {
+    items.push({
+      id: "dispatcher", title: "Recurring tasks paused", lanes: [], recurring: true,
+      reasons: [`New runs wait until you resume them. ${schedules.controller_error}`], priority: PRIORITY.error,
+    });
+  }
   return items;
 }
 

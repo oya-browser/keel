@@ -12,4 +12,4 @@ pub(crate) use constants::{
 #[cfg(test)]
 pub(crate) use constants::{OCCURRENCE_LIMIT, RECEIPT_LIMIT, STORE_BYTES};
 pub(crate) use model::*;
-pub(crate) use repository::{Repository, ReserveError, valid_id};
+pub(crate) use repository::{LeaseError, Repository, ReserveError, valid_id};
