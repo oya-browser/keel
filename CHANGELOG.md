@@ -5,6 +5,7 @@ All notable changes to Keel are recorded here. Format follows Keep a Changelog.
 ## [Unreleased]
 
 ### Changed
+- Fixed the Claude command-line checks in temporary folders with spaces. They now verify individual arguments and report failed launches directly.
 - Changed signed-out 4G pairing to show one GitHub sign-in prompt and block new codes until sign-in succeeds. Kept connection failures visible and reportable.
 - Removed unused Cargo dependencies and kept the generator’s JSON parser in its test dependencies so regular builds no longer request it.
 - Gave checkout ownership checks a short extra wait when a task starts while its launch is still being saved. A failed read still blocks the task.

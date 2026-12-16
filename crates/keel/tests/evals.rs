@@ -402,30 +402,29 @@ fn eval_10_a_slash_command_is_resolved_by_claude_for_nothing() {
 // SIGINT" — was false for months, so the claim was worth checking. Four more of them had no test
 // that ran the real thing, and they are here.
 //
-// All ten cost nothing. Three of them run a *stubbed* agent, which is how the command line Keel
-// actually builds becomes observable: `keel-harness` has a unit test that `--bare` is never
-// passed, but the daemon builds its own command in `api.rs` and nothing checked that one.
+// The stubbed agent records the command the daemon builds in `agent.rs`. Checking only the
+// invocation in `keel-harness` would miss a change to the command the app actually runs.
 
 /// A fake `claude` on the daemon's PATH that records its arguments and emits a valid stream.
 ///
 /// The daemon takes its PATH from the login shell (`$SHELL -lic 'printf %s "$PATH"'`), so
-/// pointing `SHELL` at a script that prints the directory we want puts the stub first. Nothing
-/// else can: an inherited `PATH` is appended *after* the shell's, behind the real `claude`.
+/// pointing `SHELL` at a script that prints the directory we want puts the stub first.
 fn stub_agent(dir: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf) {
     let bin = dir.join("stub-bin");
     std::fs::create_dir_all(&bin).expect("bin");
     let argv = dir.join("argv.txt");
 
     let claude = bin.join("claude");
+    // Keep paths out of the shell source. Separate arguments with NUL because both the
+    // checkout and the prompt can contain spaces, and the prompt can quote flag names.
     std::fs::write(
         &claude,
-        format!(
-            "#!/bin/sh\n\
-             printf '%s\\n' \"$*\" >> {argv}\n\
-             printf '%s\\n' '{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"stub-1\",\"slash_commands\":[\"compact\"]}}'\n\
-             printf '%s\\n' '{{\"type\":\"result\",\"subtype\":\"success\",\"session_id\":\"stub-1\",\"num_turns\":1,\"total_cost_usd\":0}}'\n",
-            argv = argv.display()
-        ),
+        r#"#!/bin/sh
+set -e
+printf '%s\0' "$@" >> "${0%/*}/../argv.txt"
+printf '%s\n' '{"type":"system","subtype":"init","session_id":"stub-1","slash_commands":["compact"]}'
+printf '%s\n' '{"type":"result","subtype":"success","session_id":"stub-1","num_turns":1,"total_cost_usd":0}'
+"#,
     )
     .expect("stub");
     chmod_x(&claude);
@@ -433,7 +432,9 @@ fn stub_agent(dir: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf)
     let shell = dir.join("stub-shell");
     std::fs::write(
         &shell,
-        format!("#!/bin/sh\nprintf %s \"{}:$PATH\"\n", bin.display()),
+        r#"#!/bin/sh
+printf %s "${0%/*}/stub-bin:$PATH"
+"#,
     )
     .expect("shell");
     chmod_x(&shell);
@@ -449,7 +450,11 @@ fn chmod_x(path: &std::path::Path) {
 
 /// A project whose daemon runs the stub agent instead of the real one.
 fn stubbed_project() -> (tempfile::TempDir, u16, Child, std::path::PathBuf) {
-    let repo = tempfile::tempdir().expect("tempdir");
+    // Exercise the same argument boundaries on CI as in a checkout under “My Projects”.
+    let repo = tempfile::Builder::new()
+        .prefix("keel eval ")
+        .tempdir()
+        .expect("tempdir");
     let dir = repo.path();
     std::fs::write(dir.join("Makefile"), "check:\n\ttrue\n").expect("Makefile");
     std::fs::write(dir.join("README.md"), "eval\n").expect("README");
@@ -489,17 +494,25 @@ fn stubbed_project() -> (tempfile::TempDir, u16, Child, std::path::PathBuf) {
     (repo, port, daemon, argv)
 }
 
-/// Everything the stub was invoked with.
-fn argv_of(path: &std::path::Path) -> String {
-    for _ in 0..40 {
-        if let Ok(s) = std::fs::read_to_string(path)
-            && !s.trim().is_empty()
-        {
-            return s;
+/// The stub writes before it exits. Once the stream finishes, missing arguments mean a
+/// failed launch or a broken fixture, and waiting longer cannot repair either.
+fn stub_args(daemon: &mut Child, path: &std::path::Path, streams: &[String]) -> Vec<String> {
+    stop_daemon(daemon);
+    for stream in streams {
+        if let Some((_, reason)) = stream.split_once("event: fatal\n") {
+            panic!(
+                "stub turn failed: {}",
+                reason.lines().next().unwrap_or_default()
+            );
         }
-        std::thread::sleep(Duration::from_millis(100));
+        assert!(
+            stream.contains("event: done\ndata: 0"),
+            "stub turn did not finish successfully"
+        );
     }
-    String::new()
+    let log = std::fs::read_to_string(path).expect("stub finished without recording its arguments");
+    assert!(log.ends_with('\0'), "empty or incomplete stub argument log");
+    log.split_terminator('\0').map(str::to_owned).collect()
 }
 
 /// 11. Non-negotiable #2: `--bare` is never passed, because bare mode never reads the OAuth
@@ -510,28 +523,28 @@ fn argv_of(path: &std::path::Path) -> String {
 #[test]
 fn eval_11_the_command_line_keel_actually_runs_is_the_documented_one() {
     let (_repo, port, mut daemon, argv) = stubbed_project();
-    let _ = curl_stream(&format!(
+    let stream = curl_stream(&format!(
         "http://127.0.0.1:{port}/api/chat?provider=claude&mode=plan&lane=l&prompt={}",
         urlencode("hello")
     ));
-    let line = argv_of(&argv);
-    stop_daemon(&mut daemon);
+    let args = stub_args(&mut daemon, &argv, &[stream]);
 
-    assert!(!line.is_empty(), "the agent was never invoked");
     assert!(
-        !line.contains("--bare"),
+        !args
+            .iter()
+            .any(|arg| arg == "--bare" || arg.starts_with("--bare=")),
         "`--bare` was passed, which never reads OAuth credentials — every subscription session \
-         would fail to authenticate:\n{line}"
+         would fail to authenticate."
     );
-    for flag in [
-        "--output-format",
-        "stream-json",
-        "--settings",
-        "--mcp-config",
-    ] {
+    assert!(
+        args.windows(2)
+            .any(|pair| pair == ["--output-format", "stream-json"]),
+        "the agent must stream JSON"
+    );
+    for flag in ["--settings", "--mcp-config"] {
         assert!(
-            line.contains(flag),
-            "`{flag}` is missing from the command line:\n{line}"
+            args.iter().any(|arg| arg == flag),
+            "`{flag}` is missing from the command line"
         );
     }
 }
@@ -541,23 +554,20 @@ fn eval_11_the_command_line_keel_actually_runs_is_the_documented_one() {
 #[test]
 fn eval_12_the_permission_mode_matches_the_lane() {
     let (_repo, port, mut daemon, argv) = stubbed_project();
-    for mode in ["plan", "acceptEdits"] {
-        let _ = curl_stream(&format!(
-            "http://127.0.0.1:{port}/api/chat?provider=claude&mode={mode}&lane=l&prompt={}",
-            urlencode("hello")
-        ));
+    let modes = ["plan", "acceptEdits"];
+    let streams = modes.map(|mode| {
+        curl_stream(&format!(
+            "http://127.0.0.1:{port}/api/chat?provider=claude&mode={mode}&lane=l&prompt=hello"
+        ))
+    });
+    let args = stub_args(&mut daemon, &argv, &streams);
+    for mode in modes {
+        assert!(
+            args.windows(2)
+                .any(|pair| pair == ["--permission-mode", mode]),
+            "missing permission mode {mode}"
+        );
     }
-    let line = argv_of(&argv);
-    stop_daemon(&mut daemon);
-
-    assert!(
-        line.contains("--permission-mode plan"),
-        "a plan turn did not run in plan mode:\n{line}"
-    );
-    assert!(
-        line.contains("--permission-mode acceptEdits"),
-        "an edit turn did not run in acceptEdits mode:\n{line}"
-    );
 }
 
 /// 13. A resumed turn continues a conversation rather than starting one. Without `--resume` the
@@ -565,16 +575,15 @@ fn eval_12_the_permission_mode_matches_the_lane() {
 #[test]
 fn eval_13_a_resumed_turn_passes_the_session_it_resumes() {
     let (_repo, port, mut daemon, argv) = stubbed_project();
-    let _ = curl_stream(&format!(
+    let stream = curl_stream(&format!(
         "http://127.0.0.1:{port}/api/chat?provider=claude&mode=plan&lane=l&session=abc-123&prompt={}",
         urlencode("hello")
     ));
-    let line = argv_of(&argv);
-    stop_daemon(&mut daemon);
+    let args = stub_args(&mut daemon, &argv, &[stream]);
 
     assert!(
-        line.contains("--resume abc-123"),
-        "the session was not resumed, so the turn forked a new conversation:\n{line}"
+        args.windows(2).any(|pair| pair == ["--resume", "abc-123"]),
+        "the session was not resumed, so the turn forked a new conversation"
     );
 }
 
@@ -771,12 +780,11 @@ fn eval_18_a_repositorys_own_hooks_are_quarantined_before_the_agent_runs() {
     ]);
     let dir = repo.path().to_path_buf();
 
-    let _ = curl_stream(&format!(
+    let stream = curl_stream(&format!(
         "http://127.0.0.1:{port}/api/chat?provider=claude&mode=plan&lane=l&prompt={}",
         urlencode("hello")
     ));
-    let _ = argv_of(&argv);
-    stop_daemon(&mut daemon);
+    stub_args(&mut daemon, &argv, &[stream]);
 
     for rel in [".claude/settings.json", ".mcp.json"] {
         assert!(
@@ -944,23 +952,21 @@ fn eval_21_a_monitored_command_outlives_the_turn_that_asked_for_it() {
 #[test]
 fn eval_22_a_lane_can_still_read_the_project_it_belongs_to() {
     let (repo, port, mut daemon, argv) = stubbed_project();
-    post(port, "/api/worktree/create", r#"{"name":"eval-add-dir"}"#);
-    let _ = curl_stream(&format!(
-        "http://127.0.0.1:{port}/api/chat?provider=claude&mode=plan&lane=l&wt=eval-add-dir&prompt={}",
-        urlencode("hello")
+    let created =
+        post_read(port, "/api/worktree/create", r#"{"name":"eval-add-dir"}"#).unwrap_or_default();
+    if field(&created, "name").as_deref() != Some("eval-add-dir") {
+        stop_daemon(&mut daemon);
+        panic!("could not create the lane checkout: {created}");
+    }
+    let stream = curl_stream(&format!(
+        "http://127.0.0.1:{port}/api/chat?provider=claude&mode=plan&lane=l&wt=eval-add-dir&prompt=hello"
     ));
-    let line = argv_of(&argv);
+    let args = stub_args(&mut daemon, &argv, &[stream]);
     let root = repo.path().canonicalize().expect("canonical repo");
-    stop_daemon(&mut daemon);
-
     assert!(
-        line.contains("--add-dir"),
-        "a lane was given no way to read the project root, so an attachment it was handed is \
-         unreadable:\n{line}"
-    );
-    assert!(
-        line.contains(root.to_str().expect("utf8")),
-        "`--add-dir` was passed something other than the project:\n{line}"
+        args.windows(2)
+            .any(|pair| pair == ["--add-dir", root.to_str().expect("utf8")]),
+        "the lane needs --add-dir followed by the canonical project root to read attachments"
     );
 }
 
