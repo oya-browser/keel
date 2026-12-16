@@ -1,9 +1,61 @@
 // Settings › Devices keeps following the gateway through a restart rather than showing an error.
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { persisting } from "./devices";
+import { beginPairing, persisting, type GatewayView } from "./devices";
 
 beforeEach(() => vi.useFakeTimers());
-afterEach(() => vi.useRealTimers());
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
+
+const endpoint = { port: 7787, token: "test" };
+const connected = () => ({ ...endpoint });
+const idle: GatewayView = {
+  version: 1, reach: "relay", port: 7787, usual: 7787, listening: null, why: null,
+  pending: false, relay: { state: "idle" }, account: { state: "signed-in" }, devices: [],
+};
+const prompt = "Sign in to Oya to use 4G.";
+
+test.each([422, 503])("a stale 4G sign-in refreshes the account once after a %i refusal", async (status) => {
+  const next = status === 422 ? { ...idle, relay_sign_in_required: true } : idle;
+  const request = vi.fn().mockResolvedValueOnce(new Response(prompt, { status })).mockResolvedValueOnce(Response.json(next));
+  vi.stubGlobal("fetch", request);
+  const result = await beginPairing(endpoint, idle, connected);
+  expect(result?.refresh?.relay_sign_in_required).toBe(true);
+  expect(result?.begun).toBeUndefined();
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(request).toHaveBeenLastCalledWith(expect.stringMatching(/\/api\/gateway$/), expect.objectContaining({ method: "GET" }));
+});
+
+test("neither pairing action requests a code with a known refusal", async () => {
+  const request = vi.fn();
+  vi.stubGlobal("fetch", request);
+  await beginPairing(endpoint, { ...idle, account: { state: "signed-out" } }, connected);
+  await beginPairing(endpoint, { ...idle, relay_sign_in_required: true }, connected);
+  expect(request).not.toHaveBeenCalled();
+});
+
+test.each([[403, prompt], [503, "Relay unavailable"]] as const)("a %i failure keeps its error", async (status, reason) => {
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(new Response(reason, { status })));
+  await expect(beginPairing(endpoint, idle, connected)).rejects.toMatchObject({ status, message: reason });
+});
+
+test("a rejected relay account does not block free pairing", async () => {
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(Response.json({ code: "123456" })));
+  const result = await beginPairing(endpoint, { ...idle, reach: "lan", relay_sign_in_required: true }, connected);
+  expect(result?.begun?.code).toBe("123456");
+});
+
+test("a delayed pairing code survives reconnect only to the same gateway", async () => {
+  for (const next of [connected(), { ...endpoint, port: 7788 }, { ...endpoint, token: "new" }, undefined]) {
+    let active: typeof endpoint | undefined = endpoint;
+    let reply!: (response: Response) => void;
+    vi.stubGlobal("fetch", () => new Promise<Response>((resolve) => { reply = resolve; }));
+    const pending = beginPairing(endpoint, idle, () => active);
+    active = next;
+    reply(Response.json({ url: "https://relay.example/pair" }));
+    const result = await pending;
+    if (next?.token === endpoint.token && next.port === endpoint.port) expect(result?.begun?.url).toBe("https://relay.example/pair");
+    else expect(result).toBeUndefined();
+  }
+});
 
 test("a gateway that comes back within the retries is followed again, and no error is shown", async () => {
   let calls = 0;

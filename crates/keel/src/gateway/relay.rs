@@ -251,7 +251,10 @@ pub async fn run(gateway: Gateway, url: String, keys: Arc<Keys>, stopped: onesho
             Ended::Refused(reason) => {
                 // Signed out waits for a sign-in and nothing else: asking again cannot help.
                 let pause = match reason.as_str() {
-                    SIGNED_OUT => None,
+                    SIGNED_OUT => {
+                        gateway.0.account.relay_rejected(&account);
+                        None
+                    }
                     UNCHECKED => Some(UNCHECKED_RETRY),
                     _ => Some(REFUSED_RETRY),
                 };
@@ -371,6 +374,7 @@ async fn connect(
                     answer_due = None;
                     if !up {
                         up = true;
+                        gateway.0.account.relay_connected();
                         gateway.relay_is(State {
                             tries,
                             ..State::of("connected")

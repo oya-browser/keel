@@ -215,6 +215,8 @@ struct View {
     relay: Option<relay::State>,
     /// The Oya account 4G is paid through; absent with the relay, for the same reason.
     account: Option<account::Shown>,
+    /// A signed-out refusal can outlast the relay connection when the code was canceled.
+    relay_sign_in_required: bool,
     devices: Vec<pair::DeviceView>,
 }
 
@@ -396,6 +398,7 @@ impl Gateway {
             listening: reach.listening.map(|a| a.to_string()),
             why: reach.why,
             pending: pair::pending_until().is_some(),
+            relay_sign_in_required: self.0.account.relay_sign_in_required(),
             relay: self
                 .0
                 .options
@@ -846,10 +849,10 @@ fn relay_link(origin: &str, keys: &relay::Keys, secret: &str, name: &str) -> Str
 }
 
 /// A code nobody can redeem must not sit there holding the reach open.
-fn abandon(gateway: &Gateway, why: String) -> Refusal {
+fn abandon(gateway: &Gateway, status: StatusCode, why: String) -> Refusal {
     pair::cancel();
     gateway.0.wake.notify_one();
-    (StatusCode::SERVICE_UNAVAILABLE, why)
+    (status, why)
 }
 
 /// `POST /api/pair/begin`: a code, and the QR that carries it — once the way in is really open.
@@ -868,7 +871,7 @@ async fn begin(State(gateway): State<Gateway>) -> Result<Json<Begun>, Refusal> {
     let reach = gateway.opened().await;
     let Some(addr) = reach.listening else {
         let why = reach.why.unwrap_or_else(|| NOT_LISTENING.to_string());
-        return Err(abandon(&gateway, why));
+        return Err(abandon(&gateway, StatusCode::SERVICE_UNAVAILABLE, why));
     };
     let url = pairing_url(&code.code, addr, &computer_name());
     let svg = qr(&url).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
@@ -892,15 +895,13 @@ async fn begin_relayed(gateway: &Gateway, relay: &str) -> Result<Json<Begun>, Re
     let code = pair::begin_secret().await?.0;
     let state = gateway.relayed().await;
     if !state.connected() {
-        let why = match state.state {
-            "refused" => match state.reason.as_deref() {
-                Some("signed-out") => RELAY_SIGNED_OUT,
-                Some("unchecked") => RELAY_UNCHECKED,
-                _ => RELAY_REFUSED,
-            },
-            _ => RELAY_UNREACHABLE,
+        let (status, why) = match (state.state, state.reason.as_deref()) {
+            ("refused", Some("signed-out")) => (StatusCode::UNPROCESSABLE_ENTITY, RELAY_SIGNED_OUT),
+            ("refused", Some("unchecked")) => (StatusCode::SERVICE_UNAVAILABLE, RELAY_UNCHECKED),
+            ("refused", _) => (StatusCode::SERVICE_UNAVAILABLE, RELAY_REFUSED),
+            _ => (StatusCode::SERVICE_UNAVAILABLE, RELAY_UNREACHABLE),
         };
-        return Err(abandon(gateway, why.to_string()));
+        return Err(abandon(gateway, status, why.to_string()));
     }
     let url = relay_link(
         &relay::link_origin(relay),

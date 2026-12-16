@@ -54,7 +54,7 @@ pub struct Shown {
     /// `signed-out`, `signing-in` or `signed-in`.
     pub state: &'static str,
     pub email: Option<String>,
-    /// Why the last sign-in ended without one: `timed-out`, `mismatch`, `failed`, `keychain`.
+    /// Why sign-in failed when no usable key remains: `timed-out`, `mismatch`, `failed`, `keychain`.
     pub error: Option<&'static str>,
     /// Signed in with a key from the older oyabrowser.com sign-in, which stops unlocking 4G at
     /// the cut-over (`relay/protocol.json`): Settings says so, and to sign in again before then.
@@ -103,6 +103,8 @@ pub struct Account {
     shown: watch::Sender<Shown>,
     /// The key the relay is shown. Its changes end and restart the relay connection.
     key: watch::Sender<Option<String>>,
+    /// The key version the relay rejected. A canceled sign-in still presents that version.
+    rejected: Mutex<Option<watch::Receiver<Option<String>>>>,
     /// The sign-in under way, if one is.
     attempt: Mutex<Option<tokio::task::AbortHandle>>,
     /// What is signed in now, so a sign-in that comes to nothing can say so again.
@@ -185,6 +187,7 @@ impl Account {
         Arc::new(Self {
             shown: watch::Sender::new(Shown::out(None)),
             key: watch::Sender::new(None),
+            rejected: Mutex::default(),
             attempt: Mutex::default(),
             held: Mutex::default(),
             generation: std::sync::atomic::AtomicU64::new(0),
@@ -215,16 +218,41 @@ impl Account {
         self.key.subscribe()
     }
 
+    /// Remember the dial's observed version across idle, without copying the credential.
+    pub(super) fn relay_rejected(&self, dial: &watch::Receiver<Option<String>>) {
+        *self.rejected.locked() = Some(dial.clone());
+    }
+
+    /// A confirmed connection proves this sign-in works again.
+    pub(super) fn relay_connected(&self) {
+        self.rejected.locked().take();
+    }
+
+    /// Only the rejected sign-in needs replacing, even if the next one has the same login.
+    pub(super) fn relay_sign_in_required(&self) -> bool {
+        self.rejected
+            .locked()
+            .as_ref()
+            .is_some_and(|dial| matches!(dial.has_changed(), Ok(false)))
+    }
+
     fn signed_in(&self, stored: Stored) {
         *self.held.locked() = Some(stored.clone());
-        self.shown.send_replace(Shown::of(&stored));
+        let shown = Shown::of(&stored);
         self.key.send_replace(Some(stored.key));
+        self.shown.send_replace(shown);
     }
 
     /// What to show when a sign-in ends without one: still signed in if a key is held, because
     /// "signed out" over a key that is still presented would leave no way to remove it.
     fn rest(&self, error: Option<&'static str>) {
         let shown = match self.held.locked().as_ref() {
+            // The old account still exists, but it cannot recover 4G. Keep the reason
+            // replacing it failed so Settings can distinguish a failure from Cancel.
+            Some(stored) if self.relay_sign_in_required() => Shown {
+                error,
+                ..Shown::of(stored)
+            },
             Some(stored) => Shown::of(stored),
             None => Shown::out(error),
         };
@@ -725,12 +753,17 @@ mod tests {
             email: Some("mo@example.test".into()),
             login: None,
         });
+        account.relay_rejected(&account.key());
         account.sign_in(|_| {}).await;
         assert_eq!(account.shown().state, "signing-in");
         account.cancel();
         assert_eq!(account.shown().state, "signed-in");
         assert_eq!(account.shown().email.as_deref(), Some("mo@example.test"));
+        assert_eq!(account.shown().error, None);
         assert_eq!(account.key().borrow().as_deref(), Some("k"));
+        assert!(account.relay_sign_in_required());
+        account.relay_connected();
+        assert!(!account.relay_sign_in_required());
     }
 
     /// Nobody coming back is a reason, not a wait without end.
@@ -743,6 +776,32 @@ mod tests {
         let ended = shown.wait_for(|s| s.state == "signed-out").await.unwrap();
         assert_eq!(ended.error, Some("timed-out"));
         assert!(account.key().borrow().is_none());
+    }
+
+    /// A key the relay rejected cannot mask a failed attempt to replace it.
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_replacement_of_a_rejected_sign_in_stays_visible_until_recovery() {
+        let account = Account::new();
+        let stored = Stored {
+            key: "oyf_test".into(),
+            email: None,
+            login: Some("person".into()),
+        };
+        account.signed_in(stored.clone());
+        account.relay_rejected(&account.key());
+        account.sign_in(|_| {}).await;
+        let mut shown = account.watch();
+        tokio::time::sleep(SIGN_IN + Duration::from_secs(1)).await;
+        let ended = shown
+            .wait_for(|s| s.state == "signed-in")
+            .await
+            .unwrap()
+            .clone();
+        assert_eq!(ended.error, Some("timed-out"));
+        assert!(account.relay_sign_in_required());
+        account.signed_in(stored);
+        assert!(!account.relay_sign_in_required());
+        assert_eq!(account.shown().error, None);
     }
 
     /// A phone is told whose account this computer holds and its purchase token, and nothing

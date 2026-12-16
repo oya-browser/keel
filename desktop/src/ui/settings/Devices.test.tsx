@@ -180,6 +180,33 @@ it("asks for a sign-in on 4G, and says what it costs phones already paired", () 
   expect(html).toMatch(/<button disabled="">Pair a phone<\/button>/);
 });
 
+it("keeps one actionable warning after the rejected relay goes idle, including for New code", () => {
+  const view: GatewayView = { ...on4g, account: { state: "signed-in" }, relay_sign_in_required: true };
+  for (const blocked of [on4g, view]) {
+    const html = draw({ view: blocked, ended: "expired" });
+    expect(html.match(/class="banner-line warn" role="status"/g)).toHaveLength(1);
+    expect(html).toContain('<button class="primary">Sign in with GitHub</button>');
+    expect(html).toContain('<button disabled="">Pair a phone</button>');
+    expect(html).not.toMatch(/role="alert"|banner-line error|New code|Pairing QR|Not connected/);
+  }
+  expect(cannotPair({ ...view, reach: "lan" })).toBe(false);
+  expect(cannotPair({ ...view, reach: "tailscale" })).toBe(false);
+  expect(cannotPair({ ...view, relay_sign_in_required: false })).toBe(false);
+});
+
+it("lets cancellation return to the warning and keeps genuine failures reportable", () => {
+  const view = { ...on4g, relay_sign_in_required: true };
+  const waiting = draw({ view: { ...view, account: { state: "signing-in" } } });
+  expect(waiting).toContain(">Cancel</button>");
+  expect(waiting).not.toContain("Sign in with GitHub");
+  expect(draw({ view: { ...view, account: { state: "signed-out", error: "failed" } } })).toContain('role="alert"');
+  const failed = draw({ view: { ...view, account: { state: "signed-in", error: "keychain" } } });
+  expect(failed).toContain('role="alert"');
+  expect(failed).toContain("no keychain");
+  expect(failed).toContain(">Sign in with GitHub</button>");
+  expect(draw({ view, failed: "Relay unavailable" })).toContain('role="alert" aria-live="polite">Relay unavailable');
+});
+
 it("shows no account at all off 4G while signed out, and a way to sign out whenever signed in", () => {
   expect(accountLine({ ...on4g, reach: "lan" })).toBeUndefined();
   expect(accountLine(closed)).toBeUndefined();

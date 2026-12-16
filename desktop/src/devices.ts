@@ -1,9 +1,9 @@
 // Pairing a phone: what the gateway says, and the few actions Settings › Devices takes on it.
 // The gateway (`keel gateway`) is one process for the whole app, so nothing here is per project.
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { del, get, post, type Endpoint } from "./api";
+import { del, get, HttpError, post, type Endpoint } from "./api";
 
 /** Fired on `window` when the gateway reports a newly paired phone. */
 export const PHONE_PAIRED = "keel:phone-paired";
@@ -19,7 +19,7 @@ export interface Account { state: "signed-out" | "signing-in" | "signed-in"; ema
 /** The connection out to the relay. `reason` says why it refused: `no-plan`, `signed-out`, or `unchecked` when the plan could not be asked about. */
 export interface RelayState { state: "idle" | "connecting" | "connected" | "reconnecting" | "refused"; reason?: string | null }
 /** The gateway's answer to every call: where it listens, why it cannot, and who is paired. */
-export interface GatewayView { version: number; port: number; usual: number; reach: Reach; listening: string | null; why: string | null; pending: boolean; relay?: RelayState | null; account?: Account | null; devices: Device[] }
+export interface GatewayView { version: number; port: number; usual: number; reach: Reach; listening: string | null; why: string | null; pending: boolean; relay?: RelayState | null; relay_sign_in_required?: boolean; account?: Account | null; devices: Device[] }
 /** A pairing code while it can still be redeemed. */
 /** `code` is the six digits to type; through 4G there are none, and `url` is the link instead. */
 export interface Code { code?: string | null; address: string; svg: string; url: string; until: number; known: string[]; version: number }
@@ -31,6 +31,8 @@ export interface DevicesState {
   error?: string;
   /** The last action failed; the reach and the list are still what the gateway last said. */
   failed?: string;
+  /** Only an explicit pairing attempt should move focus to sign-in. */
+  focusSignIn?: boolean;
   code?: Code;
   /** The code on screen stopped being redeemable: it ran out, or wrong guesses used it up. */
   ended?: "expired" | "used";
@@ -81,7 +83,7 @@ export function accountLine(view: GatewayView): AccountLine | undefined {
   const account = view.account;
   if (!account || (view.reach !== "relay" && account.state !== "signed-in")) return undefined;
   if (account.state === "signing-in") return { tone: "muted", text: "Waiting for you to sign in in your browser…", actions: ["cancel"] };
-  if (account.state === "signed-out") {
+  if (account.state === "signed-out" || (view.reach === "relay" && view.relay_sign_in_required)) {
     if (account.error) return { tone: "error", text: SIGN_IN_FAILED[account.error], actions: ["sign-in"] };
     return { tone: "warn", text: `Sign in with GitHub to use 4G. It’s $25 a month; Wi-Fi and Tailscale stay free.${view.devices.some((d) => d.relay) ? " Paired phones can’t connect until you do." : ""}`, actions: ["sign-in"] };
   }
@@ -101,7 +103,34 @@ export function accountLine(view: GatewayView): AccountLine | undefined {
 export function cannotPair(view: GatewayView): boolean {
   if (view.reach !== "relay" || !view.account) return false;
   const reason = view.relay?.state === "refused" ? view.relay.reason : undefined;
-  return view.account.state !== "signed-in" || reason === "no-plan" || reason === "signed-out";
+  return view.account.state !== "signed-in" || !!view.relay_sign_in_required || reason === "no-plan" || reason === "signed-out";
+}
+
+const SIGN_IN_REQUIRED = 422;
+const LEGACY_UNAVAILABLE = 503;
+const LEGACY_SIGN_IN = "Sign in to Oya to use 4G.";
+
+/** A reconnect can return a fresh object for the same running gateway. A new token or
+ *  port means the old gateway's codes and responses no longer belong to this view. */
+function sameGateway(active: Endpoint | undefined, sent: Endpoint) {
+  return active?.port === sent.port && active.token === sent.token;
+}
+
+/** Both Pair and New code use this check. Only the relay's sign-in refusal is recoverable
+ *  through the account row. Older gateways shared a status with real outages. */
+export async function beginPairing(ep: Endpoint, view: GatewayView, active: () => Endpoint | undefined) {
+  if (view.reach === "off" || cannotPair(view)) return;
+  try {
+    const begun = await post<Begun>(ep, "/api/pair/begin");
+    if (sameGateway(active(), ep)) return { begun };
+  } catch (error) {
+    if (!sameGateway(active(), ep)) return;
+    if (view.reach !== "relay" || !(error instanceof HttpError)) throw error;
+    const legacy = error.status === LEGACY_UNAVAILABLE && error.message === LEGACY_SIGN_IN;
+    if (error.status !== SIGN_IN_REQUIRED && !legacy) throw error;
+    const next = await get<GatewayView>(ep, "/api/gateway");
+    if (sameGateway(active(), ep)) return { refresh: { ...next, relay_sign_in_required: next.relay_sign_in_required ?? true } };
+  }
 }
 
 const SECOND = 1000;
@@ -121,7 +150,7 @@ export function relayLine(view: GatewayView): { text: string; warn?: boolean } |
   if (view.reach !== "relay" || !view.relay) return undefined;
   const { state, reason } = view.relay;
   // The account row says these, with what to do about them.
-  if (view.account && (state === "refused" || view.account.state !== "signed-in")) return undefined;
+  if (view.account && (view.relay_sign_in_required || state === "refused" || view.account.state !== "signed-in")) return undefined;
   if (state === "refused") return { warn: true, text: reason === "signed-out" ? "Sign in with GitHub to use 4G." : "4G is paused: this account has no 4G plan. Paired phones can’t connect." };
   if (state === "reconnecting") return { warn: true, text: "Can’t reach Oya. Reconnecting… Paired phones can’t connect until it’s back." };
   if (state === "connecting") return { text: "Connecting to Oya…" };
@@ -172,6 +201,7 @@ export async function persisting(work: (progressed: () => void) => Promise<void>
  *  Losing it reads as "Checking…" while it comes back, and as an error only if it does not. */
 function useGateway(attempt: number) {
   const [ep, setEp] = useState<Endpoint>();
+  const current = useRef<Endpoint>(undefined);
   const [view, setView] = useState<GatewayView>();
   const [error, setError] = useState<string>();
   useEffect(() => {
@@ -181,7 +211,8 @@ function useGateway(attempt: number) {
       // Asked each time: a gateway started again has a new port and a new token.
       const endpoint = await invoke<Endpoint>("gateway").catch((e) => { setView(undefined); throw e; });
       if (!live) return;
-      setEp(endpoint);
+      current.current = endpoint;
+      setEp((previous) => sameGateway(previous, endpoint) ? previous : endpoint);
       let next = await get<GatewayView>(endpoint, "/api/gateway").catch((e) => { setView(undefined); throw e; });
       progressed();
       while (live) {
@@ -195,9 +226,9 @@ function useGateway(attempt: number) {
       }
     };
     void persisting(follow, () => live).catch((e) => { if (live) setError(message(e)); });
-    return () => { live = false; };
+    return () => { live = false; current.current = undefined; };
   }, [attempt]);
-  return { ep, view, setView, error };
+  return { ep, view, setView, error, current };
 }
 
 /** The account alone, for Settings › Account: signing in is for teams as well as 4G, so it must
@@ -242,7 +273,8 @@ function useCountdown(code: Code | undefined, expire: () => void) {
 /** Everything Settings › Devices shows and does. */
 export function useDevices(): [DevicesState, DevicesActions] {
   const [attempt, setAttempt] = useState(0);
-  const { ep, view, setView, error } = useGateway(attempt);
+  const { ep, view, setView, error, current } = useGateway(attempt);
+  const [focusSignIn, setFocusSignIn] = useState(false);
   const [code, setCode] = useState<Code>();
   const [ended, setEnded] = useState<DevicesState["ended"]>();
   const [paired, setPaired] = useState<string>();
@@ -250,6 +282,12 @@ export function useDevices(): [DevicesState, DevicesActions] {
   const [busy, setBusy] = useState(false);
   const [revoking, setRevoking] = useState<Device>();
   const left = useCountdown(code, useCallback(() => { setCode(undefined); setEnded("expired"); }, []));
+
+  // A dismissed dialog must not reopen when sign-in succeeds or the reach changes.
+  useEffect(() => {
+    if (ended && view && cannotPair(view)) setEnded(undefined);
+    if (focusSignIn && !busy) setFocusSignIn(false);
+  }, [ended, view, focusSignIn, busy]);
 
   // A device the code did not know about is the phone that just redeemed it.
   useEffect(() => {
@@ -274,17 +312,28 @@ export function useDevices(): [DevicesState, DevicesActions] {
 
   const run = useCallback(async (work: (ep: Endpoint) => Promise<void>, failure: (reason: string) => string) => {
     if (!ep) return;
-    setBusy(true); setFailed(undefined);
-    try { await work(ep); } catch (e) { setFailed(failure(message(e))); } finally { setBusy(false); }
-  }, [ep]);
+    setBusy(true); setFailed(undefined); setFocusSignIn(false);
+    try { await work(ep); } catch (e) {
+      if (sameGateway(current.current, ep)) setFailed(failure(message(e)));
+    } finally { setBusy(false); }
+  }, [ep, current]);
 
   const actions: DevicesActions = {
     retry: () => setAttempt((n) => n + 1),
     setReach: (reach) => void run(async (ep) => setView(await post<GatewayView>(ep, "/api/reach", { reach })), (r) => r),
     pair: () => void run(async (ep) => {
       setEnded(undefined); setPaired(undefined);
-      const begun = await post<Begun>(ep, "/api/pair/begin");
-      setCode({ ...begun, until: Date.now() + begun.expires_in * SECOND, known: view?.devices.map((d) => d.id) ?? [] });
+      if (!view) return;
+      const result = await beginPairing(ep, view, () => current.current);
+      if (!result) return;
+      if (result.refresh) {
+        const next = result.refresh;
+        setView((latest) => latest && latest.version > next.version ? latest : next);
+        setFocusSignIn(true);
+        return;
+      }
+      const { begun } = result;
+      setCode({ ...begun, until: Date.now() + begun.expires_in * SECOND, known: view.devices.map((d) => d.id) });
     }, (r) => r),
     cancel: () => {
       const showing = code;
@@ -303,5 +352,5 @@ export function useDevices(): [DevicesState, DevicesActions] {
       void run(async (ep) => setView(await del<GatewayView>(ep, `/api/pair/devices/${device.id}`)), (r) => `Couldn’t revoke ${device.name}. ${r} It still has access.`);
     },
   };
-  return [{ view, error, failed, code, ended, paired, busy, left, revoking }, actions];
+  return [{ view, error, failed, focusSignIn, code, ended, paired, busy, left, revoking }, actions];
 }

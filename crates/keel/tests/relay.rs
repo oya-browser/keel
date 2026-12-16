@@ -1083,8 +1083,10 @@ async fn with_nobody_signed_in_the_relay_is_told_once_and_nothing_is_relayed() {
     let view = json(&app(&g, "GET", "/api/gateway".into(), "").await.1);
     assert_eq!(view["account"]["state"], "signed-out");
     let (status, body) = app(&g, "POST", "/api/pair/begin".into(), "").await;
-    assert_eq!(status, 503);
-    assert!(body.contains("Sign in to Oya"), "{body}");
+    assert_eq!(status, 422);
+    assert_eq!(body, "Sign in to Oya to use 4G.");
+    let view = json(&app(&g, "GET", "/api/gateway".into(), "").await.1);
+    assert_eq!(view["pending"], false);
     until("the relay was told", || {
         !state.lock().unwrap().accounts.is_empty()
     })
@@ -1151,6 +1153,33 @@ async fn account_until(g: &Gateway, wanted: &str) -> serde_json::Value {
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+}
+
+/// A revoked sign-in can still look valid locally. Dropping the last pending code must not
+/// forget the refusal, and a fresh sign-in as the same person must allow another try.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_relay_sign_in_refusal_survives_idle_until_signed_in_again() {
+    let (state, addr) = relay().await;
+    let g = gateway_as("relay", Some(addr), None, &oya(None).await);
+    let sign_in = async || {
+        let (status, _) = app(&g, "POST", "/api/account/sign-in".into(), "").await;
+        assert_eq!(status, 200);
+        assert_eq!(account_until(&g, "signed-in").await["email"], "@person");
+    };
+    sign_in().await;
+    state.lock().unwrap().refuse = Some("signed-out");
+    let (status, body) = app(&g, "POST", "/api/pair/begin".into(), "").await;
+    assert_eq!(status, 422);
+    assert_eq!(body, "Sign in to Oya to use 4G.");
+    until_state(&g, "idle").await;
+    let view = json(&app(&g, "GET", "/api/gateway".into(), "").await.1);
+    assert_eq!(view["pending"], false);
+    assert_eq!(view["relay_sign_in_required"], true);
+    state.lock().unwrap().refuse = None;
+    sign_in().await;
+    let view = json(&app(&g, "GET", "/api/gateway".into(), "").await.1);
+    assert_eq!(view["relay_sign_in_required"], false);
+    begin(&g).await;
 }
 
 /// Sign in as the app does it: the browser goes to oyafactory.com and comes back, the code is

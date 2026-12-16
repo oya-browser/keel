@@ -1,6 +1,6 @@
 // Settings › Devices: choose how phones reach this computer, pair one by QR code, revoke one.
 // The phone gets everything the window has, so every sentence here says what is being granted.
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Banner, Dialog } from "../kit";
 import { accountLine, cannotPair, clock, mustPairAgain, pairedOn, relayLine, spaced, statusLine, useDevices, type AccountAction, type Code, type Device, type DevicesActions, type DevicesState, type GatewayView, type Reach } from "../../devices";
 import "../BrowserPreference.css";
@@ -30,7 +30,7 @@ export function DevicesView({ state, actions }: { state: DevicesState; actions: 
     {!view && !state.error && <p className="muted">Checking…</p>}
     {view && !state.error && <Reachable view={view} state={state} actions={actions} />}
     {state.code && <PairingDialog code={state.code} left={state.left} cancel={actions.cancel} />}
-    {state.ended && <EndedDialog how={state.ended} again={actions.pair} close={actions.cancel} />}
+    {state.ended && view && !cannotPair(view) && <EndedDialog how={state.ended} again={actions.pair} close={actions.cancel} />}
     {view && !state.error && <Confirming view={view} state={state} actions={actions} />}
     {state.revoking && view && <RevokeDialog device={state.revoking} last={view.devices.length === 1} actions={actions} />}
   </section>;
@@ -78,6 +78,10 @@ function Reachable({ view, state, actions }: { view: GatewayView; state: Devices
 
 /** The Oya Factory account 4G is paid through: one sentence, and what can be done about it. */
 function AccountRow({ view, state, actions }: { view: GatewayView; state: DevicesState; actions: DevicesActions }) {
+  const signIn = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (state.focusSignIn && !state.busy) signIn.current?.focus();
+  }, [state.focusSignIn, state.busy]);
   const line = accountLine(view);
   if (!line) return null;
   const BUTTONS: Record<AccountAction, { label: string; run: () => void; className?: string }> = {
@@ -89,7 +93,7 @@ function AccountRow({ view, state, actions }: { view: GatewayView; state: Device
   };
   return <div className="pair-row account-row">
     {line.tone === "muted" ? <span className="muted device-name" title={line.text}>{line.text}</span> : <Banner tone={line.tone}>{line.text}</Banner>}
-    {line.actions.map((action) => <button key={action} className={BUTTONS[action].className} disabled={state.busy} onClick={BUTTONS[action].run}>{BUTTONS[action].label}</button>)}
+    {line.actions.map((action) => <button key={action} ref={action === "sign-in" ? signIn : undefined} className={BUTTONS[action].className} disabled={state.busy} onClick={BUTTONS[action].run}>{BUTTONS[action].label}</button>)}
   </div>;
 }
 
