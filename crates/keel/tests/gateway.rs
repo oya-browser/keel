@@ -304,10 +304,15 @@ fn loopback_without_the_app_token_cannot_begin_or_list() {
     }
     let (status, body) = app(&g, "GET", "/api/gateway", "");
     assert_eq!(status, 200);
-    assert_eq!(json(&body)["reach"], "lan");
+    let view = json(&body);
+    assert_eq!(view["reach"], "lan");
+    assert_eq!(view["pending"], false);
+    assert_eq!(view["devices"], serde_json::json!([]));
+    assert_eq!(view.get("listening"), Some(&serde_json::Value::Null));
     assert!(
         !listening(g.outer),
-        "listening with nothing paired and no code"
+        "{} is listening with nothing paired and no code",
+        g.outer
     );
 }
 

@@ -5,6 +5,7 @@ All notable changes to Keel are recorded here. Format follows Keep a Changelog.
 ## [Unreleased]
 
 ### Changed
+- Fixed a race that could make one gateway test mistake another test’s open port for its own when the runs used different temporary folders.
 - Kept the update dialog’s four actions on one row at desktop widths and added a summary of changes for each new version. Skipping an update now cancels a scheduled relaunch.
 - Fixed the Claude command-line checks in temporary folders with spaces. They now verify individual arguments and report failed launches directly.
 - Changed signed-out 4G pairing to show one GitHub sign-in prompt and block new codes until sign-in succeeds. Kept connection failures visible and reportable.

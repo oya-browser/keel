@@ -1,4 +1,4 @@
-//! Ports for gateways under test, reserved so that nothing else takes them.
+//! Coordinate gateway and relay test ports across processes, including separate temp directories.
 //!
 //! "Bind to port 0, read the number, let go" hands back a port the system gives to the next
 //! thing that asks, and these suites run side by side with themselves: the project's gate, a
@@ -6,43 +6,61 @@
 //! lost its port between being given it and binding it, or — worse — a test read another
 //! run's listener as its own gateway's and failed an assertion about a port it never opened.
 //!
-//! So a port here is held, not guessed: taken from below the system's ephemeral range (nothing
-//! is ever *assigned* one), and locked with a file for the life of this process, which every
-//! other run of these tests respects.
+//! Hold the matching loopback UDP port as a reservation for the life of the test process.
+//! The gateway can still open and close TCP itself, so the tests observe its real listener.
 
-use std::fs::File;
+use std::net::{Ipv4Addr, TcpListener, UdpSocket};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU16, Ordering};
 
+// Stay below the usual ephemeral port ranges on Linux, macOS and Windows.
 const FIRST: u16 = 20_000;
-const SPAN: u16 = 20_000;
+const SPAN: u16 = 10_000;
+const PROCESS_STRIDE: u32 = 7919;
 
-/// The locks this process holds; released by the system when it exits, however it exits.
-static HELD: Mutex<Vec<File>> = Mutex::new(Vec::new());
+static HELD: Mutex<Vec<UdpSocket>> = Mutex::new(Vec::new());
 static NEXT: AtomicU16 = AtomicU16::new(0);
 
-/// A port no other test, in this process or another, has been given.
+/// Reserve before probing TCP so competing fixtures cannot both pass the availability check.
+fn reserve(port: u16) -> std::io::Result<UdpSocket> {
+    let addr = (Ipv4Addr::LOCALHOST, port);
+    let reservation = UdpSocket::bind(addr)?;
+    TcpListener::bind(addr)?;
+    Ok(reservation)
+}
+
+/// Give each cooperating fixture its own port even while its TCP listener is closed.
 pub fn free_port() -> u16 {
-    let folder = std::env::temp_dir().join("keel-test-ports");
-    std::fs::create_dir_all(&folder).expect("a folder for port locks");
-    // Start somewhere of this process's own, so runs do not all contend for the same few.
-    let start = (std::process::id().wrapping_mul(7919) % u32::from(SPAN)) as u16;
-    loop {
-        let offset = start.wrapping_add(NEXT.fetch_add(1, Ordering::Relaxed)) % SPAN;
-        let port = FIRST + offset;
-        let Ok(lock) = File::create(folder.join(format!("{port}.lock"))) else {
+    let start = (std::process::id().wrapping_mul(PROCESS_STRIDE) % u32::from(SPAN)) as u16;
+    let next = NEXT.fetch_add(1, Ordering::Relaxed) % SPAN;
+    for offset in 0..SPAN {
+        let port = FIRST + (start + next + offset) % SPAN;
+        let Ok(reservation) = reserve(port) else {
             continue;
         };
-        if lock.try_lock().is_err() {
-            continue;
-        }
-        if std::net::TcpListener::bind(("127.0.0.1", port)).is_err() {
-            continue;
-        }
-        HELD.lock().unwrap_or_else(|e| e.into_inner()).push(lock);
+        HELD.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(reservation);
         if std::env::var_os("KEEL_TEST_PORTS").is_some() {
             eprintln!("PORT {port} pid {}", std::process::id());
         }
         return port;
     }
+    panic!(
+        "no available gateway test port in {FIRST}..{}",
+        FIRST + SPAN
+    );
+}
+
+#[test]
+fn a_reserved_port_excludes_other_fixtures_but_allows_the_gateway_to_bind_tcp() {
+    let port = free_port();
+    assert!(reserve(port).is_err());
+    let _gateway = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).expect("TCP remains available");
+}
+
+#[test]
+fn an_existing_tcp_listener_prevents_a_reservation() {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    assert!(reserve(listener.local_addr().unwrap().port()).is_err());
 }
