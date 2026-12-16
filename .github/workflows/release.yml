@@ -35,7 +35,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
-      current: ${{ steps.newest.outputs.current }}
+      current: ${{ steps.feed.outputs.draft }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # An updater never offers a version that is not higher than the installed one, so a tag
@@ -57,13 +57,21 @@ jobs:
           if [ "$newest" = "$GITHUB_REF_NAME" ]; then echo current=true >> "$GITHUB_OUTPUT"
           else echo "superseded by $newest: skipping" >&2; echo current=false >> "$GITHUB_OUTPUT"; fi
       - name: Open a draft release on the feed
+        id: feed
         if: steps.newest.outputs.current == 'true'
         env:
           GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
         run: |
-          gh release view "$GITHUB_REF_NAME" -R "$FEED" >/dev/null 2>&1 \
-          || gh release create "$GITHUB_REF_NAME" -R "$FEED" --draft --title "Oya Factory ${GITHUB_REF_NAME#v}" \
-               --notes "Signed and notarised. Installed copies are offered the update."
+          if ! draft="$(gh release view "$GITHUB_REF_NAME" -R "$FEED" --json isDraft --jq .isDraft)"; then
+            gh release create "$GITHUB_REF_NAME" -R "$FEED" --draft --title "Oya Factory ${GITHUB_REF_NAME#v}" \
+              --notes "Signed and notarised. Installed copies are offered the update."
+            draft=true
+          fi
+          if [ "$draft" = false ]; then
+            echo "Already published. Skipping rebuilds. Retry the publish job alone to repair the mirror."
+          fi
+          [[ "$draft" = true || "$draft" = false ]] || exit 1
+          echo "draft=$draft" >> "$GITHUB_OUTPUT"
 
   # The compile, once per architecture on two runners at the same time. It was one job that built
   # the daemon twice and then the shell twice, one after the other, and that was most of the
@@ -121,7 +129,7 @@ jobs:
           mkdir -p parts
           cp desktop/src-tauri/binaries/keel-${{ matrix.triple }} parts/part-keel-${{ matrix.triple }}
           cp desktop/src-tauri/target/${{ matrix.triple }}/release/keel-desktop parts/part-keel-desktop-${{ matrix.triple }}
-          gh release upload "$GITHUB_REF_NAME" parts/* -R "$FEED" --clobber
+          bash packaging/upload_draft.sh parts/*
 
   macos:
     needs: [draft, macos-build]
@@ -250,7 +258,7 @@ jobs:
           GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
         run: |
           cp out/OyaFactory.dmg out/Keel.dmg
-          gh release upload "$GITHUB_REF_NAME" out/* -R "$FEED" --clobber
+          bash packaging/upload_draft.sh out/*
 
       # Last, so a run of this job again after a failure still finds them; a release is never
       # published with them, because `publish` waits for this job to succeed.
@@ -318,7 +326,7 @@ jobs:
           cp "$nsis"/*-setup.exe.sig out/OyaFactory-setup.exe.sig
           # The old name too: `latest/download/Keel-setup.exe` is in posted PR comments and old links.
           cp out/OyaFactory-setup.exe out/Keel-setup.exe
-          gh release upload "$GITHUB_REF_NAME" out/* -R "$FEED" --clobber
+          bash packaging/upload_draft.sh out/*
 
   # The CLI the review action downloads. 22.04 rather than latest, so the glibc it links against
   # is one every GitHub-hosted runner still has. No GTK: nothing in `keel` draws a window now.
@@ -346,7 +354,7 @@ jobs:
           mkdir -p out
           ./target/release/keel review-pr --help >/dev/null
           tar -czf out/keel-linux-x64.tar.gz -C target/release keel
-          gh release upload "$GITHUB_REF_NAME" out/keel-linux-x64.tar.gz -R "$FEED" --clobber
+          bash packaging/upload_draft.sh out/keel-linux-x64.tar.gz
 
   # The desktop app for Linux: an AppImage (which updates itself), a .deb and an .rpm from one
   # build. 22.04 for the same reason as the CLI: its glibc is the floor every current
@@ -423,7 +431,7 @@ jobs:
           cp "$bundle"/appimage/*.AppImage.sig out/OyaFactory.AppImage.sig
           cp "$bundle"/deb/*.deb out/OyaFactory.deb
           cp "$bundle"/rpm/*.rpm out/OyaFactory.rpm
-          gh release upload "$GITHUB_REF_NAME" out/* -R "$FEED" --clobber
+          bash packaging/upload_draft.sh out/*
 
   publish:
     needs: [macos, windows, linux-cli, linux]
@@ -448,6 +456,34 @@ jobs:
         run: |
           newest="$(git ls-remote --tags --refs origin 'v*' | sed 's|.*refs/tags/||' | sort -V | tail -1)"
           [ "$newest" = "$GITHUB_REF_NAME" ] || { echo "superseded by $newest: left as a draft" >&2; exit 1; }
+      # A superseded tag can still be a draft. Compare with the desktop feed's last public
+      # release so the dialog includes changes that never made it into an installer.
+      - name: Collect changes for the update dialog
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+        run: |
+          # On a rerun after publication, preserve the notes already shown for this version.
+          # A missing or invalid published manifest must stop the run before --clobber.
+          draft="$(gh release view "$GITHUB_REF_NAME" -R "$FEED" --json isDraft --jq .isDraft)"
+          if [ "$draft" = false ]; then
+            manifest="$RUNNER_TEMP/published.json"
+            gh release download "$GITHUB_REF_NAME" -R "$FEED" --pattern latest.json --output "$manifest"
+            jq -er --arg v "${GITHUB_REF_NAME#v}" 'select(.version == $v) | .notes | select(type == "string")' \
+              "$manifest" > "$RUNNER_TEMP/update-notes.txt"
+            exit 0
+          fi
+          [ "$draft" = true ] || exit 1
+          previous="$(gh release view -R "$FEED" --json tagName --jq .tagName || true)"
+          baseline="$RUNNER_TEMP/previous-changelog.md"
+          if [[ "$previous" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$previous" != "$GITHUB_REF_NAME" ]] &&
+             git fetch --no-tags --depth=1 origin "refs/tags/$previous" &&
+             git show FETCH_HEAD:CHANGELOG.md > "$baseline"; then
+            echo "Comparing changes with $previous"
+          else
+            echo "::warning::No previous changelog available. Using only versioned notes."
+            : > "$baseline"
+          fi
+          python3 packaging/update_notes.py "${GITHUB_REF_NAME#v}" "$baseline" > "$RUNNER_TEMP/update-notes.txt"
       # The manifest the Tauri updater reads (tauri.conf.json `plugins.updater.endpoints`): one
       # entry per platform, each the archive's URL and its signature's text.
       - name: Write latest.json
@@ -461,9 +497,10 @@ jobs:
           win="$(cat OyaFactory-setup.exe.sig)"
           linux=""; [ -f OyaFactory.AppImage.sig ] && linux="$(cat OyaFactory.AppImage.sig)"
           jq -n --arg v "${GITHUB_REF_NAME#v}" --arg date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --arg notes "$(cat "$RUNNER_TEMP/update-notes.txt")" \
             --arg mac "$mac" --arg win "$win" --arg linux "$linux" --arg base "$base" '{
               version: $v,
-              notes: "See the release on GitHub.",
+              notes: $notes,
               pub_date: $date,
               platforms: {
                 "darwin-aarch64": { signature: $mac, url: ($base + "/OyaFactory.app.tar.gz") },

@@ -148,6 +148,16 @@ export function watchForUpdates() {
 
 export const SKIP = "keel.update.skip";
 
+/** A skipped download must never relaunch on its own, even if storage is unavailable. */
+export function skipVersion(version: string): void {
+  stopWaiting();
+  try {
+    localStorage.setItem(SKIP, version);
+  } catch {
+    // Dismissing the dialog still covers this launch.
+  }
+}
+
 /// The version the person chose to skip: it is not offered again on its own, only from the button.
 export function skipped(): string | null {
   try {

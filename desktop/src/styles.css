@@ -2278,30 +2278,65 @@ h3 {
   flex-direction: row-reverse;
   gap: 8px;
 }
-/* The update offer: release notes in a scrolling box, and Skip on the far left as on a Mac. */
-.update-notes {
-  margin: 0 0 16px;
-  max-height: 200px;
-  overflow: auto;
-  padding: 10px 12px;
-  border-radius: var(--r-md);
-  background: var(--well);
-  font: 400 var(--t-small) / 1.5 var(--font);
-  color: var(--dim);
-  white-space: pre-wrap;
+/* Keep the four choices together at the desktop minimum. The first action in the DOM
+   keeps keyboard focus, and sits at the right edge of the desktop row. */
+.dialog:has(> .update-prompt) {
+  width: min(42rem, calc(100vw - 2rem));
+  padding: 1.5rem;
+}
+.dialog:has(> .update-prompt) h2 {
+  font-size: 1.375rem;
+  line-height: 1.2;
+  margin-bottom: 1rem;
+}
+.dialog .update-prompt,
+.dialog .update-prompt p {
+  font: 400 1rem/1.5 var(--font);
   overflow-wrap: anywhere;
 }
-.dialog .actions .update-skip {
-  margin-right: auto;
+.update-notes {
+  max-height: min(12rem, 35dvh);
+  overflow: auto;
+  padding: 1rem;
+  border-radius: var(--r-md);
+  background: var(--well);
 }
-/* The answers on one row where they fit, as a Mac's update sheet has them. With a lane working
-   there are four, which do not: the row wraps rather than running out of the dialog. */
-.dialog:has(.update-prompt) {
-  width: min(560px, 100%);
+.update-notes h3 {
+  margin: 0 0 .5rem;
+  font: 600 1rem/1.5 var(--font);
 }
-.update-prompt .actions {
-  flex-wrap: wrap;
-  white-space: nowrap;
+.update-notes ul { margin: 0; padding-left: 1.25rem; }
+.update-notes li + li { margin-top: .375rem; }
+.update-notes div { white-space: pre-wrap; }
+.dialog .update-prompt .actions {
+  gap: .5rem;
+  margin-top: 1.5rem;
+}
+.dialog .update-prompt .actions button {
+  height: auto;
+  min-height: 2.25rem;
+  min-width: 0;
+  padding: .375rem .625rem;
+  font-size: .875rem;
+  white-space: normal;
+  justify-content: center;
+  border-color: var(--control-edge);
+}
+.dialog .update-prompt .update-skip { margin-right: auto; }
+@media (width < 40rem) {
+  .dialog:has(> .update-prompt) { padding: 1rem; }
+  .dialog .update-prompt .actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .dialog .update-prompt .update-skip { margin-right: 0; }
+  .update-prompt .actions button:first-child:nth-last-child(3) { grid-column: 1 / -1; }
+}
+@media (width < 24rem) {
+  .dialog .update-prompt .actions { grid-template-columns: minmax(0, 1fr); }
+}
+@media (pointer: coarse) {
+  .dialog .update-prompt .actions button { min-height: 2.75rem; }
 }
 .lane-row {
   position: relative;

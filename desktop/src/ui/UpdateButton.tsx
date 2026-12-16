@@ -4,7 +4,7 @@
 // to be the button alone, and a faint word in the corner was an update nobody saw.
 import { useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { DOWNLOAD_PAGE, installWhenIdle, offers, restart, SKIP, skipped, stopWaiting, useUpdate } from "../update";
+import { DOWNLOAD_PAGE, installWhenIdle, offers, restart, skipped, skipVersion, stopWaiting, useUpdate } from "../update";
 import { useStore } from "../store";
 import { working } from "../activity";
 import { Dialog } from "./kit";
@@ -36,11 +36,7 @@ export function UpdateButton() {
         {u.waiting ? "Updates when lanes finish" : "Update now"}
       </button>
       {shown && <UpdatePrompt version={u.version} notes={u.notes} waiting={!!u.waiting} onLater={close} onSkip={() => {
-        try {
-          localStorage.setItem(SKIP, u.version);
-        } catch {
-          /* skipped for this launch at least */
-        }
+        skipVersion(u.version);
         close();
       }} />}
     </>
@@ -50,6 +46,23 @@ export function UpdateButton() {
 /** How many lanes a relaunch would interrupt right now. */
 const busyLanes = () => Object.values(useStore.getState().lanes).filter(working).length;
 
+/** Older manifests contain only a placeholder. Keep their link pinned to the downloaded
+ *  version, and treat all text from the feed as plain text. */
+function ReleaseNotes({ version, notes }: { version: string; notes?: string }) {
+  const text = notes?.trim();
+  if (!text || text === "See the release on GitHub.") {
+    const tag = `v${version}`;
+    return <a href={`https://github.com/oya-browser/keel-releases/releases/tag/${encodeURIComponent(tag)}`}>View release {tag} on GitHub</a>;
+  }
+  const changes = text.split(/\r?\n/).filter((line) => line.trim());
+  return <section className="update-notes" aria-label="What’s new" tabIndex={0}>
+    <h3>What’s new</h3>
+    {changes.every((line) => /^[•-]\s+/.test(line))
+      ? <ul>{changes.map((line, index) => <li key={index}>{line.replace(/^[•-]\s+/, "")}</li>)}</ul>
+      : <div>{text}</div>}
+  </section>;
+}
+
 /// The dialog itself: what is new, what a relaunch would stop, and the answers. With a lane
 /// working, the first answer waits for it: an update is never a reason to lose a turn.
 function UpdatePrompt({ version, notes, waiting, onLater, onSkip }: { version: string; notes?: string; waiting: boolean; onLater: () => void; onSkip: () => void }) {
@@ -57,15 +70,11 @@ function UpdatePrompt({ version, notes, waiting, onLater, onSkip }: { version: s
   const lanes = `${busy} lane${busy === 1 ? "" : "s"}`;
   const wait = () => (installWhenIdle(busyLanes, useStore.subscribe), onLater());
   return (
-    <Dialog title="A new version of Oya Factory is available" onClose={onLater}>
+    <Dialog title={`Oya Factory ${version} is ready to install`} onClose={onLater}>
       <div className="update-prompt">
-        <p>
-          Oya Factory {version} is downloaded and ready to install.
-          {waiting
-            ? ` It relaunches on its own once ${busy ? `the ${lanes} still working finish` : "every lane is idle"}.`
-            : busy > 0 && ` ${lanes} ${busy === 1 ? "is" : "are"} working — a turn, its checks or a background command — and relaunching now stops ${busy === 1 ? "it" : "them"}. Conversations come back after the relaunch; the work in flight does not.`}
-        </p>
-        {notes?.trim() && <pre className="update-notes">{notes.trim()}</pre>}
+        {waiting && <p>Oya Factory will relaunch automatically once every lane is idle.</p>}
+        {busy > 0 && <p>{lanes} {busy === 1 ? "is" : "are"} working. Relaunching now stops active turns, checks and background commands. Your conversations will reopen, but interrupted work won’t resume.</p>}
+        <ReleaseNotes version={version} notes={notes} />
         <div className="actions">
           {waiting ? <button onClick={() => (stopWaiting(), onLater())}>Don’t Wait</button>
             : busy > 0 ? <button className="primary" onClick={wait}>Install When Lanes Finish</button>

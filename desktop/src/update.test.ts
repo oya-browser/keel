@@ -102,6 +102,36 @@ it("installing when lanes finish waits for every lane to stay idle, and never in
   }
 });
 
+it.each([
+  { phase: "busy", busy: 1, blocked: false },
+  { phase: "counting down with storage blocked", busy: 0, blocked: true },
+])("skipping while $phase cancels automatic installation but allows manual restart", async ({ busy, blocked }) => {
+  vi.useFakeTimers();
+  const setItem = vi.fn(() => { if (blocked) throw new Error("Storage disabled"); });
+  vi.stubGlobal("localStorage", { setItem });
+  try {
+    const install = vi.fn(async () => {});
+    const unsubscribe = vi.fn();
+    const version = "9.0.0";
+    mocks.check.mockResolvedValue({ version, download: vi.fn(), install });
+    const update = await import("./update");
+    await update.check();
+    update.installWhenIdle(() => busy, () => unsubscribe);
+    update.skipVersion(version);
+    expect(setItem).toHaveBeenCalledWith(update.SKIP, version);
+    expect(unsubscribe).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(update.QUIET_MS * 2);
+    expect(install).not.toHaveBeenCalled();
+    expect(mocks.relaunch).not.toHaveBeenCalled();
+    await update.restart();
+    expect(install).toHaveBeenCalledTimes(1);
+    expect(mocks.relaunch).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  }
+});
+
 it("don't wait leaves the update downloaded and offered", async () => {
   vi.useFakeTimers();
   try {
