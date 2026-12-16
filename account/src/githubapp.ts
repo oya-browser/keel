@@ -100,6 +100,9 @@ export async function check(env: Env, installation: number, repo: string, sha: s
         title: "Not pushed through Oya Factory",
         summary:
           "This repository takes changes made in Oya Factory only, and this commit wasn't pushed by it.\n\n" +
+          "Need Oya Factory? [Download for macOS](https://github.com/oya-browser/keel-releases/releases/latest/download/OyaFactory.dmg), " +
+          "[download for Windows](https://github.com/oya-browser/keel-releases/releases/latest/download/OyaFactory-setup.exe), " +
+          "or [follow the Linux installation guide](https://oyafactory.com/linux/).\n\n" +
           "To fix it: open the branch in Oya Factory and push from there (Create pull request, or Push on an open one). " +
           "Not on the team yet? Ask the admin for an invitation, then in Oya Factory open Settings › Teams and enter the code.",
       };

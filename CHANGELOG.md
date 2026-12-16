@@ -5,6 +5,7 @@ All notable changes to Keel are recorded here. Format follows Keep a Changelog.
 ## [Unreleased]
 
 ### Changed
+- Added macOS, Windows and Linux installation links to failed Oya Factory checks on GitHub so contributors can install the app before pushing again.
 - Kept the bundled script name, line and column in uncaught desktop error reports so developers can locate failures while private paths and quoted text stay hidden.
 - Fixed a race that could make one gateway test mistake another test’s open port for its own when the runs used different temporary folders.
 - Kept the update dialog’s four actions on one row at desktop widths and added a summary of changes for each new version. Skipping an update now cancels a scheduled relaunch.
