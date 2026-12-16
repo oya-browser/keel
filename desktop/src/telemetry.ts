@@ -4,6 +4,21 @@
 import { invoke } from "@tauri-apps/api/core";
 
 type Props = Record<string, string | number | boolean | undefined>;
+type BundleLocation = { asset: string; line: number; column: number };
+const PACKAGED_ORIGINS = new Set(["tauri://localhost", "http://tauri.localhost", "https://tauri.localhost"]);
+
+/** Strip the origin before IPC. The shell verifies the remaining name against this build. */
+function bundleLocation(event: ErrorEvent): BundleLocation | undefined {
+  const { protocol, host } = window.location;
+  const origin = `${protocol}//${host}`;
+  const prefix = `${origin}/assets/`;
+  if (!PACKAGED_ORIGINS.has(origin) || typeof event.filename !== "string" || !event.filename.startsWith(prefix)) return;
+  const asset = event.filename.slice(prefix.length);
+  if (!/^[\w-]+(?:\.[\w-]+)*\.js$/.test(asset)) return;
+  const { lineno: line, colno: column } = event;
+  if (![line, column].every((n) => Number.isSafeInteger(n) && n > 0)) return;
+  return { asset, line, column };
+}
 
 export interface TelemetryStatus { crashes: boolean; usage: boolean; sentry: boolean; posthog: boolean }
 
@@ -15,10 +30,10 @@ export function track(event: string, props: Props = {}): void {
 }
 
 /** An error or warning (Sentry). The shell redacts the message and stack before sending. */
-export function report(error: unknown, tags: Props = {}, level: "error" | "warning" = "error"): void {
+export function report(error: unknown, tags: Props = {}, level: "error" | "warning" = "error", location?: BundleLocation): void {
   const e = error instanceof Error ? error : undefined;
   const message = e ? `${e.name}: ${e.message}` : String(error);
-  void invoke("telemetry_report", { level, message, stack: e?.stack ?? null, tags: clean(tags) }).catch(() => {});
+  void invoke("telemetry_report", { level, message, stack: e?.stack ?? null, tags: clean(tags), location }).catch(() => {});
 }
 
 export const telemetryStatus = () => invoke<TelemetryStatus>("telemetry_status");
@@ -40,13 +55,13 @@ export function worthReporting(error: unknown): boolean {
 /** Every uncaught error and unhandled rejection in the page, once per distinct message per session. */
 export function watchErrors(): void {
   const sent = new Set<string>();
-  const once = (error: unknown, kind: string) => {
+  const once = (error: unknown, kind: string, source?: ErrorEvent) => {
     const key = error instanceof Error ? error.message : String(error);
     if (!worthReporting(error) || sent.has(key) || sent.size > 50) return;
     sent.add(key);
-    report(error, { kind });
+    report(error, { kind }, "error", source && bundleLocation(source));
   };
-  window.addEventListener("error", (e) => once(e.error ?? e.message, "uncaught"));
+  window.addEventListener("error", (e) => once(e.error ?? e.message, "uncaught", e));
   window.addEventListener("unhandledrejection", (e) => once(e.reason, "unhandled-rejection"));
 }
 

@@ -9,6 +9,8 @@
 //! `option_env!`: a build without them — every developer's — reports nothing. Never a prompt, a
 //! path or a repository name: events are verbs and counts, and every message goes through `redact`.
 
+mod location;
+
 use std::path::PathBuf;
 use std::sync::Mutex;
 
@@ -314,6 +316,11 @@ pub fn telemetry_set(crashes: bool, usage: bool, t: tauri::State<'_, Telemetry>)
     telemetry_status(t)
 }
 
+/// Never inspect the page's diagnostic details when the person opted out or the build is offline.
+fn reports_crashes(enabled: bool, dsn: Option<&'static str>) -> bool {
+    enabled && configured(dsn).is_some()
+}
+
 /// An error or warning from the page: an uncaught exception, a rejected promise, a failure the
 /// person was shown. `level` is `error` or `warning`.
 #[tauri::command]
@@ -322,9 +329,11 @@ pub fn telemetry_report(
     message: String,
     stack: Option<String>,
     tags: Option<serde_json::Map<String, serde_json::Value>>,
+    location: Option<serde_json::Value>,
+    app: tauri::AppHandle,
     t: tauri::State<'_, Telemetry>,
 ) {
-    if !t.prefs().crashes || configured(SENTRY_DSN).is_none() {
+    if !reports_crashes(t.prefs().crashes, SENTRY_DSN) {
         return;
     }
     let level = if level == "error" {
@@ -343,6 +352,11 @@ pub fn telemetry_report(
             }
             if let Some(stack) = &stack {
                 scope.set_extra("stack", stack.clone().into());
+            }
+            if tags.iter().any(|(k, v)| k == "kind" && v == "uncaught") {
+                location::attach(scope, location, |key| {
+                    app.asset_resolver().iter().any(|(name, _)| name == key)
+                });
             }
         },
         || sentry::capture_message(&message, level),
