@@ -39,6 +39,12 @@ export function report(error: unknown, tags: Props = {}, level: "error" | "warni
 export const telemetryStatus = () => invoke<TelemetryStatus>("telemetry_status");
 export const setTelemetry = (crashes: boolean, usage: boolean) => invoke<TelemetryStatus>("telemetry_set", { crashes, usage });
 
+/** Desktop reporting is a separate explicit choice, including on builds without analytics keys. */
+export const activityStatus = () => invoke<boolean>("activity_status");
+
+/** Only the shell can create or discard the reporting identity and unsent days. */
+export const setActivity = (enabled: boolean) => invoke<boolean>("activity_set", { enabled });
+
 /**
  * Messages the browser raises that are not failures. A ResizeObserver whose layout settles over
  * two frames rather than one is told so as an "error" event, and nothing is lost: the observer is

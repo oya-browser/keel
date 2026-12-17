@@ -141,6 +141,7 @@ fn open_project(
     path: String,
     daemons: tauri::State<'_, Daemons>,
     telemetry: tauri::State<'_, telemetry::Telemetry>,
+    activity: tauri::State<'_, telemetry::activity::Activity>,
     gateway: tauri::State<'_, gateway::Gateway>,
 ) -> Result<Endpoint, String> {
     let gate = daemons.gate(&path);
@@ -171,7 +172,7 @@ fn open_project(
         // The daemon reports its own failures (`report_failures`) under the same switch.
         .args(telemetry.daemon_args())
         .stdin(Stdio::piped())
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(if cfg!(debug_assertions) {
             Stdio::inherit()
         } else {
@@ -218,6 +219,7 @@ fn open_project(
     }
     let open = {
         let mut all = daemons.lock();
+        activity.attach(child.stdout.take(), &mut tie, path.clone());
         all.insert(
             path,
             Daemon {
@@ -496,6 +498,7 @@ fn main() {
             use tauri::Manager;
             let telemetry = telemetry::start(app);
             app.manage(telemetry);
+            app.manage(telemetry::activity::Activity::start(app));
             gateway::watch(app.handle().clone());
             Ok(())
         })
@@ -520,6 +523,8 @@ fn main() {
             browser::browser_place,
             browser::browser_close,
             telemetry::telemetry_status,
+            telemetry::activity::activity_status,
+            telemetry::activity::activity_set,
             telemetry::telemetry_set,
             telemetry::telemetry_report,
             telemetry::telemetry_track,
@@ -532,6 +537,7 @@ fn main() {
                 use tauri::Manager;
                 // Dropping each tie is enough; this just does it before the process unwinds.
                 app.state::<Daemons>().lock().clear();
+                app.state::<telemetry::activity::Activity>().shutdown();
             }
         });
 }

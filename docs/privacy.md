@@ -15,10 +15,27 @@ can execute third-party code. Review installation commands and the tools you aut
 
 ## Crash reports and usage events
 
-### No license or usage report
+### Optional desktop activity reports
 
-Oya Factory is free and open source (MIT). It has no license meter and sends no license or usage
-report. The optional crash and product-analytics switches below are the only reporting paths.
+Oya Factory is free and open source (MIT) and has no license meter.
+**Share desktop activity with Oya** is off by default, including after an upgrade.
+It is independent of the crash and product analytics switches. You can enable it in
+**Settings → Preferences → Privacy**. The phone has no activity sender.
+
+When enabled, the desktop sends a new random installation ID, version and operating system
+to Oya at `https://oyabrowser.com/api/telemetry/keel/ping` on startup and about daily.
+Starting the next full UTC day, it sends daily counts of distinct agent tool requests such as
+commands and edits (including declined requests), summed time in supervised runs (including tool and approval waits),
+and an opaque ID for each project where a run started. Concurrent runs add together.
+Linked Git worktrees share one ID. A private, installation-specific key protects project
+identities. The key, repository names and paths, prompts, code and account details stay out of
+the reports. Oya can receive ordinary connection metadata such as the source IP address.
+
+The desktop keeps this choice, the key and up to 90 completed days of unsent totals in
+`desktop-activity.json` in its app configuration directory. Late reports can arrive after
+reconnection. Turning off this choice cancels delivery and clears the local reports and key.
+Reports already received by Oya remain. Opting back in creates a new installation ID and key.
+There is no reconstruction of activity from before consent.
 
 ### Optional crash and product analytics
 
@@ -26,7 +43,7 @@ Reporting depends on the build. `KEEL_SENTRY_DSN`, `KEEL_POSTHOG_KEY`, and `KEEL
 are explicit build inputs. Builds without reporting keys leave the corresponding SDK off.
 The build script does not borrow configuration from neighboring projects.
 
-When configured, crash reporting and usage reporting are **enabled by default**. Disable either
+When configured, Sentry crash reporting and PostHog product analytics are **enabled by default**. Disable either
 independently in **Settings → Privacy**. Turning reporting off stops future reporting through that
 switch; it does not delete reports already delivered.
 

@@ -25,6 +25,8 @@ fn main() {
         "browser_place",
         "browser_close",
         "telemetry_status",
+        "activity_status",
+        "activity_set",
         "telemetry_set",
         "telemetry_report",
         "telemetry_track",

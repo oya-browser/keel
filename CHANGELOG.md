@@ -5,6 +5,7 @@ All notable changes to Keel are recorded here. Format follows Keep a Changelog.
 ## [Unreleased]
 
 ### Changed
+- Added optional desktop activity sharing in Settings → Preferences → Privacy. It starts off and only reports daily activity from the first full UTC day after you opt in.
 - Added Open terminal on the phone for closed Claude and Codex sessions. The phone waits for the terminal to display output before accepting input.
 - Gave mobile Chat an expanding message field with an inset photo button. The microphone changes to Send or Queue when a draft is ready. Moved Stop beside the agent’s status.
 - Put Settings at the top of the phone’s Home screen. Return to the same filter and scroll position after managing the connection, voice, notifications or 4G plan.
