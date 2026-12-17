@@ -5,43 +5,29 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Card } from "./cards";
 import { shrink } from "./attach";
 import { Changes } from "./changes";
-import { laneState, readOnly, typed, waiting, type Attached, type Controller, type LaneInfo, type Open, type State } from "./controller";
+import { emptyChat, laneState, readOnly, typed, waiting, type Attached, type Controller, type LaneInfo, type Open, type State } from "./controller";
 import { STATE_WORD } from "./home";
 import { Icon, Mark, Spinner, type IconName } from "./icons";
 import { TurnView } from "./turn";
 import { MicButton, MicNote, Speaking, useMic } from "./voice";
 import { hush, unlock } from "./speak";
+import { Waiting } from "./waiting";
+import { awaitingChecks } from "./previews";
+import { hasNewActivity, type LaneView } from "./fold";
 
 /** Turns drawn at first; the rest are behind "Show earlier". */
 const RECENT_TURNS = 30;
 /** How close to the bottom still counts as being at the bottom, in pixels. */
 const NEAR_BOTTOM = 80;
-const DRAFT = "oya-factory.draft.";
 /** What a developer says to an agent most often, offered above an empty field. */
 const PROMPTS = ["Continue", "Run the checks", "Summarise what changed", "Commit this"];
 /** A thumbnail's side in device pixels: 64pt at 3x. */
 const THUMB_PX = 192;
 
-const readDraft = (lane: string) => {
-  try {
-    return localStorage.getItem(DRAFT + lane) ?? "";
-  } catch {
-    return "";
-  }
-};
-const writeDraft = (lane: string, text: string) => {
-  try {
-    if (text) localStorage.setItem(DRAFT + lane, text);
-    else localStorage.removeItem(DRAFT + lane);
-  } catch {
-    // Storage is off; the draft lasts as long as the page.
-  }
-};
-
 /** What the empty field says, by the lane's state and the connection's. It names no agent:
  *  whether words can join a running turn is the computer's to say, and it says so if not. */
 function placeholder(state: ReturnType<typeof laneState>, online: boolean): string {
-  if (!online) return "Reconnecting…";
+  if (!online) return "Write a draft";
   return state === "needs" ? "Answer the card above" : "Message";
 }
 
@@ -49,23 +35,9 @@ function placeholder(state: ReturnType<typeof laneState>, online: boolean): stri
  *  is not. With words and a turn running, Send queues them for when it ends. */
 function Go({ ready, running, open, online, send, stop }: { ready: boolean; running: boolean; open: Open; online: boolean; send(): void; stop(): void }) {
   if (open.sending) return <button class="go send" disabled aria-label="Sending"><Spinner size={18} /></button>;
+  if (!online && open.canQueue) return <button class="go send queue" disabled={!ready} onClick={send}>Queue</button>;
   if (running && !ready) return <button class="go stop" aria-label="Stop" disabled={!online} onClick={stop}><Icon name="stop" size={18} /></button>;
-  return <button class="go send" aria-label={running ? "Send when this turn ends" : "Send"} disabled={!online || !ready} onClick={send}><Icon name="up" size={18} /></button>;
-}
-
-/** The messages waiting for the running turn to end, each removable until it goes. */
-function Waiting({ open, app }: { open: Open; app: Controller }) {
-  if (!open.queued.length) return null;
-  return (
-    <ul class="queued" aria-label="Queued messages">
-      {open.queued.map((message, i) => (
-        <li key={message.id}>
-          <span class="queued-text"><b>{message.handed ? "Sent" : i === 0 ? "Next" : "Then"}</b>{message.text || (message.attachments.length === 1 ? "Picture" : "Pictures")}</span>
-          {!message.handed && <button aria-label="Remove from the queue" onClick={() => app.unqueue(message.id)}><Icon name="close" size={12} /></button>}
-        </li>
-      ))}
-    </ul>
-  );
+  return <button class="go send" aria-label={running ? "Queue message" : "Send"} disabled={!online || !ready} onClick={send}><Icon name="up" size={18} /></button>;
 }
 
 /** A picture waiting to go with the next message: what the computer holds, and a preview of it. */
@@ -78,10 +50,11 @@ function Thumb({ bytes }: { bytes: Uint8Array }) {
   useEffect(() => {
     void createImageBitmap(new Blob([bytes as BlobPart])).then((picture) => {
       const el = canvas.current;
-      if (!el) return;
+      if (!el) return picture.close();
       // Cover the square, as `object-fit: cover` would.
       const side = Math.min(picture.width, picture.height);
       el.getContext("2d")?.drawImage(picture, (picture.width - side) / 2, (picture.height - side) / 2, side, side, 0, 0, el.width, el.height);
+      picture.close();
     }, () => undefined);
   }, [bytes]);
   return <canvas ref={canvas} width={THUMB_PX} height={THUMB_PX} aria-hidden="true" />;
@@ -105,8 +78,9 @@ function Pictures({ pictures, adding, remove }: { pictures: Picture[]; adding: b
 
 /** The field, its pictures and its button. In a terminal lane the words are typed into the
  *  computer's terminal, and Stop is the key a person would press there. */
-function Composer({ open, app, online, seed }: { open: Open; app: Controller; online: boolean; seed?: { words: string; n: number } }) {
-  const [text, setText] = useState(() => readDraft(open.lane));
+function Composer({ open, app, online, chat, seed, check }: { check(): void; open: Open; app: Controller; online: boolean; chat: boolean; seed?: { words: string; n: number } }) {
+  const [text, setText] = useState(() => chat ? app.drafts.read(open.scope) : "");
+  const [unsaved, setUnsaved] = useState(false);
   const [pictures, setPictures] = useState<Picture[]>([]);
   const [adding, setAdding] = useState(false);
   const [refused, setRefused] = useState("");
@@ -114,24 +88,33 @@ function Composer({ open, app, online, seed }: { open: Open; app: Controller; on
   const picker = useRef<HTMLInputElement>(null);
   const write = (next: string) => {
     setText(next);
-    writeDraft(open.lane, next);
+    if (chat) setUnsaved(!app.drafts.write(open.scope, next));
   };
-  const mic = useMic(() => readDraft(open.lane), write);
+  const mic = useMic(() => text, write);
+  useLayoutEffect(() => {
+    const field = box.current;
+    if (!field || CSS.supports("field-sizing", "content")) return;
+    field.style.height = "auto";
+    field.style.height = `${field.scrollHeight}px`;
+  }, [text]);
   // Words offered from elsewhere in the lane land in the field, to be read and sent by hand.
   useEffect(() => {
     if (!seed) return;
-    write(seed.words);
+    write(text ? `${text}\n${seed.words}` : seed.words);
     box.current?.focus();
   }, [seed?.n]);
   const send = async () => {
     mic.abort();
     hush();
     unlock();
-    // Kept until the computer has it: a failed send leaves the words and pictures where they were.
-    if (!(await app.send(text, pictures.map(({ path, name, mime }) => ({ path, name, mime }))))) return box.current?.focus();
+    const files = pictures.map(({ path, name, mime }) => ({ path, name, mime }));
+    // A saved Chat row owns its text, including a request that might still be in flight.
+    // Terminal input has no such receipt and must wait for the terminal itself.
+    const sent = chat ? app.queue(text, files) : await app.send(text, files);
+    if (!sent || !box.current) return box.current?.focus();
     setPictures([]);
-    write("");
-    box.current?.focus();
+    if (box.current.value === text) write("");
+    box.current.focus();
   };
   const add = async (file: File | undefined) => {
     if (!file) return;
@@ -139,6 +122,7 @@ function Composer({ open, app, online, seed }: { open: Open; app: Controller; on
     setRefused("");
     try {
       const bytes = await shrink(file);
+      if (!box.current || app.store.get().open?.scope !== open.scope) return;
       const kept = await app.attach(bytes, "photo.jpg");
       if (kept) setPictures((now) => [...now, { ...kept, bytes }]);
     } catch {
@@ -147,24 +131,39 @@ function Composer({ open, app, online, seed }: { open: Open; app: Controller; on
       setAdding(false);
     }
   };
-  const ready = !adding && (!!text.trim() || pictures.length > 0);
+  const full = awaitingChecks(open.previews);
+  const ready = !adding && !full && (online || !pictures.length) && (!!text.trim() || pictures.length > 0);
+  const failure = full ? "Check the terminal and dismiss a command before sending more." :
+    open.failed ?? open.previews?.find((m) => m.unconfirmed)?.unconfirmed;
   return (
     <footer class="composer">
-      {open.failed && <p class="failure" role="alert">{open.failed}</p>}
+      {failure && <p class="failure" role="alert">{failure}{!chat && <button class="link" onClick={check}>Check terminal</button>}</p>}
+      {(open.storageFailed || unsaved) && <p class="failure" role="alert">Couldn’t save on this phone.</p>}
       {refused && <p class="failure" role="alert">{refused}</p>}
       {open.view.error && !open.view.running && <p class="failure" role="alert">{open.view.error}</p>}
       <p class="sr" role="status">{open.sending ? "Sending…" : ""}</p>
+      {chat && !text && app.drafts.legacy(open.lane) && (
+        <div class="read-error">
+          <span>Older draft found. Check this is the right chat.</span>
+          <button class="link" onClick={() => {
+            const saved = app.drafts.restore(open.scope, open.lane);
+            if (saved) { setText(saved); box.current?.focus(); }
+            else setUnsaved(true);
+          }}>Restore</button>
+        </div>
+      )}
       <Speaking />
       <MicNote mic={mic} />
-      <Waiting open={open} app={app} />
+      <Waiting open={open} app={app} online={online} chat={chat} />
       {/* With nothing typed and nothing running: the things said most often, one tap from the
           field. They fill it; the person reads and sends. */}
-      {!text && !pictures.length && !open.view.running && !waiting(open).length && (
+      {online && !text && !pictures.length && !open.view.running && !waiting(open).length && (
         <div class="prompts" role="group" aria-label="Saved prompts">
           {PROMPTS.map((words) => <button key={words} disabled={!online} onClick={() => (write(words), box.current?.focus())}>{words}</button>)}
         </div>
       )}
       <Pictures pictures={pictures} adding={adding} remove={(path) => setPictures((now) => now.filter((p) => p.path !== path))} />
+      {!online && open.canQueue && <p class="queue-note">{pictures.length ? "Reconnect to send pictures." : "Sends when this lane is open and connected."}</p>}
       <div class="compose-row">
         <button class="attach" aria-label="Attach a picture" disabled={!online || adding || open.sending} onClick={() => picker.current?.click()}><Icon name="photo" size={22} /></button>
         <MicButton mic={mic} disabled={!online || open.sending} />
@@ -176,7 +175,7 @@ function Composer({ open, app, online, seed }: { open: Open; app: Controller; on
             placeholder={mic.listening ? "Listening…" : placeholder(laneState(undefined, undefined, open), online)}
             rows={1}
             value={text}
-            disabled={!online || open.sending}
+            readOnly={open.sending}
             onInput={(e) => { if (mic.listening && (e as InputEvent).isTrusted) mic.abort(); write((e.target as HTMLTextAreaElement).value); }}
           />
           <Go ready={ready} running={open.view.running} open={open} online={online} send={() => void send()} stop={() => void app.stop()} />
@@ -187,18 +186,19 @@ function Composer({ open, app, online, seed }: { open: Open; app: Controller; on
 }
 
 /** In place of the composer on a lane running outside Oya Factory: only the computer types. */
-function Watching({ open, lane }: { open: Open; lane: LaneInfo }) {
+function Watching({ open, lane, app }: { open: Open; lane: LaneInfo; app: Controller }) {
   const where = lane.interface === "terminal" ? "Terminal lane" : "Outside Oya Factory";
   return (
     <footer class="composer">
       {open.failed && <p class="failure" role="alert">{open.failed}</p>}
+      <Waiting open={open} app={app} online={false} chat={false} />
       <p class="watching"><Icon name={lane.interface === "terminal" ? "terminal" : "laptop"} size={16} />{open.asking ? "Waiting for your answer on the computer" : `${where} · type on the computer`}</p>
     </footer>
   );
 }
 
 /** The first card waiting, docked above the composer so its buttons are never under it. */
-function Dock({ open, app }: { open: Open; app: Controller }) {
+function Dock({ open, app, online }: { open: Open; app: Controller; online: boolean }) {
   const cards = waiting(open);
   const first = cards[0];
   useEffect(() => {
@@ -208,20 +208,25 @@ function Dock({ open, app }: { open: Open; app: Controller }) {
   }, [first?.id]);
   if (!first) return null;
   return (
-    <div class="dock">
-      <Card key={first.id} card={first} answer={app.answer} send={(text) => app.send(text)} />
+    <fieldset class="dock" disabled={!online}>
+      <Card key={first.id} card={first} answer={app.answer} send={async (text) =>
+        app.store.get().open?.scope === open.scope && app.send(text)} />
       {cards.length > 1 && <p class="more">{cards.length - 1} more waiting</p>}
-    </div>
+    </fieldset>
   );
 }
 
 /** Follows the bottom only while the person is at the bottom, including when the dock, a
  *  "Show all" or the growing field makes the turns shorter without a scroll. */
-function useFollow(deps: unknown[]) {
+function useFollow(view: LaneView, tab: Tab, limit: number, cards: number) {
   const scroller = useRef<HTMLDivElement>(null);
   const atBottom = useRef(true);
+  const visible = useRef(view);
   const [behind, setBehind] = useState(false);
-  const pin = () => scroller.current && (scroller.current.scrollTop = scroller.current.scrollHeight);
+  const pin = () => {
+    const el = scroller.current;
+    if (el && !el.hidden) el.scrollTop = el.scrollHeight;
+  };
   // How far from the end the person was when they asked for earlier turns: kept, so what they
   // were reading stays under their thumb while older turns arrive above it.
   const held = useRef<number | undefined>(undefined);
@@ -229,13 +234,16 @@ function useFollow(deps: unknown[]) {
   // Before paint, so a lane opens at its end rather than being seen scrolling there.
   useLayoutEffect(() => {
     const el = scroller.current;
-    if (el && held.current !== undefined) {
+    if (!el || el.hidden) return;
+    const activity = hasNewActivity(visible.current, view);
+    visible.current = view;
+    if (held.current !== undefined) {
       el.scrollTop = el.scrollHeight - held.current;
       // Let go once the older turns have arrived (the list grew past where it was held).
       if (el.scrollHeight - held.current > 1) held.current = undefined;
     } else if (atBottom.current) pin();
-    else setBehind(true);
-  }, deps);
+    else if (activity) setBehind(true);
+  }, [view, tab, limit, cards]);
   useEffect(() => {
     const el = scroller.current;
     if (!el || typeof ResizeObserver === "undefined") return;
@@ -244,7 +252,8 @@ function useFollow(deps: unknown[]) {
     return () => sized.disconnect();
   }, []);
   const scrolled = () => {
-    const el = scroller.current!;
+    const el = scroller.current;
+    if (!el || el.hidden) return;
     atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < NEAR_BOTTOM;
     if (atBottom.current) setBehind(false);
   };
@@ -263,9 +272,15 @@ const TAB_ICON: Record<Tab, IconName> = { chat: "chat", terminal: "terminal", br
 /** The lane's views, as a switch at the bottom of the screen where a thumb is: arrow keys move
  *  between them, as on a tab list. */
 function Tabs({ tabs, tab, choose }: { tabs: [Tab, string][]; tab: Tab; choose(tab: Tab): void }) {
-  const move = (by: number) => choose(tabs[(tabs.findIndex(([id]) => id === tab) + by + tabs.length) % tabs.length][0]);
+  const move = (e: KeyboardEvent, by: number) => {
+    if (!(e.target instanceof HTMLButtonElement)) return;
+    e.preventDefault();
+    const index = (tabs.findIndex(([id]) => id === tab) + by + tabs.length) % tabs.length;
+    choose(tabs[index][0]);
+    (e.currentTarget as HTMLElement).querySelectorAll<HTMLButtonElement>('[role="tab"]')[index]?.focus();
+  };
   return (
-    <nav class="lane-tabs glass" role="tablist" aria-label="Lane views" onKeyDown={(e) => (e.key === "ArrowRight" ? move(1) : e.key === "ArrowLeft" ? move(-1) : undefined)}>
+    <nav class="lane-tabs glass" role="tablist" aria-label="Lane views" onKeyDown={(e) => (e.key === "ArrowRight" ? move(e, 1) : e.key === "ArrowLeft" ? move(e, -1) : undefined)}>
       {/* Home is always one tap away, wherever in the lane the person is: not a view of the
           lane, so it is a link beside the tabs rather than one of them. */}
       <a class="home-link" href="#home" role="link" aria-label="All lanes">
@@ -307,22 +322,52 @@ function LiveBrowser(props: { app: Controller; lane: LaneInfo; online: boolean; 
   return <Pane {...props} />;
 }
 
+const SKELETON_MS = 1000;
+
+/** Reserve a little space for history on slower opens and surface stalled reads independently
+ * of the last known conversation. Neither state takes focus away from the draft. */
+function Reading({ open, retry }: { open: Open; retry(): void }) {
+  const [slow, setSlow] = useState(false);
+  const state = open.readState;
+  useEffect(() => {
+    setSlow(false);
+    if (state !== "opening") return;
+    const timer = setTimeout(() => setSlow(true), SKELETON_MS);
+    return () => clearTimeout(timer);
+  }, [state]);
+  if (state === "live") return null;
+  if (state === "opening") return (
+    <div class="reading">
+      <p class="connecting" role="status"><Spinner />{open.view.conv.turns.length ? "Loading more messages…" : "Reading this lane…"}</p>
+      {slow && !open.view.conv.turns.length && <div class="skeleton" aria-hidden="true"><i /><i /><i /></div>}
+    </div>
+  );
+  const line = state === "unavailable" ? "This lane is unavailable" : state === "reconnecting" ? "Reconnecting to this lane…" : "Couldn’t load this lane";
+  return <div class="read-error"><span role="status">{line}</span><button class="link" onClick={retry}>Try again</button></div>;
+}
+
+/** Keep the conversation and draft mounted across tab switches. */
 export function LaneScreen({ state, app, stopped }: { state: State; app: Controller; stopped?: ComponentChildren }) {
   const open = state.open!;
-  const [earlier, setEarlier] = useState(false);
+  const [limit, setLimit] = useState(RECENT_TURNS);
   const info = state.projects?.find((p) => p.id === open.project)?.lanes.find((l) => l.id === open.lane);
   const turns = open.view.conv.turns;
-  const shown = earlier ? turns : turns.slice(-RECENT_TURNS);
+  const shown = turns.slice(-limit);
   const cards = waiting(open);
-  const { scroller, scrolled, behind, toBottom, hold } = useFollow([open.view, cards.length, earlier]);
+  const [selected, show] = useState<Tab>(open.terminal ? "terminal" : "chat");
+  const available = !!info && open.readState !== "unavailable";
+  const tab = !available || (selected === "terminal" && !typed(info)) || (selected === "browser" && !info.browser) ? "chat" : selected;
+  const { scroller, scrolled, behind, toBottom, hold } = useFollow(open.view, tab, limit, cards.length);
   const now = laneState(undefined, undefined, open);
   const terminal = !!info && typed(info);
   const watched = !!info && readOnly(info) && !terminal;
-  const away = state.status.kind === "reconnecting";
+  const away = state.status.kind !== "online";
+  const online = !away && open.readState === "live";
+  const status = away ? state.status.kind === "stopped" ? "Offline" : "Reconnecting…" :
+    open.readState === "opening" ? "Loading…" : open.readState === "reconnecting" ? "Reconnecting…" : online ? STATE_WORD[now] : "Unavailable";
   const project = state.projects?.find((p) => p.id === open.project);
   // Where this lane is: its project, and its own branch when it has one.
   const where = [info?.runs, project?.name, info?.wt].filter(Boolean).join(" · ");
-  const [tab, show] = useState<Tab>("chat");
   // Where the person has been in this lane, so Back steps through it: out of a diff, then to
   // the view they came from, and to the lanes only from the first one. It used to go straight
   // to the lanes from anywhere.
@@ -348,7 +393,12 @@ export function LaneScreen({ state, app, stopped }: { state: State; app: Control
   // Words another view put in the message field: an example request from the Browser tab.
   const [seed, setSeed] = useState<{ words: string; n: number }>();
   // A terminal lane has a terminal to look at; any lane has changes.
-  const tabs: [Tab, string][] = [["chat", "Chat"], ...(terminal ? ([["terminal", "Terminal"]] as [Tab, string][]) : []), ...(info?.browser ? ([["browser", "Browser"]] as [Tab, string][]) : []), ["changes", changed ? `Changes ${changed}` : "Changes"]];
+  const tabs: [Tab, string][] = [["chat", "Chat"]];
+  if (available) {
+    if (terminal) tabs.push(["terminal", "Terminal"]);
+    if (info.browser) tabs.push(["browser", "Browser"]);
+    tabs.push(["changes", changed ? `Changes ${changed}` : "Changes"]);
+  }
   return (
     <main class="lane">
       <header class="bar glass">
@@ -357,9 +407,9 @@ export function LaneScreen({ state, app, stopped }: { state: State; app: Control
           <Mark mark={info?.mark} />
           <div class="bar-title">
             <h1 tabIndex={-1}>{info?.title || "Lane"}</h1>
-            <p>{away ? <button class="link" onClick={app.retry}>Try now</button> : where}</p>
+            <p>{state.status.kind === "reconnecting" ? <button class="link" onClick={app.retry}>Try now</button> : where}</p>
           </div>
-          <p class={`chip ${away ? "needs" : now}`} role="status"><span class="light" />{away ? "Reconnecting…" : STATE_WORD[now]}</p>
+          <p class={`chip ${online ? now : "offline"}`} role="status"><span class="light" />{status}</p>
         </div>
       </header>
       {stopped}
@@ -368,18 +418,16 @@ export function LaneScreen({ state, app, stopped }: { state: State; app: Control
       {tab === "browser" && info && <LiveBrowser app={app} lane={info} online={!away && state.status.kind === "online"} ask={(words) => (setSeed({ words, n: Date.now() }), setTab("chat"))} />}
       {tab === "changes" && info && <Changes app={app} lane={info} counted={setChanged} onBack={(close) => (inner.current = close)} />}
       <div class="turns" ref={scroller} onScroll={scrolled} hidden={tab !== "chat"}>
-        {!open.view.loaded && <p class="connecting pad" role="status"><Spinner />Reading this lane…</p>}
-        {open.view.loaded && turns.length === 0 && <p class="dim pad">{watched ? "Nothing here yet. Start it on the computer." : "Nothing here yet. Send a message to start."}</p>}
-        {open.view.loaded && !earlier && turns.length > RECENT_TURNS && <button class="link" onClick={() => (hold(), setEarlier(true))}>Show earlier</button>}
-        {/* Everything read is drawn and the lane began before it: read further back. */}
-        {open.view.loaded && open.view.cut && (earlier || turns.length <= RECENT_TURNS) && <button class="link" onClick={() => (hold(), setEarlier(true), app.earlier())}>Show earlier</button>}
-        {/* Drawn once caught up: a replay arrives in batches, and drawing each one is a scroll. */}
-        {open.view.loaded && shown.map((turn) => <TurnView key={turn.id} turn={turn} />)}
+        {online && emptyChat(open) && <p class="dim pad">{watched ? "Nothing here yet. Start it on the computer." : "Nothing here yet. Send a message to start."}</p>}
+        {turns.length > limit && <button class="link" onClick={() => (hold(), setLimit(limit + RECENT_TURNS))}>Show earlier</button>}
+        {online && open.view.cut && turns.length <= limit && <button class="link" onClick={() => (hold(), setLimit(limit + RECENT_TURNS), app.earlier())}>Show earlier</button>}
+        {shown.map((turn) => <TurnView key={turn.id} turn={turn} />)}
       </div>
+      {tab === "chat" && !away && <Reading open={open} retry={app.retry} />}
       <div class="lane-foot" hidden={tab !== "chat"}>
         {behind && <button class="jump" onClick={toBottom}>New activity</button>}
-        <Dock open={open} app={app} />
-        {watched ? <Watching open={open} lane={info} /> : <Composer key={open.lane} open={open} app={app} online={state.status.kind === "online"} seed={seed} />}
+        <Dock open={open} app={app} online={online} />
+        {watched ? <Watching open={open} lane={info} app={app} /> : <Composer key={open.scope + terminal} open={open} app={app} online={online} chat={!terminal} seed={seed} check={() => setTab("terminal")} />}
       </div>
       <Tabs tabs={tabs} tab={tab} choose={setTab} />
     </main>

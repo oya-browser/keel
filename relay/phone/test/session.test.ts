@@ -141,3 +141,23 @@ test("a computer that sends far more than was read has that stream ended, not th
   expect((await far.got(3))[2].kind).toBe(Kind.Reset);
   await expect(all(answer.body)).rejects.toThrow("more than was asked for");
 });
+
+test("aborting before HEAD resets the relay stream and frees its slot", async () => {
+  const { far, session } = await started();
+  const request = new AbortController();
+  const pending = session.request({ method: "GET", path: "/events", signal: request.signal });
+  const [open] = await far.got(2);
+  request.abort();
+  await expect(pending).rejects.toThrow("cancelled");
+  expect((await far.got(3))[2]).toMatchObject({ kind: Kind.Reset, stream: open.stream });
+  session.close();
+});
+
+test("an end without response headers fails the pending request", async () => {
+  const { far, session } = await started();
+  const pending = session.request({ method: "GET", path: "/events" });
+  const [open] = await far.got(2);
+  await far.send(Kind.End, open.stream);
+  await expect(pending).rejects.toThrow("headers");
+  session.close();
+});

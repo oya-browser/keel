@@ -1,14 +1,20 @@
 // What the page does: pair, stay connected, list projects and lanes, follow one lane, and send
 // what the person types or answers. The screens draw the store and call these; nothing here
 // touches the document, so all of it runs under test with a pretend computer.
-import { api, Refused, type Api } from "./api";
+import { api, REQUEST_MS, Refused, type Api } from "./api";
 import { Connection, type Begun, type Status, type Transport } from "./connection";
 import { Direct } from "./direct";
-import { EMPTY, fold, followed, type LaneView, type Pending } from "./fold";
-import { type Pairing } from "./link";
-import { Cut, type Socket } from "./session";
+import { EMPTY, type LaneView, type Pending } from "./fold";
+import { load as stored, type Pairing } from "./link";
+import { type Socket } from "./session";
 import { create, type Store } from "./store";
-import { hush, speak, watcher } from "./speak";
+import { hush } from "./speak";
+import { follow, type Reader } from "./follow";
+import { readLane, type ReadState } from "./lane-read";
+import { deliveryLine, Outbox, type Draft } from "./outbox";
+import type { Preview } from "./previews";
+import { sessionActions, type Sessions } from "./sessions";
+import { Drafts, LaneStorage, type Attempt } from "./work";
 
 /** How often an unconfirmed phone asks whether it has been confirmed. */
 const CONFIRM_POLL_MS = 3000;
@@ -16,16 +22,15 @@ const CONFIRM_POLL_MS = 3000;
 const CONFIRM_WITHIN_MS = 120_000;
 /** How often the list of lanes is read while it is on screen. It also keeps the session in use. */
 export const HOME_POLL_MS = 15_000;
-/** The pause before a cut stream is opened again. */
-const STREAM_RETRY_MS = 1000;
-const NOT_FOUND = 404;
-const CONFLICT = 409;
 const UUID_BYTES = 16;
 const HEX = 16;
+const PROJECT_BATCH = 2;
 
 export interface LaneInfo {
   id: string;
   title: string;
+  /** Unsent work on this phone, independent of the computer’s approval count. */
+  delivery?: string;
   agent: string;
   interface: string;
   session?: string;
@@ -54,6 +59,7 @@ export interface Project {
   lanes: LaneInfo[];
   /** Lanes with a card waiting. */
   needs: string[];
+  stale?: boolean;
 }
 
 /** Where pairing stands. `code` is the six digits both screens show. */
@@ -65,6 +71,7 @@ export type Pair =
   | { kind: "used"; code: string }
   /** A code typed or scanned on the computer's own network that the computer would not take. */
   | { kind: "expired" }
+  | { kind: "unreachable" }
   | { kind: "timeout" }
   | { kind: "revoked" }
   | { kind: "paired" };
@@ -79,19 +86,18 @@ const TAILNET_FIRST = 100;
 const TAILNET_FROM = 64;
 const TAILNET_TO = 127;
 
-/** One frame: incoming events are drawn at most this often. */
-const FRAME_MS = 16;
-
-/** How much of a followed lane's end the phone asks for: the turns it draws, not the session. */
-const RECENT_BYTES = 600_000;
-/** Each "Show earlier" reads this many times further back, up to what the computer sends at all. */
-const FURTHER = 4;
-const MOST_BYTES = 8 * 1024 * 1024;
-
+/** The current lane and its read state. Stale history stays visible during recovery. */
 export interface Open {
   project: string;
   lane: string;
+  scope: string;
+  terminal?: boolean;
+  readState: ReadState;
   view: LaneView;
+  confirmed?: Draft;
+  canQueue?: boolean;
+  canRetry?: boolean;
+  storageFailed?: boolean;
   /** Cards asked through the approval hook, read from the computer. */
   cards: Pending[];
   sending: boolean;
@@ -101,6 +107,7 @@ export interface Open {
   asking?: boolean;
   /** Messages sent while a turn was running: each goes when the turn before it ends. */
   queued: Queued[];
+  previews?: Preview[];
 }
 
 /** The account a computer is signed in to, as the phone needs it to sell the 4G plan: `apple_account`
@@ -117,9 +124,9 @@ export interface Queued {
   id: string;
   text: string;
   attachments: Attached[];
-  /** Already handed to a terminal's own program, which holds it until its turn ends: shown so
-   *  the person sees it went, and neither sent again nor removable. */
-  handed?: true;
+  failed?: boolean;
+  changed?: true;
+  attempt?: Attempt;
 }
 
 export interface State {
@@ -129,6 +136,7 @@ export interface State {
   pair: Pair;
   status: Status;
   projects?: Project[];
+  refreshFailed?: boolean;
   open?: Open;
 }
 
@@ -141,13 +149,13 @@ export function readOnly(lane: LaneInfo): boolean {
 /** A lane whose agent runs in a Keel terminal: the phone types into that terminal, as the
  *  person would at the computer, rather than starting a turn of its own. */
 export function typed(lane: LaneInfo): boolean {
-  return lane.interface === "terminal";
+  return lane.interface === "terminal" && !lane.elsewhere;
 }
 
 /** Why a lane cannot be opened on a phone; nothing when it can. */
 export function closedBecause(lane: LaneInfo): string | undefined {
   if (lane.isolated && !lane.wt) return "Not started yet · send its first message on the computer";
-  if (readOnly(lane) && !lane.follows) return "Nothing to show yet · start it on the computer";
+  if (readOnly(lane) && !typed(lane) && !lane.follows) return "Nothing to show yet · start it on the computer";
   return undefined;
 }
 
@@ -156,9 +164,6 @@ export function waiting(open: Open): Pending[] {
   return [...open.cards, ...open.view.asked.filter((asked) => !open.cards.some((card) => card.id === asked.id))];
 }
 
-/** What a lane is doing, in the one word the home row, the header and the composer all use.
- *  The open lane reads its own cards, which clear the moment one is answered; the polled
- *  `needs` would say "Needs you" for up to a poll after that. */
 /** Whether a `terminal.attention` event (one lane's) or its snapshot (every lane's) says this
  *  lane's agent is waiting on a prompt in its own terminal: one that never reaches the card queue. */
 function asking(event: { event: string; data: string }, laneId: string): boolean | undefined {
@@ -171,13 +176,22 @@ function asking(event: { event: string; data: string }, laneId: string): boolean
   }
 }
 
+/** The open lane reads its own cards. The polled list can lag a successful answer. */
 export function laneState(project: Project | undefined, lane: LaneInfo | undefined, open?: Open): "needs" | "working" | "idle" {
   if (open) return waiting(open).length || open.asking ? "needs" : open.view.running ? "working" : "idle";
   if (lane && project?.needs.includes(lane.id)) return "needs";
   return lane?.running ? "working" : "idle";
 }
 
+/** The first message can be on its way well before the first turn reaches the screen. */
+export function emptyChat(open: Open) {
+  return !open.view.conv.turns.length && !open.sending && !open.queued.length &&
+    !open.previews?.length && laneState(undefined, undefined, open) === "idle";
+}
+
 interface Seams {
+  /** Undefined for a memory-only demo, null when the phone denies storage. */
+  storage?: Storage | null;
   /** Open a socket to rendezvous `r` on the relay. */
   dial(r: string): Socket;
   /** `fetch` against the computer that served this page, for a pairing made on its own network. */
@@ -203,7 +217,12 @@ export interface Attached {
 
 export interface Controller {
   store: Store<State>;
+  drafts: Drafts;
+  /** A distinct action to save text offline. It cannot carry a terminal command or an approval. */
+  queue(text: string, attachments?: Attached[]): boolean;
   retry(): void;
+  /** Retire this controller when another tab replaces its computer. */
+  checkPairing(): boolean;
   /** Forget this computer: the stored pairing goes, and the connection with it. */
   forget(): void;
   /** Tell the computer where to notify this phone: the app's push token. */
@@ -212,7 +231,12 @@ export interface Controller {
    *  nothing when it has none or cannot be asked. */
   plan(): Promise<PlanInfo | undefined>;
   refresh(): Promise<void>;
-  open(project: string, lane: string): void;
+  /** Home can open a live terminal directly while notifications still open the card. */
+  open(project: string, lane: string, terminal?: boolean): void;
+  /** Use the same secure request IDs on HTTP and HTTPS origins. */
+  requestId(): string;
+  /** A project the computer listed, with its own recent sessions and agents. */
+  sessions(project: string): Sessions;
   leave(): void;
   /** Send the words, with any pictures already uploaded through `attach`. */
   send(text: string, attachments?: Attached[]): Promise<boolean>;
@@ -221,13 +245,17 @@ export interface Controller {
   stop(): Promise<void>;
   /** Take a message back out of the queue before it is sent. */
   unqueue(id: string): void;
+  /** Forget a terminal warning locally. Dismissing it never writes to the terminal. */
+  dismissPreview(id: string): void;
+  /** Confirm only this message, especially if a lane now uses a different agent or checkout. */
+  retryQueued(id: string): void;
   /** Read further back in the open lane, when its start was left out. */
   earlier(): void;
   /** Read something of the open lane's project: `path` is the project's own API path. */
   read<T>(path: string): Promise<T>;
   /** Follow a stream of the open lane's project until the returned function is called. `ended`
    *  says the stream closed for good (the computer refused it, or it finished). */
-  watch(path: string, each: (event: { event: string; data: string }) => void, ended: (why?: string) => void): () => void;
+  watch(path: string, each: (event: { event: string; data: string }) => void, ended: (why?: string, retryable?: boolean) => void): () => void;
   /** Post to the open lane's project: `path` is the project's own API path. Throws with the
    *  computer's own sentence when it refuses. */
   act<T>(path: string, body: unknown): Promise<T>;
@@ -236,8 +264,8 @@ export interface Controller {
   protectedLink(): boolean;
   /** Act on the open lane's terminal: press a named `key`, type `raw` keystrokes as they are,
    *  or `resize` it to the phone's grid. */
-  term(act: { key: string } | { raw: string } | { resize: { cols: number; rows: number } }): Promise<void>;
-  answer(card: Pending, choice: unknown): Promise<void>;
+  term(act: { key: string } | { raw: string } | { resize: { cols: number; rows: number } }): Promise<boolean>;
+  answer(card: Pending, choice: unknown): Promise<boolean>;
   /** Stop every timer and stream: the page is going away (tests). */
   close(): void;
 }
@@ -261,31 +289,85 @@ export function start(pairing: Pairing | "bad" | undefined, seams: Seams): Contr
   if (!pairing || pairing === "bad") {
     store.set({ pair: { kind: pairing ? "bad" : "none" } });
     const nothing = async () => undefined;
-    return { store, retry() {}, forget() {}, notifyAt: async () => false, plan: async () => undefined, refresh: nothing, open() {}, leave() {}, send: async () => false, attach: async () => undefined, stop: nothing, unqueue() {}, earlier() {}, read: async () => undefined as never, watch: () => () => undefined, act: async () => undefined as never, protectedLink: () => false, term: nothing, answer: nothing, close() {} };
+    return { store, requestId: uuid, sessions: () => { throw Error("Pair this phone first."); }, drafts: new Drafts(), checkPairing: () => false, queue: () => false, retry() {}, forget() {}, notifyAt: async () => false, plan: async () => undefined, refresh: nothing, open() {}, leave() {}, send: async () => false, attach: async () => undefined, stop: nothing, unqueue() {}, dismissPreview() {}, retryQueued() {}, earlier() {}, read: async () => undefined as never, watch: () => () => undefined, act: async () => undefined as never, protectedLink: () => false, term: async () => false, answer: async () => false, close() {} };
   }
   let kept: Pairing = pairing;
   let over = false;
+  // A second tab can replace this pairing or sign out while a POST is in flight.
+  const owner = () => stored(seams.storage ?? null)?.token;
+  const initialOwner = owner();
+  const owns = () => !seams.storage || owner() === kept.token;
+  const active = () => !over && !!kept.confirmed && owns();
+  const drafts = new Drafts(seams.storage, active);
+  const nextId = seams.uuid ?? uuid;
   /** Bumped whenever the open lane changes, so a stream for the last one stops folding. */
   let watching = 0;
-  let stops: (() => void)[] = [];
+  let journal: ReturnType<typeof readLane> | undefined;
+  let reading: string | undefined;
+  let events: Reader | undefined;
+  let deadline: ReturnType<typeof setTimeout> | undefined;
+  let cardRead = 0;
+  let cardRequest: AbortController | undefined;
+  let queueReady = true;
+  let verification = 0;
+  let publication = 0;
+  const boxes = new Map<string, Outbox>();
+  const computer = kept.direct ? kept.address ?? globalThis.location?.host : kept.r;
+  const scope = (project: string, lane: string) => JSON.stringify([computer, kept.deviceId, project, lane]);
+  let confirmation = "";
+  function boxFor(key: string, recheck = false) {
+    const cached = boxes.get(key);
+    if (cached && (!recheck || !cached.stale)) return cached;
+    const box = new Outbox(new LaneStorage(seams.storage, key, active));
+    boxes.set(key, box);
+    return box;
+  }
+  function summaries(projects: Project[], check = false) {
+    return projects.map((project) => ({
+      ...project,
+      lanes: project.lanes.map((lane) => {
+        const key = scope(project.id, lane.id);
+        const box = boxFor(key, check && store.get().open?.scope !== key);
+        return { ...lane, delivery: deliveryLine(box.queued) };
+      }),
+    }));
+  }
   let confirming = false;
   const keep = (next: Pairing | undefined) => {
     if (next) kept = next;
     seams.keep(next);
   };
-  const heard = { now, changed: (status: Status) => store.set({ status }), began: (session: Begun) => void began(session) };
+  if (seams.storage && kept.token && owns() && !kept.deviceId) keep({ ...kept, deviceId: uuid() });
+  const heard = { now, changed: (status: Status) => {
+    if (status.kind !== "online" && store.get().open) holdQueue();
+    store.set({ status });
+  }, began: (session: Begun) => void began(session) };
   const connection: Transport = kept.direct
     ? new Direct({ ...heard, ask: seams.ask ?? ((input, init) => fetch(input, init)) })
-    : new Connection({ ...heard, dial: () => seams.dial(kept.r), r: kept.r, k: kept.k });
-  const calls: Api = api(connection, () => kept.token, revoked);
+    : new Connection({ ...heard, dial: () => { currentToken(); return seams.dial(kept.r); }, r: kept.r, k: kept.k });
+  const calls: Api = api(connection, currentToken, revoked);
   const reach = !kept.direct ? "relay" : tailnet(kept.address ?? globalThis.location?.host ?? "") ? "tailscale" : "wifi";
   store.set({ name: kept.name, reach, status: connection.status, pair: kept.confirmed ? { kind: "paired" } : { kind: "connecting" } });
+
+  // A sleeping tab can miss a storage event. Recheck at dispatch and before reconnecting.
+  function checkPairing() {
+    if (over) return false;
+    if (kept.token ? owns() : owner() === initialOwner) return true;
+    end({ kind: "revoked" });
+    return false;
+  }
+
+  function currentToken() {
+    if (!checkPairing()) throw new Error("This pairing has changed.");
+    return kept.token;
+  }
 
   function end(pair: Pair) {
     over = true;
     // Only a pairing that was kept is forgotten: a link that never redeemed kept nothing, and
     // must not cost the phone the pairing it already had.
-    if (kept.token) keep(undefined);
+    if (kept.token && owns()) keep(undefined);
+    boxes.clear();
     leave();
     connection.close();
     store.set({ pair, projects: undefined });
@@ -297,20 +379,34 @@ export function start(pairing: Pairing | "bad" | undefined, seams: Seams): Contr
   }
 
   async function began(session: Begun) {
-    if (kept.confirmed) return void refresh();
+    if (!checkPairing()) return;
+    confirmation = session.confirm;
+    if (kept.confirmed) {
+      // A previously stopped transport may have outlived the stream retry budget.
+      const state = store.get().open?.readState;
+      if (state === "reconnecting" || state === "failed") resume();
+      void refresh();
+      return;
+    }
     if (!kept.token) await redeem(session);
     if (kept.token && !confirming) void confirm();
   }
 
   async function redeem(session: Begun) {
+    if (owner() !== initialOwner) return end({ kind: "revoked" });
+    store.set({ pair: { kind: "connecting" } });
     try {
-      const made = await calls.post<{ token: string }>("/api/pair/complete", { code: kept.secret, device_name: seams.deviceName });
+      const made = await calls.post<{ token: string; device_id?: string }>("/api/pair/complete", { code: kept.secret, device_name: seams.deviceName });
+      if (over) return;
+      if (owner() !== initialOwner) return end({ kind: "revoked" });
       // Kept before anything else: a reload must show this same code, not a new session's.
-      keep({ ...kept, secret: undefined, token: made.token, code: session.confirm, since: now() });
+      keep({ ...kept, secret: undefined, token: made.token, deviceId: made.device_id ?? uuid(), code: session.confirm, since: now() });
     } catch (why) {
+      if (over) return;
       // Shown even now: a link someone else redeemed first is told apart by this code.
       // Any refusal ends it: a cut connection is retried by the next session, a "no" is not.
       if (why instanceof Refused) end(kept.direct ? { kind: "expired" } : { kind: "used", code: session.confirm });
+      else store.set({ pair: { kind: "unreachable" } });
     }
   }
 
@@ -322,6 +418,8 @@ export function start(pairing: Pairing | "bad" | undefined, seams: Seams): Contr
       if (now() - (kept.since ?? 0) > CONFIRM_WITHIN_MS) return end({ kind: "timeout" });
       try {
         await calls.get("/api/projects");
+        if (over) return;
+        if (!owns()) return end({ kind: "revoked" });
         keep({ ...kept, confirmed: true, code: undefined });
         store.set({ pair: { kind: "paired" } });
         void refresh();
@@ -336,263 +434,380 @@ export function start(pairing: Pairing | "bad" | undefined, seams: Seams): Contr
    *  "no lanes" must mean the computer said so, never that a request was cut. */
   async function project(listed: { id: string; name: string }): Promise<Project> {
     const before = store.get().projects?.find((p) => p.id === listed.id);
+    const read = cardRead;
     const [lanes, cards] = await Promise.all([
       calls.get<LaneInfo[]>(`/p/${listed.id}/api/lanes`).catch(() => undefined),
       calls.get<Pending[]>(`/p/${listed.id}/api/approve/open`).catch(() => undefined),
     ]);
+    // Polling is the recovery path when the separate pending event or its read was lost.
+    const open = store.get().open;
+    if (!over && cards && read === cardRead && open?.project === listed.id) {
+      cancelCards();
+      lane({ cards: cards.filter((card) => card.lane === open.lane) });
+    }
     const needs = cards ? [...new Set(cards.map((card) => card.lane))] : (before?.needs ?? []);
-    return { ...listed, lanes: lanes ?? before?.lanes ?? [], needs };
+    return { ...listed, lanes: lanes ?? before?.lanes ?? [], needs, stale: !lanes || !cards };
   }
 
-  let refreshing: Promise<void> | undefined;
-  /** Read the projects and lanes again. One at a time: two at once would spend the session's streams. */
+  let refreshing: { result: Promise<void>; version: number } | undefined;
+  // A refresh begun before the phone slept cannot validate a resumed queue.
+  function holdQueue() {
+    const open = store.get().open;
+    if (!open || (!open.canQueue && !open.queued.length)) return;
+    verification++;
+    queueReady = false;
+    lane({ canRetry: false });
+  }
+
+  /** Coalesce a wake, a manual retry and the next poll so they share the same refresh. */
   function refresh(): Promise<void> {
-    refreshing ??= read().finally(() => (refreshing = undefined));
-    return refreshing;
+    if (refreshing && refreshing.version !== verification) return refreshing.result.then(refresh);
+    refreshing ??= { version: verification, result: read(verification).finally(() => (refreshing = undefined)) };
+    return refreshing.result;
   }
 
-  async function read() {
+  async function read(version: number) {
     if (over || !kept.confirmed) return;
+    const started = publication;
     try {
       const listed = await calls.get<{ id: string; name: string }[]>("/api/projects");
-      // One project after another, so a computer with many open stays under the stream limit.
+      // Two projects at once leave room for the lane, terminal and a foreground action.
       const projects: Project[] = [];
-      for (const each of listed) projects.push(await project(each));
-      if (!over) store.set({ projects });
+      for (let at = 0; !over && at < listed.length; at += PROJECT_BATCH) {
+        projects.push(...await Promise.all(listed.slice(at, at + PROJECT_BATCH).map(project)));
+      }
+      // A Home poll can predate a newly adopted chat. It must not close that lane.
+      if (!over && started === publication) {
+        store.set({ projects: summaries(projects, true), refreshFailed: projects.some((p) => p.stale) });
+        const current = info();
+        if (journal?.waitingForTranscript && current?.follows && typed(current) && !closedBecause(current) &&
+            reading === target({ ...current, known: false, session: undefined })) {
+          // A terminal can receive keys before the agent creates a conversation.
+          const open = store.get().open!;
+          boxes.get(open.scope)!.bind(target(current), current, reading);
+          reading = target(current);
+          // Only the transcript reader changes. The live terminal still owns this watch.
+          cancelReads();
+          listen(watching);
+        }
+        if (journal && (!current || closedBecause(current) || !sameDestination(current))) return unavailable();
+        const active = projects.find((p) => p.id === store.get().open?.project);
+        if (version === verification && active) {
+          queueReady = !!current && !active.stale;
+          lane({ canRetry: queueReady });
+          if (queueReady) drain();
+        }
+      }
     } catch {
-      // The status line already says why; the list stays as it was.
+      if (!over && started === publication) {
+        queueReady = false;
+        lane({ canRetry: false });
+        store.set({ refreshFailed: true });
+      }
     }
   }
 
   const lane = (patch: Partial<Open> | ((open: Open) => Partial<Open>)) =>
     store.set((state) => (state.open ? { open: { ...state.open, ...(typeof patch === "function" ? patch(state.open) : patch) } } : {}));
-  /** Reads the open lane further back; set by the lane that is open. */
-  let further: (() => void) | undefined;
   const info = () => {
     const open = store.get().open;
     return open && store.get().projects?.find((p) => p.id === open.project)?.lanes.find((l) => l.id === open.lane);
   };
 
-  /** Keep `path` open for as long as lane `id` is on screen, resuming whenever it is cut. */
-  async function follow(id: number, path: () => string, each: (event: { event: string; data: string }) => void, began?: (again: () => void) => void) {
-    while (id === watching && !over) {
-      const stream = calls.stream(path());
-      stops.push(stream.stop);
-      let asked = false;
-      began?.(() => ((asked = true), stream.stop()));
-      try {
-        for await (const event of stream.events) if (id === watching) each(event);
-      } catch (why) {
-        // A lane this computer no longer has: nothing to follow.
-        if (why instanceof Refused && why.status === NOT_FOUND) return;
-      } finally {
-        stops = stops.filter((stop) => stop !== stream.stop);
-      }
-      // Asked to read again (further back): at once, not after the wait a dropped stream gets.
-      if (asked) continue;
-      await pause(STREAM_RETRY_MS);
+  function cancelCards() {
+    cardRead++;
+    cardRequest?.abort();
+    cardRequest = undefined;
+  }
+
+  function cancelReads() {
+    clearTimeout(deadline);
+    cancelCards();
+    journal?.close();
+    events?.close();
+    journal = events = undefined;
+  }
+
+  function unavailable() {
+    watching++;
+    cancelReads();
+    lane({ readState: "unavailable", canQueue: false, canRetry: false });
+  }
+
+  // A new provider or checkout must not inherit another stream's cursor or unsent work.
+  function target(l: LaneInfo) {
+    return JSON.stringify([l.agent, l.wt, l.interface, !!l.elsewhere, typed(l) && !l.follows ? undefined : readOnly(l) || l.known ? l.session : undefined]);
+  }
+
+  // A new conversation learns its session from its first turn. Only that promotion
+  // may keep the live cursor. Replacing a known session still pauses delivery.
+  function unassigned(l: LaneInfo) {
+    if (typed(l) && l.follows && l.session) return target({ ...l, follows: false });
+    return l.interface === "chat" && !readOnly(l) && l.known && l.session
+      ? target({ ...l, known: false }) : undefined;
+  }
+
+  function sameDestination(l: LaneInfo) {
+    if (reading === target(l)) return true;
+    const open = store.get().open;
+    if (!open || !reading || reading !== unassigned(l) || (open.view.session && open.view.session !== l.session)) return false;
+    boxes.get(open.scope)!.bind(target(l), l, reading);
+    reading = target(l);
+    return true;
+  }
+
+  async function cards(id: number, base: string, laneId: string, dismissed?: string) {
+    cancelCards();
+    const request = cardRequest = new AbortController();
+    const read = await calls.get<Pending[]>(`${base}/approve/open?lane=${encodeURIComponent(laneId)}`, request.signal).catch(() => undefined);
+    if (request !== cardRequest || id !== watching) return;
+    cardRequest = undefined;
+    if (read) lane({ cards: read.filter((card) => card.lane === laneId && card.id !== dismissed) });
+  }
+
+  function listen(id: number) {
+    const open = store.get().open;
+    if (!open || over || watching !== id || journal) return;
+    const initial = info();
+    if (!initial || closedBecause(initial)) return unavailable();
+    const base = `/p/${open.project}/api`;
+    const box = boxes.get(open.scope)!;
+    const destination = target(initial);
+    if (reading && reading !== destination) lane({ view: EMPTY, cards: [], asking: undefined });
+    reading = destination;
+    box.bind(destination, initial, unassigned(initial));
+    lane({ queued: box.queued, previews: box.previews.rows, storageFailed: box.storageFailed });
+    journal = readLane(calls, {
+      project: open.project, info: () => info() ?? initial, initial: store.get().open!.view, transcript: readOnly(initial),
+      shown: (id) => box.shown(id),
+      accepted(receipt) {
+        const accepted = box.accept(receipt);
+        if (accepted) {
+          lane({ failed: undefined, confirmed: accepted, queued: box.queued, previews: box.previews.rows, storageFailed: box.storageFailed });
+          publish();
+        }
+      },
+      draw(view, readState) {
+        if (id !== watching) return;
+        box.painted();
+        const previous = store.get().open?.readState;
+        if (previous === "live" && readState !== "live") holdQueue();
+        if (readState !== "opening") clearTimeout(deadline);
+        if (typed(initial) && readState === "live") box.previews.transcript(view);
+        const canQueue = readState === "live" ? !readOnly(initial) && initial.interface === "chat" :
+          readState !== "unavailable" && store.get().open?.canQueue;
+        lane({ view, readState, queued: box.queued, previews: box.previews.rows, canQueue, canRetry: queueReady });
+        if (readState !== "live") return;
+        if (!queueReady && previous !== "live") void refresh();
+        drain();
+      },
+    });
+    events = follow(calls, {
+      path: () => `${base}/events`,
+      each(event) {
+        if (["pending", "connected", "lagged"].includes(event.event)) void cards(id, base, open.lane);
+        if (event.event.startsWith("terminal.attention")) {
+          const asked = asking(event, open.lane);
+          if (asked !== undefined) lane({ asking: asked });
+        }
+      },
+    });
+  }
+
+  function load(id: number, refreshFirst: boolean) {
+    clearTimeout(deadline);
+    deadline = setTimeout(() => {
+      if (id === watching && store.get().open?.readState === "opening") lane({ readState: "failed" });
+    }, REQUEST_MS);
+    if (refreshFirst) void refresh().then(() => listen(id));
+    else listen(id);
+  }
+
+  function open(project: string, laneId: string, terminal = false) {
+    leave();
+    const { projects: listed, refreshFailed } = store.get();
+    if (!/^[\w-]+$/.test(project)) return;
+    const selected = listed?.find((p) => p.id === project);
+    const known = selected?.lanes.some((l) => l.id === laneId);
+    const key = scope(project, laneId);
+    const box = boxFor(key, true);
+    store.set({ open: { project, lane: laneId, terminal, scope: key, readState: "opening", view: EMPTY, cards: [], sending: box.sending, failed: box.failed, queued: box.queued, previews: box.previews.rows, storageFailed: box.storageFailed } });
+    // A cached lane is useful for reading history after a failed poll. It cannot
+    // authorize even the first new message until the checkout is current.
+    queueReady = !!known && !refreshFailed && !selected?.stale;
+    holdQueue();
+    if (known && !queueReady) void refresh();
+    load(++watching, !known);
+  }
+
+  function resume() {
+    const open = store.get().open;
+    if (!open) return;
+    // The old poll can outlive sleep even while the reader is still opening or reconnecting.
+    // In those states restart does not transition away from live, so invalidate it here too.
+    holdQueue();
+    if (!journal || open.readState === "unavailable") {
+      cancelReads();
+      lane({ readState: "opening" });
+      load(watching, true);
+    } else {
+      journal.restart();
+      events?.restart();
     }
   }
 
-  async function cards(id: number, project: string, laneId: string) {
-    const read = await calls.get<Pending[]>(`/p/${project}/api/approve/open?lane=${encodeURIComponent(laneId)}`).catch(() => undefined);
-    if (read && id === watching) lane({ cards: read });
-  }
-
-  function open(project: string, laneId: string) {
-    leave();
-    // Only a project the computer listed: the id goes into a path, and the address bar is not
-    // somewhere to take one from.
-    const listed = store.get().projects;
-    if (listed && !listed.some((p) => p.id === project)) return;
-    const id = ++watching;
-    store.set({ open: { project, lane: laneId, view: EMPTY, cards: [], sending: false, queued: waitingFor.get(laneId) ?? [] } });
-    const journal = () => {
-      const view = store.get().open?.view ?? EMPTY;
-      const l = info();
-      const query = new URLSearchParams({ lane: laneId, after: String(view.cursor) });
-      if (l?.agent) query.set("provider", l.agent);
-      if (l?.wt) query.set("wt", l.wt);
-      const session = view.session ?? (l?.known ? l.session : undefined);
-      if (session) query.set("session", session);
-      return `/p/${project}/api/chat/events?${query}`;
-    };
-    // A terminal lane's turns are its transcript, read from the start on every connect (an offset
-    // with a fresh decoder would split the turn in flight); the first turn of a stream replaces
-    // what was drawn. `reader=1`: the window that has the lane runs its lifecycle, not this.
-    let fresh = false;
-    let bytes = RECENT_BYTES;
-    let reading: (() => void) | undefined;
-    further = () => {
-      bytes = Math.min(bytes * FURTHER, MOST_BYTES);
-      // Ending the stream is what starts the next read: `follow` opens it again at the new size.
-      reading?.();
-    };
-    const tail = () => {
-      fresh = true;
-      const l = info();
-      const query = new URLSearchParams({ id: l?.session ?? "", agent: l?.agent ?? "", ops: "1", from: "0", reader: "1", window: String(bytes) });
-      if (l?.wt) query.set("wt", l.wt);
-      return `/p/${project}/api/session/tail?${query}`;
-    };
-    // Events are folded as they arrive and drawn once a frame: a replay is hundreds of them in
-    // one burst, and a screen redrawn for each is the lane opening slowly.
-    let staged: LaneView | undefined;
-    let due: ReturnType<typeof setTimeout> | undefined;
-    // A queued message has been sent and its turn has not been seen to start yet: the next one
-    // waits for that turn, not for the moment between the two.
-    let sent = false;
-    // Read-aloud: a turn watched open on this screen and ended done, read once (`speak.ts`). A
-    // followed lane's reconnect replays its transcript from nothing, which would look like a turn
-    // opening and finishing: the watcher stands down from the reset until the replay catches up.
-    let finished: ReturnType<typeof watcher> | undefined = watcher();
-    const draw = () => {
-      due = undefined;
-      const view = staged;
-      staged = undefined;
-      if (!view || id !== watching) return;
-      lane({ view });
-      const done = finished?.(view);
-      if (done) speak(done);
-      if (view.running) sent = false;
-      // A terminal's program has taken what was handed to it once its turn is over.
-      if (!view.running && view.loaded && store.get().open?.queued.some((q) => q.handed)) queue(laneId, (waiting) => waiting.filter((q) => !q.handed));
-      const next = store.get().open?.queued.find((q) => !q.handed);
-      // The turn ended (every way one can: done, stopped, failed): the next message goes.
-      if (!next || view.running || !view.loaded || sent || store.get().open?.sending) return;
-      sent = true;
-      queue(laneId, (waiting) => waiting.filter((q) => q.id !== next.id));
-      void send(next.text, next.attachments).then((went) => {
-        if (went || id !== watching) return;
-        // Not sent: back at the head of the queue, with why above the field.
-        sent = false;
-        queue(laneId, (waiting) => [next, ...waiting]);
-      });
-    };
-    const stage = (change: (view: LaneView) => LaneView) => {
-      staged = change(staged ?? store.get().open?.view ?? EMPTY);
-      due ??= setTimeout(draw, FRAME_MS);
-    };
-    stops.push(() => clearTimeout(due));
-    let begun = false;
-    const tailed = (event: { event: string; data: string }) =>
-      stage((view) => {
-        // A new read says again whether its start was cut.
-        const first = fresh && !begun;
-        if (first) begun = true;
-        const clean = fresh && event.event === "turn";
-        if (clean) { fresh = begun = false; finished = undefined; }
-        if (event.event === "caught-up") finished = watcher();
-        const from = first ? { ...view, cut: false } : view;
-        return followed(clean ? { ...from, conv: EMPTY.conv } : from, event);
-      });
-    void (store.get().projects ? Promise.resolve() : refresh()).then(() => {
-      const l = info();
-      if (l && readOnly(l)) void follow(id, tail, tailed, (again) => (reading = again));
-      else void follow(id, journal, (event) => stage((view) => fold(view, event)));
-      // The project's own events say when a card was asked, answered or withdrawn.
-      void follow(id, () => `/p/${project}/api/events`, (event) => {
-        if (event.event === "pending" || event.event === "connected") void cards(id, project, laneId);
-        else if (event.event === "terminal.attention" || event.event === "terminal.attention.snapshot") {
-          const now = asking(event, laneId);
-          if (now !== undefined) lane({ asking: now });
-        }
-      });
-    });
+  function retry() {
+    if (!checkPairing()) return;
+    connection.retry();
+    if (store.get().pair.kind === "unreachable") {
+      if (connection.status.kind === "online") void began({ confirm: confirmation });
+    } else if (kept.confirmed) {
+      resume();
+      void refresh();
+    }
   }
 
   function leave() {
     hush();
-    further = undefined;
     watching++;
-    stops.splice(0).forEach((stop) => stop());
+    reading = undefined;
+    cancelReads();
     store.set({ open: undefined });
   }
 
   async function attach(bytes: Uint8Array, name: string): Promise<Attached | undefined> {
     const open = store.get().open;
     const l = info();
-    if (!open || !l) return undefined;
+    if (!open || !l || !writable(open, l)) return undefined;
+    const from = watching;
     const query = new URLSearchParams({ name });
     if (l.wt) query.set("wt", l.wt);
     try {
       const kept = await calls.upload<{ path: string }>(`/p/${open.project}/api/attach?${query}`, bytes);
+      if (from !== watching) return undefined;
       return { path: kept.path, name, mime: "image/jpeg" };
     } catch (why) {
-      lane({ failed: `Picture not attached. ${said(why, "The connection dropped.")}` });
+      if (from === watching) lane({ failed: `Picture not attached. ${said(why, "The connection dropped.")}` });
       return undefined;
     }
   }
 
-  async function send(text: string, attachments: Attached[] = []): Promise<boolean> {
+  function writable(open: Open, l: LaneInfo) {
+    return !over && store.get().status.kind === "online" && !closedBecause(l) &&
+      (!readOnly(l) || typed(l)) && (open.readState === "live" || open.readState === "opening");
+  }
+
+  // Home also needs changes made by a POST that completes after leaving a lane.
+  function publish() {
+    if (over) return;
+    const { projects, open } = store.get();
+    if (projects) store.set({ projects: summaries(projects) });
+    if (!open) return;
+    const box = boxes.get(open.scope)!;
+    lane({ sending: box.sending, queued: box.queued, previews: box.previews.rows, failed: box.failed, storageFailed: box.storageFailed });
+  }
+
+  function queue(text: string, attachments: Attached[] = []) {
     const open = store.get().open;
-    if (!open || (!text.trim() && !attachments.length) || open.sending) return false;
-    // Whatever comes back belongs to the lane it was sent from, which may no longer be on screen.
-    const from = watching;
-    const here = (patch: Partial<Open>) => void (from === watching && lane(patch));
     const l = info();
-    if (!l) {
-      here({ failed: "Not sent. This lane isn’t open on the computer right now." });
-      return false;
+    const online = store.get().status.kind === "online" && open?.readState === "live";
+    if (!active() || !open?.canQueue || !l || readOnly(l) || open.sending ||
+      (!text.trim() && !attachments.length) || (!online && attachments.length) ||
+      reading !== target(l) || open.readState === "unavailable") return false;
+    const box = boxes.get(open.scope)!;
+    if (!online) holdQueue();
+    const saved = box.enqueue({ id: nextId(), text, attachments });
+    publish();
+    if (saved && !queueReady && store.get().status.kind === "online") void refresh();
+    if (saved && online) drain();
+    return saved;
+  }
+
+  function drain() {
+    const open = store.get().open;
+    if (!queueReady || !open || open.readState !== "live" || open.view.running || open.sending) return;
+    const box = boxes.get(open.scope)!;
+    const first = box.queued[0];
+    const l = info();
+    if (!first || first.failed || box.busy || !l || readOnly(l) || reading !== target(l) || !active()) return;
+    void send(first.text, first.attachments, first);
+  }
+
+  async function send(text: string, attachments: Attached[] = [], queued?: Queued): Promise<boolean> {
+    const open = store.get().open;
+    const l = info();
+    if (!open || !l || !writable(open, l) || (!text.trim() && !attachments.length) || open.sending) return false;
+    const box = boxes.get(open.scope)!;
+    const item = queued ?? { id: nextId(), text, attachments };
+    if (!typed(l) && !queued && (!queueReady || open.view.running || box.busy || box.queued.length)) {
+      const saved = box.enqueue(item);
+      publish();
+      return saved;
     }
-    if (readOnly(l) && !typed(l)) return false;
-    // A turn is running: the message waits its turn, as it does on the computer.
-    if (!typed(l) && open.view.running) {
-      queue(open.lane, (waiting) => [...waiting, { id: `q${++queuedSoFar}`, text, attachments }]);
-      here({ failed: undefined });
-      return true;
-    }
-    here({ sending: true, failed: undefined });
-    const base = `/p/${open.project}/api/chat`;
+    box.sending = true;
+    box.failed = undefined;
+    const previews = box.previews;
     try {
-      // A terminal's own program takes what is typed while it works, and queues it itself.
-      if (typed(l)) {
-        await calls.post(`/p/${open.project}/api/term/send`, { lane: open.lane, text, attachments });
-        // The transcript shows it only when the program reads it, so until then it is listed here.
-        if (open.view.running) queue(open.lane, (waiting) => [...waiting, { id: `q${++queuedSoFar}`, text, attachments, handed: true }]);
+      if (!typed(l)) {
+        const sent = box.submit(calls, open, l, item);
+        publish();
+        return await sent;
       }
-      else {
-        const session = open.view.session ?? (l.known ? l.session : undefined);
-        const body = { id: (seams.uuid ?? uuid)(), lane: open.lane, prompt: text, attachments, mode: "acceptEdits", provider: l.agent, session, wt: l.wt, model: l.model, effort: l.effort, auto_commit: true };
-        await sent(`${base}/send`, body);
-      }
-      here({ sending: false });
-      return from === watching;
+      if (!previews.typing(item, open.view)) return false;
+      publish();
+      const reply = await calls.post<{ ok: boolean }>(`/p/${open.project}/api/term/send`, { lane: open.lane, text, attachments });
+      if (!reply.ok) throw new Error("terminal closed");
+      return previews.settle(item.id);
     } catch (why) {
-      here({ sending: false, failed: `Not sent. ${said(why, "The connection dropped.")}` });
+      const refusal = why instanceof Refused ? said(why, "Message refused.") : undefined;
+      if (typed(l)) return box.previews === previews &&
+        previews.settle(item.id, refusal ?? "Delivery unconfirmed. Check the terminal before sending again.");
+      box.failed = refusal ?? "Delivery unconfirmed. Check the conversation before retrying.";
       return false;
+    } finally {
+      box.sending = false;
+      publish();
+      if (!box.storageFailed) drain();
     }
   }
 
-  /** Each lane's queue, kept while the page lives so leaving a lane does not lose it. */
-  const waitingFor = new Map<string, Queued[]>();
-  /** Numbers the queue's entries: only this page ever names one. */
-  let queuedSoFar = 0;
-  function queue(laneId: string, change: (waiting: Queued[]) => Queued[]) {
-    const now = change(waitingFor.get(laneId) ?? []);
-    waitingFor.set(laneId, now);
-    if (store.get().open?.lane === laneId) lane({ queued: now });
+  function unqueue(id: string) {
+    const open = store.get().open;
+    if (!open || open.sending) return;
+    boxes.get(open.scope)!.remove(id);
+    publish();
+    drain();
   }
 
-  /** Post once, and once more with the same id if the connection was cut: the id makes it one turn. */
-  async function sent(path: string, body: unknown) {
-    try {
-      return await calls.post(path, body);
-    } catch (why) {
-      if (!(why instanceof Cut)) throw why;
-      return calls.post(path, body);
-    }
+  function dismissPreview(id: string) {
+    const open = store.get().open;
+    const previews = open && boxes.get(open.scope)?.previews;
+    if (!previews?.rows.some((row) => row.id === id && row.terminal && row.unconfirmed)) return;
+    previews.shown(id);
+    lane({ previews: previews.rows });
+  }
+
+  function retryQueued(id: string) {
+    const open = store.get().open;
+    const l = info();
+    if (!open || !l || readOnly(l) || open.sending || !queueReady || open.readState !== "live" ||
+      store.get().status.kind !== "online" || reading !== target(l)) return;
+    boxes.get(open.scope)!.retry(id, nextId);
+    publish();
+    drain();
   }
 
   async function stop() {
     const open = store.get().open;
     const l = info();
-    if (!open || (l && readOnly(l) && !typed(l))) return;
-    const stopped = l && typed(l)
+    if (!open || !l || !writable(open, l)) return;
+    const from = watching;
+    const stopped = typed(l)
       // A terminal's agent stops on the key a person would press there.
-      ? calls.post(`/p/${open.project}/api/term/send`, { lane: open.lane, key: "interrupt" })
+      ? calls.post<{ ok: boolean }>(`/p/${open.project}/api/term/send`, { lane: open.lane, key: "interrupt" })
+        .then((result) => { if (!result?.ok) throw new Error("terminal closed"); })
       : calls.post(`/p/${open.project}/api/chat/stop?lane=${encodeURIComponent(open.lane)}`);
-    await stopped.catch((why) => lane({ failed: said(why, "Couldn’t reach the computer to stop it.") }));
+    await stopped.catch((why) => from === watching && lane({ failed: said(why, "Couldn’t reach the computer to stop it.") }));
   }
 
   /** The request that answers `card` with `choice`, as the window would make it. */
@@ -617,23 +832,44 @@ export function start(pairing: Pairing | "bad" | undefined, seams: Seams): Contr
 
   async function answer(card: Pending, choice: unknown) {
     const open = store.get().open;
-    if (!open) return;
+    const l = info();
+    if (!open || !l || closedBecause(l) || card.lane !== open.lane || store.get().status.kind !== "online" || ["failed", "unavailable", "reconnecting"].includes(open.readState)) return false;
     const from = watching;
     try {
       const receipt = await calls.post<{ ok?: boolean } | undefined>(...answering(open, card, choice));
-      if (from !== watching) return;
+      if (from !== watching) return false;
+      if (typeof receipt?.ok !== "boolean") throw new Error("No receipt");
+      journal?.dismiss(card.id);
       // Not waiting any more: answered on the computer, or the turn moved on without it.
       const late = receipt?.ok === false ? "That was already answered, or the turn moved on." : undefined;
       lane((o) => ({ failed: late, cards: o.cards.filter((c) => c.id !== card.id), view: { ...o.view, asked: o.view.asked.filter((c) => c.id !== card.id) } }));
+      // A new pending event can arrive while the previous card's POST is still in flight.
+      void cards(from, `/p/${open.project}/api`, open.lane, card.id);
+      return receipt.ok;
     } catch (why) {
       if (from === watching) lane({ failed: said(why, "Couldn’t deliver your answer. Try again.") });
+      return false;
     }
   }
 
   connection.retry();
   return {
     store,
-    retry: () => connection.retry(),
+    drafts,
+    requestId: nextId,
+    sessions(project) {
+      const available = () => active() && store.get().status.kind === "online" &&
+        !!store.get().projects?.some((p) => p.id === project);
+      return sessionActions(calls, project, available, (lanes) => {
+        publication++;
+        store.set(({ projects }) => ({
+          projects: projects && summaries(projects.map((p) => p.id === project ? { ...p, lanes } : p)),
+        }));
+      });
+    },
+    queue,
+    checkPairing,
+    retry,
     forget: () => end({ kind: "none" }),
     async notifyAt(push) {
       if (!kept.confirmed) return false;
@@ -655,33 +891,34 @@ export function start(pairing: Pairing | "bad" | undefined, seams: Seams): Contr
     send,
     attach,
     stop,
-    unqueue(id) {
-      const open = store.get().open;
-      if (open) queue(open.lane, (waiting) => waiting.filter((q) => q.id !== id));
-    },
-    earlier: () => further?.(),
+    unqueue,
+    dismissPreview,
+    retryQueued,
+    earlier: () => journal?.earlier(),
     read<T>(path: string) {
       const open = store.get().open;
-      return open ? calls.get<T>(`/p/${open.project}${path}`) : Promise.reject(new Error("No lane is open."));
+      return open && info() ? calls.get<T>(`/p/${open.project}${path}`) : Promise.reject(new Error("No lane is open."));
     },
     watch(path, each, ended) {
       const open = store.get().open;
-      if (!open) return () => undefined;
-      const stream = calls.stream(`/p/${open.project}${path}`);
+      if (!open || !info()) return () => undefined;
+      const from = watching;
+      const ready = path.startsWith("/api/term/watch") ? (e: { event: string }) => e.event === "size" : undefined;
+      const stream = calls.stream(`/p/${open.project}${path}`, ready);
       let stopped = false;
       void (async () => {
         try {
-          for await (const event of stream.events) if (!stopped) each(event);
-          if (!stopped) ended();
+          for await (const event of stream.events) if (!stopped && from === watching) each(event);
+          if (!stopped && from === watching) ended(undefined, true);
         } catch (why) {
-          if (!stopped) ended(said(why, "The connection dropped."));
+          if (!stopped && from === watching) ended(said(why, "The connection dropped."), !(why instanceof Refused));
         }
       })();
       return () => ((stopped = true), stream.stop());
     },
     async act<T>(path: string, body: unknown) {
       const open = store.get().open;
-      if (!open) throw new Error("No lane is open.");
+      if (!open || !info() || open.readState === "unavailable" || store.get().status.kind !== "online") throw new Error("No lane is open.");
       try {
         return await calls.post<T>(`/p/${open.project}${path}`, body);
       } catch (why) {
@@ -691,8 +928,11 @@ export function start(pairing: Pairing | "bad" | undefined, seams: Seams): Contr
     protectedLink: () => !kept.direct || tailnet(kept.address ?? "") || !!seams.trusted?.(),
     async term(act) {
       const open = store.get().open;
-      if (!open) return;
-      await calls.post(`/p/${open.project}/api/term/send`, { lane: open.lane, ...act }).catch((why) => lane({ failed: said(why, "Couldn’t reach the computer.") }));
+      const l = info();
+      if (!open || !l || !typed(l) || closedBecause(l) || open.readState === "unavailable" || store.get().status.kind !== "online") return false;
+      const from = watching;
+      const result = await calls.post<{ ok: boolean }>(`/p/${open.project}/api/term/send`, { lane: open.lane, ...act }).catch(() => undefined);
+      return from === watching && !!result?.ok;
     },
     answer,
     close() {

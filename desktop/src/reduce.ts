@@ -340,7 +340,7 @@ const REFERENCES = "\n\nReferenced files in this checkout (JSON paths):\n";
 /// after a redraw and came back without its files, checks, commit and rewind.
 const ATTACHED = /\s+Attached file: [\s\S]*$/;
 const UPLOADS = /\n*Attached files in this checkout \([^)]*\):\n[\s\S]*$/;
-function words(prompt: string): string {
+export function promptWords(prompt: string): string {
   const cut = prompt.replace(ATTACHED, "").replace(UPLOADS, "");
   const references = cut.indexOf(REFERENCES);
   return (references < 0 ? cut : cut.slice(0, references)).trim();
@@ -351,7 +351,7 @@ function words(prompt: string): string {
 const uploads = (prompt: string) => [...prompt.replace(ATTACHED, "").matchAll(/\.keel\/attachments\/[^\s"'<>]+/g)].map((m) => m[0]).sort().join("\n");
 
 function samePrompt(shown: string | null, written: string | null): boolean {
-  return shown === written || (!!shown && !!written && words(shown) === words(written) && uploads(shown) === uploads(written));
+  return shown === written || (!!shown && !!written && promptWords(shown) === promptWords(written) && uploads(shown) === uploads(written));
 }
 
 /// How a turn ended, kept from the live view when the transcript cannot say: a failed or stopped

@@ -2,8 +2,10 @@
 // lists under a large title, each row a status tile, the lane's name and what it is doing.
 import type { ComponentChildren } from "preact";
 import { useState } from "preact/hooks";
+import { SessionActions } from "./session-picker";
+import { laneLink } from "./sessions";
 import { ago } from "./changes";
-import { closedBecause, laneState, readOnly, type LaneInfo, type Project, type State } from "./controller";
+import { closedBecause, laneState, readOnly, type Controller, type LaneInfo, type Project, type State } from "./controller";
 import { Icon, Mark, OyaMark, Spinner, type IconName } from "./icons";
 
 type LaneState = ReturnType<typeof laneState>;
@@ -45,17 +47,19 @@ function LaneRow({ project, lane }: { project: Project; lane: LaneInfo }) {
           <span class="row-text">
             <span class="row-title">{title}</span>
             <span class="row-sub">{state === "needs" ? "Waiting for your answer on the computer" : tag(lane)}</span>
+            {lane.delivery && <span class="lane-delivery">{lane.delivery}</span>}
           </span>
         </div>
       </li>
     );
   return (
     <li>
-      <a class={`lane-row ${state}`} href={`#lane/${project.id}/${encodeURIComponent(lane.id)}`}>
+      <a class={`lane-row ${state}`} href={laneLink(project.id, lane, state === "needs")}>
         <Mark mark={lane.mark} />
         <span class="row-text">
           <span class="row-title">{title}</span>
           <span class="row-sub">{line(lane, state)}</span>
+          {lane.delivery && <span class="lane-delivery">{lane.delivery}</span>}
         </span>
         {/* A light for what is live; a chevron for a lane at rest, which says it opens. */}
         {state !== "idle" ? <span class={`pulse ${state}`} aria-hidden="true" /> : <Icon class="chevron" name="forward" size={16} />}
@@ -66,7 +70,7 @@ function LaneRow({ project, lane }: { project: Project; lane: LaneInfo }) {
 
 const ORDER: Record<LaneState, number> = { needs: 0, working: 1, idle: 2 };
 
-function ProjectGroup({ project, only }: { project: Project; only: boolean }) {
+function ProjectGroup({ project, only, app }: { project: Project; only: boolean; app: Controller }) {
   // What is live first: lanes that need the person, then lanes that are working. Under a
   // hairline, the rest: lanes at rest, then lanes that live on the computer, listed quietly.
   const open = project.lanes.filter((l) => !closedBecause(l)).sort((a, b) => ORDER[laneState(project, a)] - ORDER[laneState(project, b)]);
@@ -77,8 +81,8 @@ function ProjectGroup({ project, only }: { project: Project; only: boolean }) {
   const row = (lane: LaneInfo) => <LaneRow key={lane.id} project={project} lane={lane} />;
   return (
     <section class="project">
-      <h2>{project.name}</h2>
-      {shown.length === 0 && rest.length === 0 && <p class="empty dim">No lanes open in this project.</p>}
+      <div class="project-head"><h2>{project.name}</h2>{!only && <SessionActions project={project} app={app} />}</div>
+      {!project.stale && shown.length === 0 && rest.length === 0 && <p class="empty dim">No lanes open in this project.</p>}
       {shown.length > 0 && <ul class="lanes">{shown.map(row)}</ul>}
       {shown.length > 0 && rest.length > 0 && <hr class="rest-rule" />}
       {rest.length > 0 && <ul class="lanes rest">{rest.map(row)}</ul>}
@@ -126,7 +130,7 @@ function nextWaiting(projects: Project[]): string | undefined {
 
 /** `top` is said under the title (a connection that stopped); `notice` after the lanes (the
  *  app's offer of notifications), where it does not stand between the person and their lanes. */
-export function HomeScreen({ state, top, notice, retry }: { state: State; top?: ComponentChildren; notice?: ComponentChildren; retry(): void }) {
+export function HomeScreen({ app, state, top, notice, retry }: { app: Controller; state: State; top?: ComponentChildren; notice?: ComponentChildren; retry(): void }) {
   const { projects, name } = state;
   const away = state.status.kind === "reconnecting";
   const [only, setOnly] = useState(false);
@@ -146,7 +150,8 @@ export function HomeScreen({ state, top, notice, retry }: { state: State; top?: 
         {top}
       </header>
       <div class="home-body">
-        {!projects && <p class="connecting pad" role="status"><Spinner />Reading what’s open on {name}…</p>}
+        {state.refreshFailed && !away && <div class="read-error"><span role="status">Couldn’t refresh all lanes.</span><button class="link" onClick={retry}>Try again</button></div>}
+        {!projects && !state.refreshFailed && state.status.kind !== "stopped" && <p class="connecting pad" role="status"><Spinner />Reading what’s open on {name}…</p>}
         {projects?.length === 0 && (
           <div class="empty">
             <h2>No projects are open on {name}.</h2>
@@ -154,7 +159,7 @@ export function HomeScreen({ state, top, notice, retry }: { state: State; top?: 
           </div>
         )}
         {only && waiting === 0 && <p class="dim pad">Nothing is waiting on you.</p>}
-        {projects && ranked(projects).map((project) => <ProjectGroup key={project.id} project={project} only={only} />)}
+        {projects && ranked(projects).map((project) => <ProjectGroup app={app} key={project.id} project={project} only={only} />)}
         {!only && notice}
       </div>
       {projects && projects.length > 0 && (

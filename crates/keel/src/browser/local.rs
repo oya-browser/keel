@@ -326,7 +326,11 @@ impl Page {
     /// Press `keys` one after another in the owned tab: what a person driving from their phone
     /// types. The tab is chosen once and nothing is observed between keys, so a password is
     /// typed in a moment rather than a second a character, and reaches the page only as keys.
-    pub async fn press_all(&mut self, keys: &[String]) -> Result<(), String> {
+    pub async fn press_all(
+        &mut self,
+        keys: &[String],
+        current: impl Fn() -> bool,
+    ) -> Result<(), String> {
         let tab = self
             .tab
             .ok_or("No page is open in this lane. Open one with browser_open, then retry.")?;
@@ -338,6 +342,9 @@ impl Page {
             .as_mut()
             .ok_or("Local Oya is not connected. Open a page with browser_open to reconnect.")?;
         for key in keys {
+            if !current() {
+                return Err("Browser control changed.".into());
+            }
             client.tool("press_key", json!({ "key": key })).await?;
         }
         Ok(())

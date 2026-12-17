@@ -226,6 +226,22 @@ impl Repository {
         s.messages = record.messages;
         s
     }
+    /// Restore a registered runtime chat in this project only. A missing transcript
+    /// stays missing and live sessions still come from the native discovery pass.
+    pub(super) fn discover(
+        &self,
+        repo: &Utf8Path,
+        home: &Utf8Path,
+    ) -> Result<Vec<Session>, String> {
+        let registered = self.load()?;
+        let raw = keel_workspace::discover_registered(repo, home, |id| {
+            registered
+                .get(&format!("claude:{id}"))
+                .is_some_and(|r| r.identity.repo == repo)
+        });
+        self.list(repo, raw)
+    }
+
     /// Merge native Claude discovery with registered provider sessions through one resolver.
     pub fn list(&self, repo: &Utf8Path, mut raw: Vec<Session>) -> Result<Vec<Session>, String> {
         for s in &mut raw {

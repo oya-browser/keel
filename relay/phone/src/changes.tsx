@@ -2,6 +2,7 @@
 // file's diff, and the lane's recent commits. Read when the tab opens and when asked again.
 import { useEffect, useState } from "preact/hooks";
 import type { Controller, LaneInfo } from "./controller";
+import { useSection } from "./section";
 import { Icon, Spinner } from "./icons";
 
 interface Change { path: string; status: string; label: string }
@@ -74,12 +75,8 @@ function Hunks({ diff }: { diff: Diff }) {
 
 /** What one commit changed: its files, each with its counts, opening to its diff in place. */
 function CommitView({ app, lane, commit, back }: { app: Controller; lane: LaneInfo; commit: Commit; back(): void }) {
-  const [files, setFiles] = useState<Diff[] | "failed">();
+  const { result: files, retry } = useSection<Diff[]>(app, scoped("/api/git/commit/diff", lane, { sha: commit.sha }));
   const [open, setOpen] = useState<string>();
-  useEffect(() => {
-    setFiles(undefined);
-    app.read<Diff[]>(scoped("/api/git/commit/diff", lane, { sha: commit.sha })).then(setFiles, () => setFiles("failed"));
-  }, [commit.sha]);
   return (
     <div class="pane diff-pane">
       <div class="sub-bar">
@@ -92,7 +89,7 @@ function CommitView({ app, lane, commit, back }: { app: Controller; lane: LaneIn
           <p class="row-sub mono">{ago(commit.when)}{Array.isArray(files) ? ` · ${files.length} ${files.length === 1 ? "file" : "files"}` : ""}</p>
         </div>
         {!files && <p class="connecting pad" role="status"><Spinner />Reading the commit…</p>}
-        {files === "failed" && <p class="failure pad" role="alert">Couldn’t read this commit. <button class="link" onClick={back}>Back</button></p>}
+        {files === "failed" && <p class="failure pad" role="alert">Couldn’t read this commit. <button class="link" onClick={retry}>Try again</button></p>}
         {Array.isArray(files) && files.length === 0 && <p class="dim pad">This commit changed no files.</p>}
         {Array.isArray(files) && files.map((diff) => {
           const { adds, dels } = tally(diff);
@@ -118,11 +115,7 @@ function CommitView({ app, lane, commit, back }: { app: Controller; lane: LaneIn
 }
 
 function FileDiff({ app, lane, path, back }: { app: Controller; lane: LaneInfo; path: string; back(): void }) {
-  const [diff, setDiff] = useState<Diff | "failed">();
-  useEffect(() => {
-    setDiff(undefined);
-    app.read<Diff>(scoped("/api/git/diff", lane, { path })).then(setDiff, () => setDiff("failed"));
-  }, [path]);
+  const { result: diff, retry } = useSection<Diff>(app, scoped("/api/git/diff", lane, { path }));
   const counted = typeof diff === "object" ? tally(diff) : undefined;
   return (
     <div class="pane diff-pane">
@@ -132,7 +125,7 @@ function FileDiff({ app, lane, path, back }: { app: Controller; lane: LaneInfo; 
         {counted && <span class="counts"><b class="add">+{counted.adds}</b> <b class="del">−{counted.dels}</b></span>}
       </div>
       {!diff && <p class="connecting pad" role="status"><Spinner />Reading the diff…</p>}
-      {diff === "failed" && <p class="failure pad" role="alert">Couldn’t read this diff. <button class="link" onClick={back}>Back</button></p>}
+      {diff === "failed" && <p class="failure pad" role="alert">Couldn’t read this diff. <button class="link" onClick={retry}>Try again</button></p>}
       {typeof diff === "object" && <div class="diff-scroll"><Hunks diff={diff} /></div>}
     </div>
   );
@@ -141,16 +134,14 @@ function FileDiff({ app, lane, path, back }: { app: Controller; lane: LaneInfo; 
 /** `counted` is told how many files changed, for the tab's own label. `onBack` is handed what
  *  the lane's Back does here first: close an open diff, and say whether there was one. */
 export function Changes({ app, lane, counted, onBack }: { app: Controller; lane: LaneInfo; counted(n: number): void; onBack?(close: () => boolean): void }) {
-  const [status, setStatus] = useState<Status | "failed">();
-  const [commits, setCommits] = useState<Commit[]>([]);
+  const { result: status, retry } = useSection<Status>(app, scoped("/api/git/status", lane));
+  const log = useSection<Commit[]>(app, scoped("/api/git/log", lane, { n: String(COMMITS) }));
+  const commits = log.result;
   const [file, setFile] = useState<string>();
   const [commit, setCommit] = useState<Commit>();
-  const load = () => {
-    setStatus(undefined);
-    app.read<Status>(scoped("/api/git/status", lane)).then((read) => (setStatus(read), counted(read.changes.length)), () => setStatus("failed"));
-    app.read<Commit[]>(scoped("/api/git/log", lane, { n: String(COMMITS) })).then(setCommits, () => setCommits([]));
-  };
-  useEffect(load, [lane.id]);
+  useEffect(() => {
+    if (status && status !== "failed") counted(status.changes.length);
+  }, [status]);
   useEffect(() => {
     onBack?.(() => {
       if (!file && !commit) return false;
@@ -162,7 +153,7 @@ export function Changes({ app, lane, counted, onBack }: { app: Controller; lane:
   if (file) return <FileDiff app={app} lane={lane} path={file} back={() => setFile(undefined)} />;
   if (commit) return <CommitView app={app} lane={lane} commit={commit} back={() => setCommit(undefined)} />;
   if (!status) return <div class="pane"><p class="connecting pad" role="status"><Spinner />Reading changes…</p></div>;
-  if (status === "failed") return <div class="pane"><p class="failure pad" role="alert">Couldn’t read changes. <button class="link" onClick={load}>Try again</button></p></div>;
+  if (status === "failed") return <div class="pane"><p class="failure pad" role="alert">Couldn’t read changes. <button class="link" onClick={retry}>Try again</button></p></div>;
   const files = status.changes;
   return (
     <div class="pane changes">
@@ -188,7 +179,9 @@ export function Changes({ app, lane, counted, onBack }: { app: Controller; lane:
           })}
         </ul>
       )}
-      {commits.length > 0 && (
+      {!commits && <p class="connecting pad" role="status"><Spinner />Reading recent commits…</p>}
+      {commits === "failed" && <p class="failure pad" role="alert">Couldn’t read recent commits. <button class="link" onClick={log.retry}>Try again</button></p>}
+      {Array.isArray(commits) && commits.length > 0 && (
         <>
           <h2 class="section">Recent commits</h2>
           <ul class="group">

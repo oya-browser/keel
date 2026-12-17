@@ -5,7 +5,7 @@ import { Terminal as Xterm } from "@xterm/xterm";
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { Controller, LaneInfo } from "./controller";
 import { Spinner } from "./icons";
-import { plain } from "./glyphs";
+import { terminalStream, type TerminalState } from "./terminal-stream";
 import { Keys } from "./keys";
 import { settle } from "./settle";
 import { drawAhead } from "./ahead";
@@ -25,17 +25,6 @@ const FONT = "Menlo, ui-monospace, SFMono-Regular, monospace";
 const PROBE = 40;
 /** The frame's side padding in CSS pixels (`.term-frame`). */
 const FRAME_PAD = 12;
-/** The least a keyboard takes of the screen's height, in CSS pixels: less is a toolbar. */
-const KEYBOARD_PX = 120;
-
-/** Bytes from base64, as the computer sends terminal output. */
-function bytes(base64: string): Uint8Array {
-  const raw = atob(base64);
-  const out = new Uint8Array(raw.length);
-  for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
-  return out;
-}
-
 /** The emulator writes its colours and cell sizes as `<style>` elements, which the page's
  *  content policy refuses. Their text is carried into a stylesheet built by script, which the
  *  policy allows, and kept in step as the emulator rewrites them. */
@@ -109,21 +98,24 @@ function gridFor(frame: HTMLElement, term: Xterm): { cols: number; rows: number 
   return { cols: Math.max(FEWEST.cols, Math.floor(room / wide) - 1), rows: Math.max(FEWEST.rows, Math.floor(frame.clientHeight / tall)) };
 }
 
+/** The live terminal and its keyboard controls, attached only while this tab is visible. */
 export default function TerminalPane({ app, lane, online }: { app: Controller; lane: LaneInfo; online: boolean }) {
   const frame = useRef<HTMLDivElement>(null);
   const term = useRef<Xterm | undefined>(undefined);
   const ctrl = useRef(false);
   const [held, setHeld] = useState(false);
-  const [state, setState] = useState<"opening" | "live" | "ended" | "closed">("opening");
+  const [state, setState] = useState<TerminalState>("opening");
+  const [notice, report] = useState("");
   const [why, setWhy] = useState("");
-  const [again, setAgain] = useState(0);
+  const feed = useRef<ReturnType<typeof terminalStream> | undefined>(undefined);
   const [keyboard, setKeyboard] = useState(false);
   const [settled, setSettled] = useState(false);
   const arm = (on: boolean) => ((ctrl.current = on), setHeld(on));
   useEffect(() => {
     const xterm = new Xterm({ fontSize: FONT_PX, fontFamily: FONT, scrollback: SCROLLBACK, cursorBlink: true, theme: { background: "#0a0b0c", foreground: "#ededea", cursor: "#cdee1f" } });
     term.current = xterm;
-    xterm.open(frame.current!);
+    const host = frame.current!;
+    xterm.open(host);
     const unadopt = adoptStyles(frame.current!);
     // A swipe is the mouse wheel when the program asked for the mouse. A full-screen agent
     // turns mouse reporting on and scrolls its own history on the wheel, and xterm leaves
@@ -145,43 +137,23 @@ export default function TerminalPane({ app, lane, online }: { app: Controller; l
       ahead.drag(moved);
     };
     const swipeEnd = () => ahead.release();
-    frame.current!.addEventListener("touchstart", swipeStart, { passive: true });
-    frame.current!.addEventListener("touchmove", swipe, { passive: false });
-    frame.current!.addEventListener("touchend", swipeEnd, { passive: true });
-    setState("opening");
-    // What the keyboard types goes to the terminal as it is, a burst at a time. With Ctrl held,
-    // the next letter is that control key.
-    // A key is sent the moment it is typed. While that request is on its way, what is typed
-    // next gathers and goes as one request after it: never held back, and never out of order.
-    let typed = "";
-    let sending = false;
-    const flush = async () => {
-      if (sending || !typed) return;
-      sending = true;
-      const raw = typed;
-      typed = "";
-      await app.term({ raw });
-      sending = false;
-      void flush();
-    };
+    host.addEventListener("touchstart", swipeStart, { passive: true });
+    host.addEventListener("touchmove", swipe, { passive: false });
+    host.addEventListener("touchend", swipeEnd, { passive: true });
+    host.addEventListener("touchcancel", swipeEnd, { passive: true });
     const typing = xterm.onData((data) => {
       if (ctrl.current && /^[a-zA-Z]$/.test(data)) {
         arm(false);
-        typed += String.fromCharCode(data.toLowerCase().charCodeAt(0) & CTRL_MASK);
-      }
-      // A phone keyboard's Return arrives as a line feed, which a terminal program reads as
-      // "new line", not "send". It is the Enter key: sent as one.
-      else typed += data.replace(/\r?\n/g, "\r");
-      void flush();
+        feed.current?.raw(String.fromCharCode(data.toLowerCase().charCodeAt(0) & CTRL_MASK));
+      } else feed.current?.raw(data.replace(/\r?\n/g, "\r"));
     });
-    // The key row is for the on-screen keyboard, which has no esc, ctrl, tab or arrows. It
-    // shows while that keyboard is taking up screen, and never for a hardware keyboard, which
-    // has those keys and takes up none.
+    // Hardware keyboards and some web views focus without resizing the viewport.
     const field = xterm.textarea;
-    const view = window.visualViewport;
-    const covered = () => setKeyboard(!!view && window.innerHeight - view.height > KEYBOARD_PX);
-    const blurred = () => setKeyboard(false);
-    view?.addEventListener("resize", covered);
+    const focused = () => setKeyboard(true);
+    const blurred = () => { setKeyboard(false); arm(false); };
+    field?.setAttribute("aria-label", "Terminal input");
+    field?.setAttribute("autocapitalize", "off");
+    field?.addEventListener("focus", focused);
     field?.addEventListener("blur", blurred);
     // The terminal is sized to this screen, and again whenever the room changes.
     let asked = "";
@@ -192,68 +164,94 @@ export default function TerminalPane({ app, lane, online }: { app: Controller; l
         const grid = frame.current && gridFor(frame.current, xterm);
         if (!grid || `${grid.cols}x${grid.rows}` === asked) return;
         asked = `${grid.cols}x${grid.rows}`;
-        void app.term({ resize: grid });
+        feed.current?.resize(grid);
       }, SETTLE_MS);
     };
     const sized = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(fit);
     sized?.observe(frame.current!);
-    // Opening a terminal is a replay of what it last wrote, then a resize to this screen and a
-    // redraw: drawn as it happened, that was the screen scrolling about before it came to rest.
-    // It is shown once it has been quiet for a moment, or after a ceiling if it never is.
-    setSettled(false);
-    // Decoded as a stream, so a character split across two chunks is still one character.
-    const decoder = new TextDecoder();
-    const shown = settle(() => (xterm.scrollToBottom(), setSettled(true)));
-    const stop = app.watch(
-      `/api/term/watch?lane=${encodeURIComponent(lane.id)}`,
-      (event) => {
-        if (event.event === "size") {
-          const size = JSON.parse(event.data) as { cols: number; rows: number };
-          xterm.resize(size.cols, size.rows);
-          setState("live");
-          fit();
-          shown.resize();
-        } else if (event.event === "reset") xterm.reset();
-        else if (event.event === "out") (xterm.write(plain(decoder.decode(bytes(event.data), { stream: true })), ahead.redrawn), shown.output());
-        else if (event.event === "ended") (setState("ended"), shown.stop());
-      },
-      (reason) => {
+    let disposed = false;
+    const shown = settle(() => {
+      if (disposed) return;
+      xterm.scrollToBottom();
+      setSettled(true);
+    });
+    const stream = terminalStream(app, lane.id, {
+      status: report,
+      state(next, reason) {
+        setState(next);
         setWhy(reason ?? "");
-        setState((now) => (now === "ended" ? now : "closed"));
+        xterm.options.disableStdin = next !== "live";
+        if (next !== "live") {
+          xterm.blur();
+          setKeyboard(false);
+          arm(false);
+          clearTimeout(resizing);
+          asked = "";
+          ahead.stop();
+        }
+        if (next === "ended") shown.stop();
       },
-    );
+      reset() { xterm.reset(); },
+      size(cols, rows) {
+        xterm.resize(cols, rows);
+        fit();
+        shown.resize();
+      },
+      output(text) {
+        xterm.write(text, () => {
+          if (disposed) return;
+          shown.output();
+          ahead.redrawn();
+        });
+      },
+    });
+    feed.current = stream;
+    const wake = () => { if (document.visibilityState === "visible") stream.restart(); };
+    document.addEventListener("visibilitychange", wake);
     return () => {
-      stop();
+      disposed = true;
+      document.removeEventListener("visibilitychange", wake);
+      stream.close();
+      feed.current = undefined;
       shown.stop();
       clearTimeout(resizing);
-      view?.removeEventListener("resize", covered);
+      field?.removeEventListener("focus", focused);
       field?.removeEventListener("blur", blurred);
       sized?.disconnect();
       typing.dispose();
       unadopt();
-      frame.current?.removeEventListener("touchstart", swipeStart);
-      frame.current?.removeEventListener("touchmove", swipe);
-      frame.current?.removeEventListener("touchend", swipeEnd);
+      host.removeEventListener("touchstart", swipeStart);
+      host.removeEventListener("touchmove", swipe);
+      host.removeEventListener("touchend", swipeEnd);
+      host.removeEventListener("touchcancel", swipeEnd);
       ahead.stop();
       xterm.dispose();
     };
-  }, [lane.id, again]);
+  }, [app, lane.id]);
+  useEffect(() => { feed.current?.restart(); }, [app, lane.id, online]);
   const live = state === "live" && online;
+  // Some embedded views update activeElement without firing a focus event. Keep this
+  // synchronous with the user gesture so iOS can open its software keyboard.
+  const keyboardFocus = (show: boolean) => {
+    const current = term.current;
+    if (!current || !live) return;
+    if (show) current.focus();
+    else current.blur();
+    setKeyboard(document.activeElement === current.textarea);
+  };
   return (
     <div class="pane term-pane">
       {state !== "live" && (
         <div class="term-bar">
           <span class="dim">{state === "opening" ? "Opening the terminal…" : state === "ended" ? "This terminal has ended." : why || "The terminal isn’t open on the computer."}</span>
-          {state !== "opening" && <button class="link" onClick={() => setAgain((n) => n + 1)}>Try again</button>}
+          {state !== "opening" && <button class="link" onClick={() => online ? feed.current?.restart(true) : app.retry()}>Try again</button>}
         </div>
       )}
       {state === "live" && !settled && <p class="connecting pad term-opening" role="status"><Spinner />Opening the terminal…</p>}
-      <div class={`term-frame${live ? "" : " dimmed"}${settled ? "" : " settling"}`} ref={frame} onClick={() => term.current?.focus()} />
-      {keyboard && (
-        <footer class="term-keys">
-          <Keys app={app} disabled={!live} ctrl={held} setCtrl={arm} />
-        </footer>
-      )}
+      {live && notice && <button class="term-status" aria-live="polite" onClick={() => report("")}>{notice}</button>}
+      <div class={`term-frame${live ? "" : " dimmed"}${settled ? "" : " settling"}`} ref={frame} onClick={() => keyboardFocus(true)} />
+      <Keys press={(key) => feed.current?.key(key)} disabled={!live} ctrl={held} setCtrl={arm}
+        focused={keyboard} keyboard={keyboardFocus} />
     </div>
   );
 }

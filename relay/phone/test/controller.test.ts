@@ -1,9 +1,10 @@
 // The page's behaviour end to end against a pretend computer: pairing and its confirmation,
 // a removed phone, a lane's turn, sending, and the cards that hold a turn.
-import { afterEach, expect, test } from "vitest";
-import { closedBecause, laneState, start, waiting, type Controller, type LaneInfo, type Open, type Project } from "../src/controller";
+import { afterEach, expect, test, vi } from "vitest";
+import { closedBecause, emptyChat, laneState, start, waiting, type Controller, type LaneInfo, type Open, type Project } from "../src/controller";
 import { EMPTY, type Pending } from "../src/fold";
-import type { Pairing } from "../src/link";
+import { load, save, type Pairing } from "../src/link";
+import { PhoneStorage } from "./storage";
 import { desk, type Asked, type Desk, type Reply } from "./desk";
 
 const LANE: LaneInfo = { id: "lane-1", title: "Checkout", agent: "agent-b", interface: "chat", session: "s-1", known: true, isolated: false, elsewhere: false, running: false, model: "m" };
@@ -16,6 +17,7 @@ interface World {
   redeem: Reply;
   busy: boolean;
   steer: Reply;
+  submission?: Reply;
   cards: unknown[];
   lane?: Partial<LaneInfo>;
   /** What the computer says about its account, for the plan screen. */
@@ -32,8 +34,9 @@ function routes(world: World) {
     if (path === "/p/p1/api/lanes" && (world as { broken?: boolean }).broken) return { status: 502, text: "That project is not open." };
     if (path === "/p/p1/api/lanes") return { json: [{ ...LANE, ...world.lane, running: world.busy }] };
     if (path === "/p/p1/api/approve/open") return { json: world.cards };
+    if (path === "/p/p1/api/chat/send") return world.submission ?? { json: { id: (asked.body as { id: string }).id, accepted: true, running: true } };
     if (path === "/p/p1/api/attach") return { json: { path: ".keel/attachments/1-photo.jpg", bytes: 3 } };
-    if (path === "/p/p1/api/chat/events" || path === "/p/p1/api/events" || path === "/p/p1/api/session/tail") return { events: true };
+    if (path === "/p/p1/api/term/watch" || path === "/p/p1/api/chat/events" || path === "/p/p1/api/events" || path === "/p/p1/api/session/tail") return { events: true };
     if (path === "/p/p1/api/chat/control" && (asked.body as { method: string }).method === "steer") return world.steer;
     if (path === "/p/p1/api/approve/answer" && (world as { late?: boolean }).late) return { json: { ok: false } };
     return { json: { ok: true, accepted: true, running: true, stopped: true } };
@@ -45,12 +48,13 @@ async function begin(pairing: Partial<Pairing>, change: Partial<World> = {}) {
   const far: Desk = await desk(routes(world));
   let kept: Pairing | undefined;
   let clock = 1000;
+  let submission = 0;
   app = start({ r: far.rendezvous, k: far.pin, name: "Studio Mac", ...pairing }, {
     dial: () => far.dial(),
     keep: (next) => (kept = next),
     deviceName: "Phone",
     now: () => clock,
-    uuid: () => "submission-1",
+    uuid: () => `submission-${++submission}`,
     pause: () => new Promise((resolve) => setTimeout(resolve, 5)),
   });
   const state = () => app!.store.get();
@@ -144,11 +148,34 @@ test("a message is sent as the window would send it, once", async () => {
   expect(await app.send("   ")).toBe(false);
 });
 
+test("a relay drop after a send resumes the journal and confirms delivery without resending", async () => {
+  const { far, state, app } = await begin({ token: "tok", confirmed: true }, { submission: { events: true } });
+  const journal = "/p/p1/api/chat/events";
+  const posts = () => far.asked.filter((a) => a.path === "/p/p1/api/chat/send");
+  await far.until(() => state().projects);
+  app.open("p1", "lane-1");
+  await far.until(() => far.asked.some((a) => a.path.startsWith(journal)));
+  await far.push(journal, "record", record(1, "idle", null));
+  await far.push(journal, "caught-up", { running: false });
+  await far.until(() => state().open?.view.loaded);
+  const sent = app.send("Send only once");
+  await far.until(() => posts().length === 1);
+  far.drop(4409);
+  expect(await sent).toBe(false);
+  await far.until(() => far.asked.some((a) => a.path.startsWith(journal) && a.path.includes("after=1")));
+  await far.push(journal, "record", record(2, "accepted", { id: "submission-1" }));
+  await far.push(journal, "record", record(3, "idle", null));
+  await far.push(journal, "caught-up", { running: false });
+  await far.until(() => state().open?.view.cursor === 3);
+  expect(state().open).toMatchObject({ readState: "live", confirmed: { text: "Send only once" }, failed: undefined });
+  expect(posts()).toHaveLength(1);
+});
+
 test("a message sent while a turn runs is queued, and goes when the turn ends", async () => {
   const { far, state, app } = await begin({ token: "tok", confirmed: true }, { busy: true });
   await far.until(() => state().projects);
   app.open("p1", "lane-1");
-  await far.push("/p/p1/api/chat/events", "caught-up", { running: true }).then(() => far.until(() => far.asked.some((a) => a.path.startsWith("/p/p1/api/chat/events"))));
+  await far.until(() => far.asked.some((a) => a.path.startsWith("/p/p1/api/chat/events")));
   await far.push("/p/p1/api/chat/events", "caught-up", { running: true });
   await far.until(() => state().open?.view.running);
   expect(await app.send("also lint")).toBe(true);
@@ -158,7 +185,8 @@ test("a message sent while a turn runs is queued, and goes when the turn ends", 
   app.unqueue(state().open!.queued[1].id);
   // The turn ends: the next message is sent as a turn of its own, once.
   await far.push("/p/p1/api/chat/events", "caught-up", { running: false });
-  await far.until(() => far.asked.some((a) => a.path === "/p/p1/api/chat/send"));
+  // The desk sees the POST before the encrypted receipt has reached the phone.
+  await far.until(() => far.asked.some((a) => a.path === "/p/p1/api/chat/send") && !state().open!.sending);
   expect(far.asked.filter((a) => a.path === "/p/p1/api/chat/send").map((a) => (a.body as { prompt: string }).prompt)).toEqual(["also lint"]);
   expect(state().open!.queued).toEqual([]);
 });
@@ -225,9 +253,9 @@ test("a lane a phone cannot open says which reason it is", () => {
   expect(closedBecause(LANE)).toBeUndefined();
   expect(closedBecause({ ...LANE, isolated: true })).toContain("Not started");
   expect(closedBecause({ ...LANE, isolated: true, wt: "feature" })).toBeUndefined();
-  // A terminal or outside lane opens when the window follows its transcript, and says so when not.
+  // A local terminal has its own grid even before a transcript exists.
   expect(closedBecause({ ...LANE, interface: "terminal", follows: true })).toBeUndefined();
-  expect(closedBecause({ ...LANE, interface: "terminal", follows: false })).toContain("Nothing to show yet");
+  expect(closedBecause({ ...LANE, interface: "terminal", follows: false })).toBeUndefined();
   expect(closedBecause({ ...LANE, elsewhere: true, follows: true })).toBeUndefined();
   expect(closedBecause({ ...LANE, elsewhere: true })).toContain("Nothing to show yet");
 });
@@ -257,7 +285,7 @@ test("a terminal lane follows its transcript as a reader, from the start on ever
   await far.until(() => !state().open!.view.running);
 });
 
-test("a message typed into a busy terminal lane is listed as sent until its turn ends", async () => {
+test("a terminal command stays visible through idle until its prompt arrives", async () => {
   const { far, state, app } = await begin({ token: "tok", confirmed: true }, { lane: TERMINAL });
   await far.until(() => state().projects);
   app.open("p1", "lane-1");
@@ -267,11 +295,17 @@ test("a message typed into a busy terminal lane is listed as sent until its turn
   await far.push("/p/p1/api/session/tail", "observation", { running: true });
   await far.until(() => state().open?.view.running);
   expect(await app.send("also lint")).toBe(true);
-  expect(state().open!.queued).toEqual([expect.objectContaining({ text: "also lint", handed: true })]);
-  await far.push("/p/p1/api/session/tail", "ended", "gone");
-  await far.until(() => state().open!.queued.length === 0);
+  await far.push("/p/p1/api/session/tail", "observation", { running: false });
+  await far.until(() => !state().open?.view.running);
+  expect(state().open!.previews).toEqual([expect.objectContaining({ text: "also lint", sending: false })]);
+  expect(await app.send("also lint")).toBe(true);
+  await far.push("/p/p1/api/session/tail", "turn", [{ turn: "u2", op: "open", prompt: "also lint" }]);
+  await far.until(() => state().open!.previews?.length === 1);
+  expect(state().open!.previews![0].id).toBe("submission-2");
+  await far.push("/p/p1/api/session/tail", "turn", [{ turn: "u3", op: "open", prompt: "also lint" }]);
+  await far.until(() => state().open!.previews?.length === 0);
   // Handed over once: the end of the turn sends nothing again.
-  expect(far.asked.filter((a) => a.method === "POST")).toHaveLength(1);
+  expect(far.asked.filter((a) => a.method === "POST")).toHaveLength(2);
 });
 
 test("a terminal lane is typed into on the computer's terminal, never sent a turn or stopped", async () => {
@@ -331,8 +365,17 @@ test("with no pairing the page says how to get one, and a broken link says so", 
 });
 
 const card = (id: string): Pending => ({ id, lane: "lane-1", tool: "Bash", command: "ls", input: null, session_id: "s-1" });
-const opened = (change: Partial<Open> = {}, view: Partial<Open["view"]> = {}): Open => ({ project: "p1", lane: "lane-1", view: { ...EMPTY, ...view }, cards: [], sending: false, queued: [], ...change });
+const opened = (change: Partial<Open> = {}, view: Partial<Open["view"]> = {}): Open => ({ project: "p1", lane: "lane-1", scope: "test", readState: "live", view: { ...EMPTY, ...view }, cards: [], sending: false, queued: [], ...change });
 const PROJECT: Project = { id: "p1", name: "storefront", lanes: [LANE], needs: [] };
+
+test("the first-message hint disappears as soon as a message or request is pending", () => {
+  expect(emptyChat(opened())).toBe(true);
+  expect(emptyChat(opened({ sending: true }))).toBe(false);
+  expect(emptyChat(opened({ queued: [{ id: "q", text: "hello", attachments: [] }] }))).toBe(false);
+  expect(emptyChat(opened({ previews: [{ id: "q", text: "hello", terminal: false, sending: false }] }))).toBe(false);
+  expect(emptyChat(opened({}, { running: true }))).toBe(false);
+  expect(emptyChat(opened({ cards: [card("first")] }))).toBe(false);
+});
 
 test("a card waiting beats a lane working, on every screen", () => {
   expect(laneState({ ...PROJECT, needs: ["lane-1"] }, { ...LANE, running: true })).toBe("needs");
@@ -376,4 +419,120 @@ test("the plan screen learns the account to buy for from the computer, and nothi
   const down = await begin({ token: "tok", confirmed: true }, { plan: new Error("down") });
   await down.far.until(() => down.state().projects);
   expect(await down.app.plan()).toBeUndefined();
+});
+
+test("a relay redemption that stalls on a live session can retry with its confirmation code", async () => {
+  vi.useFakeTimers();
+  try {
+    const { world, app, state, far, kept } = await begin({ secret: SECRET }, { confirmed: false, redeem: { events: true } });
+    await vi.waitFor(() => expect(far.asked).toHaveLength(1));
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(state().pair.kind).toBe("unreachable");
+    world.redeem = { json: { token: "second", device_id: "d" } };
+    app.retry();
+    await vi.waitFor(() => expect(state().pair.kind).toBe("waiting"));
+    expect(far.asked.filter((a) => a.path === "/api/pair/complete")).toHaveLength(2);
+    expect(far.dials).toBe(1);
+    expect(kept()?.code).toMatch(/^\d{6}$/);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("early push registration waits for the paired relay handshake", async () => {
+  const { app, far } = await begin({ confirmed: true, token: "tok" });
+  const push = { platform: "ios", token: "fixture", sandbox: true };
+  expect(await app.notifyAt(push)).toBe(true);
+  expect(far.asked.filter((a) => a.path === "/api/push").map((a) => a.body)).toEqual([push]);
+});
+
+test("another pairing saved before handshake cannot be erased by a late redemption", async () => {
+  const storage = new PhoneStorage();
+  const far = await desk(() => ({ json: { token: "old", device_id: "old" } }));
+  const next = { direct: true, name: "next", r: "", k: "", token: "next", confirmed: true };
+  app = start({ r: far.rendezvous, k: far.pin, name: "first", secret: SECRET }, {
+    storage, deviceName: "test", keep: (pair) => save(storage, pair),
+    dial() {
+      save(storage, next);
+      storage.setItem("oya-factory.draft.next", "mine");
+      return far.dial();
+    },
+  });
+  await far.until(() => app!.store.get().pair.kind === "revoked");
+  expect(far.asked).toEqual([]);
+  expect(load(storage)).toEqual(next);
+  expect(storage.getItem("oya-factory.draft.next")).toBe("mine");
+});
+
+test.each(["claude", "codex"])("%s keeps an acknowledged message visible until its own prompt appears", async (agent) => {
+  const { far, state, app } = await begin({ token: "tok", confirmed: true }, { lane: { ...TERMINAL, interface: "chat", follows: false, agent } });
+  const journal = "/p/p1/api/chat/events";
+  await far.until(() => state().projects);
+  app.open("p1", "lane-1");
+  await far.until(() => far.asked.some((a) => a.path.startsWith(journal)));
+  const turn = [{ op: "open", turn: "old", prompt: "again" }];
+  await far.push(journal, "record", record(1, "turn", turn));
+  await far.push(journal, "caught-up", { running: false });
+  await far.until(() => state().open?.view.loaded);
+  expect(app.queue("again")).toBe(true);
+  await far.until(() => state().open?.previews?.length === 1);
+  await far.push(journal, "record", record(2, "accepted", { id: "submission-1" }));
+  await far.until(() => state().open?.view.cursor === 2);
+  expect(state().open!.previews?.map((r) => r.text)).toEqual(["again"]);
+  await far.push(journal, "record", record(3, "turn", [{ ...turn[0], turn: "fresh" }]));
+  await far.until(() => state().open!.previews?.length === 0);
+  expect(state().open!.view.conv.turns.map((t) => t.prompt)).toEqual(["again", "again"]);
+});
+
+test("an external terminal accepts no messages, keys, or stop requests", async () => {
+  const { far, state, app } = await begin({ token: "tok", confirmed: true }, { lane: { ...TERMINAL, elsewhere: true } });
+  await far.until(() => state().projects);
+  app.open("p1", "lane-1");
+  expect(await app.send("no")).toBe(false);
+  expect(await app.term({ raw: "no" })).toBe(false);
+  await app.stop();
+  expect(far.asked.filter((a) => a.method === "POST")).toEqual([]);
+});
+
+test("a fresh terminal accepts keys immediately and adds the transcript once assigned", async () => {
+  const { far, state, app, world } = await begin({ token: "tok", confirmed: true }, { lane: { ...TERMINAL, agent: "codex", known: false, session: undefined, follows: false } });
+  await far.until(() => state().projects);
+  app.open("p1", "lane-1", true);
+  expect(state().open?.readState).toBe("live");
+  const seen: string[] = [];
+  const watch = "/p/p1/api/term/watch";
+  const stop = app.watch("/api/term/watch?lane=lane-1", (e) => seen.push(e.event), () => seen.push("closed"));
+  await far.until(() => far.asked.some((a) => a.path.startsWith(watch)));
+  await far.push(watch, "size", { cols: 40, rows: 20 });
+  await far.push(watch, "out", "YmVmb3Jl");
+  await far.until(() => seen.length === 2);
+  expect(await app.term({ raw: "ok" })).toBe(true);
+  expect(far.asked.some((a) => a.path.includes("/session/tail"))).toBe(false);
+  Object.assign(world.lane!, { session: "assigned", known: true, follows: true });
+  await app.refresh();
+  await far.until(() => far.asked.some((a) => a.path.includes("/session/tail?id=assigned")));
+  expect(state().open?.readState).not.toBe("unavailable");
+  await far.push(watch, "out", "YWZ0ZXI=");
+  await far.until(() => seen.length === 3);
+  expect(seen).toEqual(["size", "out", "out"]);
+  stop();
+});
+
+test.each(["claude", "codex"])("%s mid-turn queued commands retire one preview per new block", async (agent) => {
+  const { far, state, app } = await begin({ token: "tok", confirmed: true }, { lane: { ...TERMINAL, agent } });
+  await far.until(() => state().projects);
+  app.open("p1", "lane-1");
+  const tail = "/p/p1/api/session/tail";
+  const echo = (step: string) => ({ op: "text", turn: "a", step, kind: "you", append: "ping" });
+  await far.until(() => far.asked.some((a) => a.path.startsWith(tail)));
+  await far.push(tail, "turn", [{ turn: "a", op: "open", prompt: "initial" }, echo("old")]);
+  await far.push(tail, "caught-up", 120);
+  await far.until(() => state().open?.view.loaded);
+  await app.send("ping");
+  await app.send("ping");
+  await far.push(tail, "turn", [echo("new")]);
+  await far.until(() => state().open!.previews?.length === 1);
+  expect(state().open!.previews![0].id).toBe("submission-2");
+  await far.push(tail, "turn", [echo("next")]);
+  await far.until(() => state().open!.previews?.length === 0);
 });

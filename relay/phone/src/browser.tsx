@@ -3,18 +3,18 @@
 // they type goes to the field they tapped, and the agent's own browser actions are refused
 // until they hand it back. Loaded the first time the tab opens. The picture is drawn on a
 // canvas: the page's content policy takes no image that is not one of its own files.
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { Controller, LaneInfo } from "./controller";
+import { browserInput, type Field } from "./browser-input";
 import { Icon, Spinner } from "./icons";
 
 interface Frame { w: number; h: number; page_w: number; page_h: number; jpeg: string }
 type Driving = "agent" | "you" | "other" | "idle";
-type Focused = "none" | "text" | "password";
 
 /** The keys under the field, and the name the computer knows each by. */
 const KEYS: [label: string, name: string, said: string][] = [
-  ["⏎", "enter", "Enter"],
-  ["tab", "tab", "Tab"],
+  ["Tab", "tab", "Tab"],
+  ["Enter", "enter", "Enter"],
   ["⌫", "backspace", "Delete"],
   ["↑ page", "page-up", "Page up"],
   ["↓ page", "page-down", "Page down"],
@@ -44,59 +44,91 @@ export default function BrowserPane({ app, lane, online, ask }: { app: Controlle
   const [driving, setDriving] = useState<Driving>("agent");
   const [why, setWhy] = useState("");
   const [failed, setFailed] = useState("");
+  const [paused, pause] = useState(false);
+  const [canType, allowTyping] = useState(false);
   const [busy, setBusy] = useState(false);
   const [again, setAgain] = useState(0);
-  const [focused, setFocused] = useState<Focused>("none");
-  const [text, setText] = useState("");
+  const [field, display] = useState<Field>({ focus: "none", text: "", generation: 0 });
+  const input = useMemo(() => browserInput(display), []);
+  const { focus: focused, text } = field;
   const [ring, setRing] = useState<{ x: number; y: number }>();
   useEffect(() => {
     setState("opening");
-    let live = true;
+    input.clear();
+    stream.current = undefined;
+    setDriving("agent");
+    setFailed("");
+    setBusy(false);
+    allowTyping(false);
+    if (paused) return;
+    let frameId = 0;
+    if (!online) return setState("closed");
+    const reset = () => {
+      frameId++;
+      input.clear();
+      stream.current = undefined;
+      setDriving("agent");
+    };
     const stop = app.watch(
       `/api/browser/watch?lane=${encodeURIComponent(lane.id)}`,
       (event) => {
         if (event.event === "state") {
-          const said = JSON.parse(event.data) as { stream: number; driving: Driving };
+          const said = JSON.parse(event.data) as { stream: number; driving: Driving; typing?: boolean };
+          allowTyping(said.typing !== false);
+          if (stream.current !== said.stream || said.driving !== "you" || said.typing === false) input.clear();
           stream.current = said.stream;
           setDriving(said.driving);
-          // Whatever was typed and not sent does not outlive the turn at the wheel.
-          if (said.driving !== "you") (setText(""), setFocused("none"));
           return;
         }
         if (event.event === "unavailable") {
           const said = JSON.parse(event.data) as { reason: string; kind?: string };
+          // The same watch can resume frames without repeating its driver state.
+          // Forget the field immediately but retain the watch ID until disconnection.
+          frameId++;
+          input.clear();
           setWhy(said.reason);
           return setState(said.kind === "no-page" ? "empty" : "none");
         }
         if (event.event !== "frame") return;
+        const id = ++frameId;
         const frame = JSON.parse(event.data) as Frame;
         // Drawn only once decoded, so the picture never blanks between two frames.
         void createImageBitmap(new Blob([bytes(frame.jpeg) as BlobPart], { type: "image/jpeg" })).then((picture) => {
           const el = canvas.current;
-          if (!live || !el) return;
+          if (frameId !== id || !el) return picture.close();
           if (el.width !== frame.w || el.height !== frame.h) Object.assign(el, { width: frame.w, height: frame.h });
           el.getContext("2d")?.drawImage(picture, 0, 0);
+          picture.close();
           setState("live");
         }, () => undefined);
       },
       (reason) => {
+        reset();
         setWhy(reason ?? "");
         setState("closed");
       },
     );
     return () => {
-      live = false;
+      frameId++;
+      input.clear();
       stop();
     };
-  }, [lane.id, again]);
-  const you = driving === "you";
+  }, [lane.id, again, online, paused]);
+  const safe = app.protectedLink();
+  const you = driving === "you" && safe && online;
   /** One thing done to the page; why it could not be, said above the field. */
   const send = async <T,>(path: string, body: Record<string, unknown>): Promise<T | undefined> => {
+    const lease = stream.current;
+    if (lease === undefined || paused) return;
     setFailed("");
     try {
-      return await app.act<T>(path, { lane: lane.id, stream: stream.current, ...body });
+      const result = await app.act<T>(path, { lane: lane.id, stream: lease, ...body });
+      if (stream.current === lease) return result;
     } catch (reason) {
-      setFailed(reason instanceof Error ? reason.message : String(reason));
+      if (stream.current !== lease) return;
+      input.clear();
+      setFailed("text" in body ? "Typing unconfirmed. Check the page before typing again." :
+        reason instanceof Error ? reason.message : "Couldn’t control this page.");
       return undefined;
     }
   };
@@ -107,30 +139,61 @@ export default function BrowserPane({ app, lane, online, ask }: { app: Controlle
   };
   const tap = async (event: MouseEvent) => {
     const el = canvas.current;
-    if (!you || !el) return;
+    if (!you || !el || busy) return;
+    setBusy(true);
+    const focus = input.clear();
     const box = el.getBoundingClientRect();
     const at = { x: (event.clientX - box.left) / box.width, y: (event.clientY - box.top) / box.height };
     setRing(at);
     setTimeout(() => setRing(undefined), RING_MS);
-    const done = await send<{ focused?: Focused }>("/api/browser/drive/input", { tap: [at.x, at.y] });
-    if (done) setFocused(done.focused ?? "none");
-  };
-  const type = async () => {
-    if (!text) return;
-    setBusy(true);
-    // Cleared only once the page has it: a failed send leaves the words in the field.
-    if (await send("/api/browser/drive/input", { text })) setText("");
+    const done = await send<{ focused?: string }>("/api/browser/drive/input", { tap: [at.x, at.y] });
+    if (canType) focus(done?.focused);
     setBusy(false);
   };
-  const typing = (event: Event) => setText((event.target as HTMLInputElement).value);
-  const entered = (event: KeyboardEvent) => void (event.key === "Enter" && type());
-  const safe = app.protectedLink();
+  // Keep typing and navigation ordered. A failed or stale field must never send the key.
+  const press = async (key?: string) => {
+    if (!you || busy || field !== input.field()) return;
+    const moving = key === "tab" || key === "enter";
+    setBusy(true);
+    try {
+      if (text && (!key || moving)) {
+        if (!canType || focused === "none") return;
+        const typed = await send<{ ok?: boolean }>("/api/browser/drive/input", { text });
+        if (!typed?.ok || field !== input.field()) return input.clear();
+        input.edit(field, "");
+      }
+      if (!key) return;
+      const focus = input.clear();
+      const done = await send<{ focused?: string }>("/api/browser/drive/input", { key });
+      if (canType && key === "tab") focus(done?.focused);
+    } finally { setBusy(false); }
+  };
+  const typing = (event: Event) => input.edit(field, (event.target as HTMLInputElement).value);
+  const entered = (event: KeyboardEvent) => {
+    if (event.isComposing || !["Enter", "Tab"].includes(event.key)) return;
+    event.preventDefault();
+    void press(event.key.toLowerCase());
+  };
+  const finish = () => {
+    input.clear();
+    if (you) void send("/api/browser/drive/release", {});
+    stream.current = undefined;
+    pause(true);
+  };
+  if (paused) return (
+    <div class="pane browser-empty">
+      <h2>Finish signing in on your computer.</h2>
+      <p>Phone control and the page preview are paused. Complete the sign-in in the tab that opened, then come back here.</p>
+      <button class="wide primary" onClick={() => pause(false)}>Resume browser</button>
+    </div>
+  );
   return (
     <div class="pane browser-pane">
       <div class="term-bar">
         <span class={`drive-word${you ? " you" : ""}`}>{state === "opening" ? "Opening the browser…" : state === "live" ? BAR[driving] : state === "empty" ? "No page open" : why || "The browser can’t be shown right now."}</span>
         {(state === "closed" || state === "none") && <button class="link" onClick={() => setAgain((n) => n + 1)}>Try again</button>}
-        {state === "live" && you && <button class="link" onClick={() => void send("/api/browser/drive/release", {})}>Hand back</button>}
+        {(state === "live" || state === "none") && <button class="link" onClick={finish}>Use computer</button>}
+        {state === "live" && you && <button class="link" onClick={() => { input.clear(); void send("/api/browser/drive/release", {}); }}>Hand back</button>}
       </div>
       <div class={`browser-frame${online ? "" : " dimmed"}${you ? " zoomed" : ""}`}>
         {state === "opening" && <p class="connecting pad" role="status"><Spinner />Opening the browser…</p>}
@@ -154,23 +217,25 @@ export default function BrowserPane({ app, lane, online, ask }: { app: Controlle
       {state === "live" && (
         <footer class="composer browser-foot">
           {failed && <p class="failure" role="alert">{failed}</p>}
+          {safe && !canType && <p class="note">This browser supports taps and keys. Finish signing in on your computer.</p>}
+          {safe && canType && <p class="note sign-in-help">Sign-in blocked or in another tab? Choose Use computer.</p>}
           {!you && safe && <button class="wide primary" disabled={!online || busy} onClick={() => void take()}>{busy ? <Spinner size={18} /> : "Take control"}</button>}
           {!you && !safe && <p class="note">Take control needs 4G or Tailscale. On this Wi-Fi link a password would travel unprotected.</p>}
           {you && (
             <>
               <div class="keybar" role="toolbar" aria-label="Page keys">
-                {KEYS.map(([label, name, said]) => <button key={name} class="key" aria-label={said} disabled={!online} onClick={() => void send("/api/browser/drive/input", { key: name })}>{label}</button>)}
+                {KEYS.map(([label, name, said]) => <button key={name} class="key" aria-label={said} disabled={!online || busy || (!!text && name !== "tab" && name !== "enter")} onClick={() => void press(name)}>{label}</button>)}
               </div>
-              <div class="compose">
+              {canType && <div class="compose">
                 {/* Two fields rather than one whose type changes: what was typed into a password
                     field is never shown by the other. */}
                 {focused === "password" ? (
-                  <input class="term-field" type="password" aria-label="Type the password" placeholder="Type the password" value={text} disabled={!online || busy} autocapitalize="off" autocorrect="off" spellcheck={false} onInput={typing} onKeyDown={entered} />
+                  <input key={field.generation} class="term-field" autocomplete="off" type="password" aria-label="Type the password" placeholder="Type the password" value={text} disabled={!online || busy} autocapitalize="off" autocorrect="off" spellcheck={false} onInput={typing} onKeyDown={entered} />
                 ) : (
-                  <input class="term-field" type="text" aria-label="Type into the page" placeholder={focused === "none" ? "Tap a field first" : "Type into the page"} value={text} disabled={!online || busy} autocapitalize="off" autocorrect="off" spellcheck={false} onInput={typing} onKeyDown={entered} />
+                  <input key={field.generation} class="term-field" autocomplete="off" type="text" aria-label="Type into the page" placeholder={focused === "none" ? "Tap a field first" : "Type into the page"} value={text} disabled={!online || busy || focused === "none"} autocapitalize="off" autocorrect="off" spellcheck={false} onInput={typing} onKeyDown={entered} />
                 )}
-                <button class="go send" aria-label="Type it into the page" disabled={!online || busy || !text} onClick={() => void type()}>{busy ? <Spinner size={18} /> : <Icon name="up" size={18} />}</button>
-              </div>
+                <button class="key type-page" aria-label="Type it into the page" disabled={!online || busy || !text || focused === "none"} onClick={() => void press()}>{busy ? <Spinner size={18} /> : "Type"}</button>
+              </div>}
             </>
           )}
         </footer>

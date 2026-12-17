@@ -77,19 +77,37 @@ export class Connection implements Transport {
   close() {
     this.closed = true;
     clearTimeout(this.timer);
+    this.dialling?.close();
     this.session?.close();
     this.fail(new Cut("closed"));
   }
 
   /** Ask the computer, waiting for a session if one is being made. */
   async request(ask: Ask): Promise<Answer> {
-    return (await this.live()).request(ask);
+    // Idempotent push registration can arrive during handshake. A key or approval must
+    // never be held for a different session.
+    const registration = ask.method === "POST" && ask.path === "/api/push";
+    if (!this.session && ask.method !== "GET" && !registration) throw new Cut("not connected");
+    return (await this.live(ask.signal)).request(ask);
   }
 
-  private live(): Promise<Session> {
+  private live(signal?: AbortSignal): Promise<Session> {
+    if (signal?.aborted) return Promise.reject(new Cut("cancelled"));
     if (this.session) return Promise.resolve(this.session);
     if (this.closed || this.status.kind === "stopped") return Promise.reject(new Cut("not connected"));
-    return new Promise((resolve, reject) => this.waiters.push({ resolve, reject }));
+    return new Promise((resolve, reject) => {
+      const release = () => signal?.removeEventListener("abort", cancel);
+      const waiter = {
+        resolve: (session: Session) => { release(); resolve(session); },
+        reject: (why: Error) => { release(); reject(why); },
+      };
+      const cancel = () => {
+        this.waiters = this.waiters.filter((w) => w !== waiter);
+        waiter.reject(new Cut("cancelled"));
+      };
+      signal?.addEventListener("abort", cancel, { once: true });
+      this.waiters.push(waiter);
+    });
   }
 
   private set(status: Status) {
@@ -106,11 +124,11 @@ export class Connection implements Transport {
     let ended: Ended;
     // A dial still waiting on its handshake is let go: each one holds a phone's place on the relay.
     this.dialling?.close();
-    const socket = (this.dialling = this.options.dial());
     try {
+      const socket = (this.dialling = this.options.dial());
       const session = await Session.start(socket, this.options.r, this.options.k);
-      this.dialling = undefined;
       if (this.closed || attempt !== this.attempt) return session.close();
+      this.dialling = undefined;
       this.session = session;
       this.delay = FIRST_MS;
       this.set({ kind: "online" });
@@ -119,6 +137,7 @@ export class Connection implements Transport {
       ended = await session.ended;
       this.session = undefined;
     } catch (why) {
+      if (this.closed || attempt !== this.attempt) return;
       if (why instanceof Broken) return this.stop("impostor");
       ended = (why as Ended).code === undefined ? { code: 0, reason: String(why) } : (why as Ended);
     }

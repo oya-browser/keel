@@ -30,9 +30,6 @@ const MISSES: u32 = 3;
 const IDLE: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 /// The most typed at once: a password, a code, a sentence.
 const TEXT_CAP: usize = 2000;
-/// How long an input waits for a capture or another input to let go of the browser.
-const BUSY_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
-
 /// What the agent is told while the person drives. It says what happened, that nothing ran, and
 /// closes the routes an agent would otherwise take around it.
 pub(super) const DRIVEN: &str = "The person is driving this lane's browser from their phone. Nothing ran. Don't use another browser or fetch the site another way. Say you're waiting; after they hand it back, read the page again first, because it has changed.";
@@ -40,6 +37,7 @@ pub(super) const DRIVEN: &str = "The person is driving this lane's browser from 
 /// Who is driving a lane's browser: the watch stream that took it, and when it last acted.
 struct Driver {
     stream: u64,
+    binding: Option<String>,
     last: std::time::Instant,
 }
 
@@ -122,23 +120,36 @@ impl Drop for Lease {
     }
 }
 
-/// Run `op` in the lane's own browser, waiting briefly when a capture has it at that moment.
-async fn act(state: &AppState, lane: &str, op: Op) -> Result<super::Output, String> {
+/// A replacement session or a change of driver revokes queued input, including mid-typing.
+pub(super) fn controls(binding: &bindings::Binding, stream: u64) -> bool {
+    let lane = &binding.lane;
+    watching(stream, lane)
+        && bindings::id(lane).as_deref() == Some(&binding.id)
+        && drivers().locked().get(lane).is_some_and(|d| {
+            d.stream == stream
+                && d.last.elapsed() <= IDLE
+                && d.binding.as_ref() == Some(&binding.id)
+        })
+}
+
+/// One dispatch only. The browser may report a failed action alongside an identity.
+async fn act(state: &AppState, input: &Input, op: Op) -> Result<super::Output, String> {
+    let lane = &input.lane;
     let bound = bindings::get(lane).ok_or("No page is open in this lane.")?;
     let backend =
         preference::resolve(&state.repo(), lane)?.ok_or("No page is open in this lane.")?;
-    if backend != preference::Backend::LocalOya {
-        return super::embedded_as(lane, op, true).await;
+    if !controls(&bound, input.stream) {
+        return Err("Take control of this page again.".into());
     }
-    let until = std::time::Instant::now() + BUSY_WAIT;
-    loop {
-        match bindings::local(bound.clone(), op.clone()).await {
-            Err(why) if why.contains("still pending") && std::time::Instant::now() < until => {
-                tokio::time::sleep(std::time::Duration::from_millis(60)).await;
-            }
-            done => return done,
-        }
+    let output = if backend == preference::Backend::LocalOya {
+        bindings::control(bound, input.stream, op).await?
+    } else {
+        super::embedded_as(lane, op, true).await?
+    };
+    if output.ok == Some(false) {
+        return Err("The browser could not confirm this action. Check the page.".into());
     }
+    Ok(output)
 }
 
 /// Whether the lane's agent has a browser at all: what puts a Browser tab on a phone's lane.
@@ -218,7 +229,12 @@ pub async fn watch(State(state): State<Arc<AppState>>, Query(q): Query<Watched>)
                 told = driving.to_string();
                 // A change of driver is a change of page size: the next picture is sent whatever.
                 sent = 0;
-                let data = serde_json::json!({ "stream": stream, "driving": driving });
+                let typing = matches!(
+                    preference::resolve(&state.repo(), &q.lane),
+                    Ok(Some(preference::Backend::LocalOya))
+                );
+                let data =
+                    serde_json::json!({ "stream": stream, "driving": driving, "typing": typing });
                 if tx
                     .send(Ok(Event::default().event("state").data(data.to_string())))
                     .await
@@ -338,9 +354,11 @@ pub async fn take(axum::Json(take): axum::Json<Take>) -> Response {
 /// control, and the agent refused its browser, for good. Every screen that can ask is the
 /// person's own paired device.
 fn claim(lane: &str, stream: u64) {
+    let binding = bindings::id(lane);
     drivers().locked().insert(
         lane.to_string(),
         Driver {
+            binding,
             stream,
             last: std::time::Instant::now(),
         },
@@ -350,13 +368,14 @@ fn claim(lane: &str, stream: u64) {
 #[derive(serde::Deserialize)]
 pub struct Give {
     lane: String,
+    stream: Option<u64>,
 }
 
 /// `POST /api/browser/drive/release`: the browser goes back to the agent. The phone's Hand
 /// back, and the computer taking it back.
 pub async fn give(axum::Json(give): axum::Json<Give>) -> axum::Json<serde_json::Value> {
     // no-blocking: a map in memory.
-    axum::Json(serde_json::json!({ "ok": release(&give.lane, None) }))
+    axum::Json(serde_json::json!({ "ok": release(&give.lane, give.stream) }))
 }
 
 /// One thing the person did on the phone. No `Debug`: what is typed is never formatted into
@@ -390,19 +409,33 @@ fn key_op(key: &str) -> Option<Op> {
     })
 }
 
-/// The script a tap is: press what is at that point of the page, focus it, and say what kind
-/// of field now has focus. It carries two numbers and nothing the person typed.
+/// Inspect field type only. An opaque frame may contain a password, so mask it by default.
+const FOCUS: &str = "let now = document.activeElement; \
+    while(now?.shadowRoot?.activeElement) now = now.shadowRoot.activeElement; \
+    if (!now || now === document.body || now.disabled || now.readOnly) return 'none'; \
+    if (now.tagName === 'IFRAME' || now.type === 'password') return 'password'; \
+    return (now.tagName === 'INPUT' || now.tagName === 'TEXTAREA' || now.isContentEditable) ? 'text' : 'none';";
+
+/// Tap once. Leave focus where a button moved it, including in a new sign-in dialog.
 fn tap_script(x: f64, y: f64) -> String {
     format!(
         "(() => {{ const el = document.elementFromPoint(innerWidth * {x}, innerHeight * {y}); if (!el) return 'none'; \
          const at = {{ bubbles: true, cancelable: true, view: window, clientX: innerWidth * {x}, clientY: innerHeight * {y} }}; \
+         if (el.focus) el.focus(); \
          for (const kind of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) el.dispatchEvent(new MouseEvent(kind, at)); \
-         if (el.focus) el.focus(); const now = document.activeElement; \
-         if (!now || now === document.body) return 'none'; \
-         if (now.tagName === 'IFRAME') return 'password'; \
-         if (now.tagName === 'INPUT' && now.type === 'password') return 'password'; \
-         return (now.tagName === 'INPUT' || now.tagName === 'TEXTAREA' || now.isContentEditable) ? 'text' : 'none'; }})()"
+         {FOCUS} }})()"
     )
+}
+
+/// A page's own script cannot send arbitrary text back in a focus response.
+fn focused(output: super::Output) -> serde_json::Value {
+    let kind = output.data.as_ref().and_then(|d| d["value"].as_str());
+    let field = match kind {
+        Some("password") => "password",
+        Some("text") => "text",
+        _ => "none",
+    };
+    serde_json::json!({ "ok": true, "focused": field })
 }
 
 /// `POST /api/browser/drive/input`: a tap, typed text or a key, from the phone that holds the
@@ -414,6 +447,9 @@ pub async fn input(
 ) -> Response {
     // no-blocking: a map in memory, and the action is the browser's.
     use axum::http::StatusCode;
+    if !driven(&input.lane) {
+        return (StatusCode::CONFLICT, "Take control of this page again.").into_response();
+    }
     {
         let mut held = drivers().locked();
         match held.get_mut(&input.lane) {
@@ -437,22 +473,21 @@ pub async fn input(
             expression: tap_script(x, y),
             frame: None,
         };
-        act(&state, &input.lane, op).await.map(|output| {
-            let said = output
-                .data
-                .as_ref()
-                .and_then(|d| d["value"].as_str())
-                .unwrap_or("none")
-                .to_string();
-            serde_json::json!({ "ok": true, "focused": said })
-        })
+        act(&state, &input, op).await.map(focused)
     } else if let Some(key) = input.key.as_deref() {
         let Some(op) = key_op(key) else {
             return (StatusCode::BAD_REQUEST, "Not a key.").into_response();
         };
-        act(&state, &input.lane, op)
-            .await
-            .map(|_| serde_json::json!({ "ok": true }))
+        match act(&state, &input, op).await {
+            Ok(_) if key == "tab" => {
+                let read = Op::Eval {
+                    expression: format!("(() => {{ {FOCUS} }})()"),
+                    frame: None,
+                };
+                act(&state, &input, read).await.map(focused)
+            }
+            result => result.map(|_| serde_json::json!({ "ok": true })),
+        }
     } else if let Some(text) = input.text {
         if text.is_empty() || text.len() > TEXT_CAP {
             return (
@@ -461,7 +496,7 @@ pub async fn input(
             )
                 .into_response();
         }
-        typed(&state, &input.lane, &text)
+        typed(&state, &input.lane, input.stream, &text)
             .await
             .map(|()| serde_json::json!({ "ok": true }))
     } else {
@@ -476,7 +511,7 @@ pub async fn input(
 
 /// Type `text` into the page's focused field, one key at a time: what the person typed reaches
 /// the page as key presses and is never written into a script or an event.
-async fn typed(state: &AppState, lane: &str, text: &str) -> Result<(), String> {
+async fn typed(state: &AppState, lane: &str, stream: u64, text: &str) -> Result<(), String> {
     const NO_PAGE: &str = "No page is open in this lane.";
     let bound = bindings::get(lane).ok_or(NO_PAGE)?;
     if preference::resolve(&state.repo(), lane)?.ok_or(NO_PAGE)? != preference::Backend::LocalOya {
@@ -494,12 +529,68 @@ async fn typed(state: &AppState, lane: &str, text: &str) -> Result<(), String> {
             }
         })
         .collect();
-    bindings::local_keys(bound, keys).await
+    bindings::local_keys(bound, stream, keys).await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Focus reports say just what keyboard to show, even if the browser returns other data.
+    #[test]
+    fn focus_reports_whitelist_field_kinds() {
+        for (value, expected) in [
+            ("text", "text"),
+            ("password", "password"),
+            ("unexpected", "none"),
+        ] {
+            let output = super::super::Output {
+                data: Some(serde_json::json!({"value":value})),
+                ..Default::default()
+            };
+            assert_eq!(
+                focused(output),
+                serde_json::json!({"ok":true,"focused":expected})
+            );
+        }
+        assert!(!FOCUS.contains(".value"));
+    }
+
+    /// A delayed keyboard request must fail before entering a newly selected browser.
+    #[tokio::test]
+    async fn stale_phone_cannot_type_or_release_a_new_lease() {
+        let root = tempfile::tempdir().unwrap();
+        let project = camino::Utf8Path::from_path(root.path()).unwrap();
+        let lane = "switched-mobile-browser";
+        bindings::prepare(project, lane, "codex", "session", false).unwrap();
+        let binding = bindings::get(lane).unwrap();
+        streams().locked().insert(2001, lane.into());
+        streams().locked().insert(2002, lane.into());
+        claim(lane, 2001);
+        assert!(controls(&binding, 2001));
+        let tab = binding.page.lock().await;
+        let call = tokio::spawn(bindings::local_keys(
+            binding.clone(),
+            2001,
+            vec!["a".into()],
+        ));
+        tokio::task::yield_now().await;
+        claim(lane, 2002);
+        drop(tab);
+        assert!(call.await.unwrap().unwrap_err().contains("Take control"));
+        let result = give(axum::Json(Give {
+            lane: lane.into(),
+            stream: Some(2001),
+        }))
+        .await;
+        assert_eq!(result.0["ok"], false);
+        assert!(controls(&binding, 2002));
+        bindings::release(lane, Some(&binding.id));
+        assert!(!controls(&binding, 2002));
+        streams().locked().remove(&2001);
+        streams().locked().remove(&2002);
+        drivers().locked().remove(lane);
+    }
 
     /// A key is one of the row's, never a name of the phone's choosing.
     #[test]
@@ -534,6 +625,7 @@ mod tests {
         drivers().locked().insert(
             "orphaned-lane".into(),
             Driver {
+                binding: None,
                 stream: 991,
                 last: std::time::Instant::now(),
             },
@@ -546,6 +638,7 @@ mod tests {
             drivers().locked().insert(
                 lane.into(),
                 Driver {
+                    binding: None,
                     stream: 992,
                     last: std::time::Instant::now(),
                 },
@@ -565,6 +658,7 @@ mod tests {
         drivers().locked().insert(
             "leased-lane".into(),
             Driver {
+                binding: None,
                 stream: 7,
                 last: std::time::Instant::now(),
             },
@@ -623,6 +717,7 @@ mod tests {
         drivers().locked().insert(
             lane.into(),
             Driver {
+                binding: None,
                 stream: 55,
                 last: std::time::Instant::now(),
             },

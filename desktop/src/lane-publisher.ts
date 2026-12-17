@@ -28,11 +28,11 @@ interface Seams {
 }
 
 /** Whether the window follows this lane's transcript, by its own rule (`store.ts`, `follow`): a
- *  terminal or outside lane with a session its agent has written, Claude's anywhere and another
+ *  terminal or outside lane with a session its agent has written, Claude and Codex read-only, and another
  *  agent's in a terminal. A phone reads the same transcript, and knows no agent to decide it. */
 function follows(l: LaneLike): boolean {
   const agent = l.agent ?? "claude";
-  return !!l.session && !!l.known && (l.interface === "terminal" || !!l.elsewhere) && (agent === "claude" || (l.interface === "terminal" && !!l.agent));
+  return !!l.session && !!l.known && (l.interface === "terminal" || !!l.elsewhere) && (agent === "claude" || agent === "codex" || (l.interface === "terminal" && !!l.agent));
 }
 
 const known = (agent?: string): Agent => (agent && agent in MARKS ? (agent as Agent) : "claude");

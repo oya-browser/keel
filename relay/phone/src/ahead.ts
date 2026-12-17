@@ -42,7 +42,7 @@ export function movedBy(before: string[], after: string[], most: number): number
   const still = lined(0);
   let best = 0;
   let bestLined = Math.max(still, LINED_UP - 1);
-  for (let by = 1; by <= Math.abs(most); by++) {
+  for (let by = 1; by <= Math.min(Math.abs(most), before.length); by++) {
     const step = Math.sign(most) * by;
     const n = lined(step);
     if (n > bestLined) (best = step), (bestLined = n);
@@ -55,7 +55,7 @@ export function drawAhead(term: Terminal, frame: HTMLElement): Ahead {
   const rowPx = () => (screen()?.clientHeight ?? 0) / term.rows;
   let carried = 0; // pixels the finger moved that are not yet a whole step
   let pending = 0; // steps sent that no redraw has shown yet; positive scrolls back
-  let before = rowsOf(term);
+  let before: string[] = [];
   let giveUp: ReturnType<typeof setTimeout> | undefined;
   // Let go of steps the program never drew (the end of its history): eased back, not jumped.
   const draw = (eased = false) => {
@@ -80,6 +80,7 @@ export function drawAhead(term: Terminal, frame: HTMLElement): Ahead {
     drag(px) {
       const row = rowPx();
       if (!row) return;
+      if (!pending) before = rowsOf(term);
       carried += px;
       while (Math.abs(carried) >= row) {
         const step = Math.sign(carried);
@@ -95,16 +96,19 @@ export function drawAhead(term: Terminal, frame: HTMLElement): Ahead {
       draw();
     },
     redrawn() {
+      if (!pending) return;
       const after = rowsOf(term);
-      if (pending) {
-        pending -= movedBy(before, after, pending);
-        hold();
-        draw();
-      }
+      const moved = movedBy(before, after, pending);
+      pending -= moved;
+      // Output unrelated to the swipe must not keep an unacknowledged offset alive forever.
+      if (moved) hold();
+      draw();
       before = after;
     },
     stop() {
       clearTimeout(giveUp);
+      pending = carried = 0;
+      draw();
     },
   };
 }

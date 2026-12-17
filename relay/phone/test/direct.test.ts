@@ -51,7 +51,7 @@ test("a scanned code pairs at once and lists what is open, with no code to confi
   app.store.subscribe(() => seen.push(app!.store.get().pair.kind));
   await until(() => app!.store.get().projects);
   expect(far.calls[0]).toMatchObject({ path: "/api/pair/complete", method: "POST", body: { code: "482913", device_name: "Phone" } });
-  expect(kept).toMatchObject({ direct: true, token: "tok", confirmed: true });
+  expect(kept).toMatchObject({ direct: true, token: "tok", deviceId: "d", confirmed: true });
   expect(seen).not.toContain("waiting");
   expect(app.store.get().projects![0].name).toBe("storefront");
 });

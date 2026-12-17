@@ -38,33 +38,53 @@ export class Direct implements Transport {
   }
 
   async request(ask: Ask): Promise<Answer> {
-    if (this.closed) throw new Cut("closed");
+    if (this.closed || ask.signal?.aborted) throw new Cut("closed");
     const control = new AbortController();
     this.open.add(control);
+    const release = () => {
+      this.open.delete(control);
+      ask.signal?.removeEventListener("abort", cancel);
+    };
+    const cancel = () => control.abort();
+    ask.signal?.addEventListener("abort", cancel, { once: true });
+    control.signal.addEventListener("abort", release, { once: true });
     try {
       const answer = await this.options.ask(ask.path, { method: ask.method, headers: ask.headers, body: ask.body as BodyInit | undefined, signal: control.signal });
+      if (control.signal.aborted) throw new Cut("cancelled");
       this.set({ kind: "online" });
-      return { status: answer.status, headers: [...answer.headers.entries()], body: this.read(answer, control), cancel: () => control.abort() };
+      return { status: answer.status, headers: [...answer.headers.entries()], body: this.read(answer, control.signal, release), cancel };
     } catch {
-      this.open.delete(control);
+      release();
+      if (control.signal.aborted) throw new Cut("cancelled");
       throw this.lost();
     }
   }
 
-  private async *read(answer: Response, control: AbortController): AsyncGenerator<Uint8Array> {
+  private async *read(answer: Response, signal: AbortSignal, release: () => void): AsyncGenerator<Uint8Array> {
     const reader = answer.body?.getReader();
+    const stop = () => void reader?.cancel().catch(() => undefined);
+    let complete = false;
+    signal.addEventListener("abort", stop, { once: true });
     try {
+      if (signal.aborted) throw new Cut("cancelled");
       for (;;) {
         const chunk = await reader?.read();
-        if (!chunk || chunk.done) return;
+        if (signal.aborted) throw new Cut("cancelled");
+        if (!chunk || chunk.done) {
+          complete = true;
+          return;
+        }
         yield chunk.value;
       }
     } catch {
       // Cancelled by this page is an ending; anything else is the computer going away.
-      if (!control.signal.aborted) throw this.lost();
+      if (!signal.aborted) throw this.lost();
       throw new Cut("cancelled");
     } finally {
-      this.open.delete(control);
+      signal.removeEventListener("abort", stop);
+      if (!complete && !signal.aborted) stop();
+      reader?.releaseLock();
+      release();
     }
   }
 

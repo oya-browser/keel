@@ -128,15 +128,44 @@ pub(crate) fn instructions(_lane: Option<&str>) -> String {
         .into()
 }
 
-/// The adapter is serialized per binding; extra concurrent operations fail before producing effects.
-/// Press keys in the lane's Oya tab, for the person driving it from a phone. Waits its turn
-/// rather than failing: a picture being taken at that moment is not a reason to lose a key.
-pub(super) async fn local_keys(binding: Arc<Binding>, keys: Vec<String>) -> Result<(), String> {
-    let mut page = binding.page.lock().await;
-    if !page.connected() {
-        return Err("Oya Browser is not connected. Open the page again on the computer.".into());
+/// A phone may wait for one capture. Revalidate the exact browser and lease after that wait.
+async fn controlled(
+    binding: &Binding,
+    stream: u64,
+) -> Result<tokio::sync::MutexGuard<'_, Page>, String> {
+    let page = tokio::time::timeout(PAGE_WAIT, binding.page.lock())
+        .await
+        .map_err(|_| "The browser is busy. Check the page before trying again.")?;
+    if !super::drive::controls(binding, stream) {
+        return Err("Take control of this page again.".into());
     }
-    page.press_all(&keys).await
+    if !page.connected()
+        || preference::resolve(&binding.project, &binding.lane)? != Some(Backend::LocalOya)
+    {
+        return Err("Open this page again on the computer.".into());
+    }
+    Ok(page)
+}
+
+/// Serialize taps and keys with captures in the verified local tab.
+pub(super) async fn control(
+    binding: Arc<Binding>,
+    stream: u64,
+    op: Op,
+) -> Result<super::Output, String> {
+    controlled(&binding, stream).await?.run(op).await
+}
+
+/// Cancel unsent keys when control changes. Never return browser diagnostics for private input.
+pub(super) async fn local_keys(
+    binding: Arc<Binding>,
+    stream: u64,
+    keys: Vec<String>,
+) -> Result<(), String> {
+    let mut page = controlled(&binding, stream).await?;
+    page.press_all(&keys, || super::drive::controls(&binding, stream))
+        .await
+        .map_err(|_| "Typing unconfirmed. Check the page before typing again.".into())
 }
 
 /// How long a call waits for the one before it in the same tab.

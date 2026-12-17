@@ -2,6 +2,7 @@
 // routing by the address's fragment, and the question asked before a link replaces a pairing.
 // Each entry (`main.tsx` for the browser, `app.tsx` for the app) says only how it reaches the
 // computer and where a pairing comes from.
+import { watchViewport } from "./viewport";
 import { ThisPhone } from "./voice";
 import { AppTile } from "./icons";
 import type { ComponentChildren } from "preact";
@@ -14,7 +15,7 @@ import { PairScreen } from "./pair";
 import { useStore } from "./store";
 import { STILL_TRYING, STILL_TRYING_MS, STOPPED } from "./words";
 
-const LANE = /^#lane\/([^/]+)\/(.+)$/;
+const LANE = /^#(?:terminal|lane)\/([^/]+)\/(.+)$/;
 
 /** What the phone calls itself in Settings › Devices on the computer. */
 export function deviceName(): string {
@@ -33,7 +34,8 @@ function route(app: Controller) {
   }
   if (!lane || !id) return app.leave();
   const project = lane[1];
-  if (open?.project !== project || open.lane !== id) app.open(project, id);
+  const terminal = location.hash.startsWith("#terminal/");
+  if (open?.project !== project || open.lane !== id) app.open(project, id, terminal);
 }
 
 /** True once `since` is `STILL_TRYING_MS` old, and from then on. */
@@ -95,49 +97,32 @@ export function App({ app, homeNotice }: { app: Controller; homeNotice?: Compone
     // handled (and taken out of the address) the way a fresh load handles it.
     const routed = () => (looksLikeLink(location.hash) ? location.reload() : route(app));
     // A phone drops its sockets in the background; coming back is when to dial again.
-    const woke = () => document.visibilityState === "visible" && (app.retry(), void app.refresh());
+    const woke = () => document.visibilityState === "visible" && app.retry();
     const poll = setInterval(() => document.visibilityState === "visible" && void app.refresh(), HOME_POLL_MS);
+    const verify = () => app.checkPairing();
+    addEventListener("storage", verify);
+    addEventListener("pageshow", verify);
     addEventListener("hashchange", routed);
     addEventListener("online", woke);
     document.addEventListener("visibilitychange", woke);
     return () => {
       clearInterval(poll);
+      removeEventListener("storage", verify);
+      removeEventListener("pageshow", verify);
       removeEventListener("hashchange", routed);
       removeEventListener("online", woke);
       document.removeEventListener("visibilitychange", woke);
     };
   }, [paired]);
-  // The page is kept as tall as what the keyboard leaves visible. Left at the screen's height,
-  // the keyboard covered the bottom of it (the field, the terminal's last rows) and the phone
-  // panned the whole page up to show the caret, taking the header with it.
-  useEffect(() => {
-    const view = window.visualViewport;
-    if (!view) return;
-    const fit = () => {
-      document.documentElement.style.setProperty("--tall", `${Math.round(view.height)}px`);
-      // With the keyboard up, what sits under the field (the lane's switch) gives its room up.
-      document.documentElement.classList.toggle("kb", window.innerHeight - view.height > KEYBOARD_PX);
-      window.scrollTo(0, 0);
-    };
-    fit();
-    view.addEventListener("resize", fit);
-    view.addEventListener("scroll", fit);
-    return () => {
-      view.removeEventListener("resize", fit);
-      view.removeEventListener("scroll", fit);
-    };
-  }, []);
+  useEffect(() => watchViewport(window, document.documentElement), []);
   // After a screen changes, focus goes to its heading so a screen reader says where it is.
-  useEffect(() => document.querySelector<HTMLElement>("h1")?.focus(), [paired, state.open?.lane]);
+  useEffect(() => document.querySelector<HTMLElement>("h1")?.focus(), [paired, state.open?.scope]);
   if (!paired) return <PairScreen state={state} app={app} />;
   return (
-    state.open ? <LaneScreen state={state} app={app} stopped={<Banner state={state} app={app} />} /> : <HomeScreen state={state} top={<Banner state={state} app={app} />} notice={homeNotice} retry={app.retry} />
+    state.open ? <LaneScreen key={state.open.scope} state={state} app={app} stopped={<Banner state={state} app={app} />} /> : <HomeScreen app={app} state={state} top={<Banner state={state} app={app} />} notice={homeNotice} retry={app.retry} />
   );
 }
 
-
-/** The least a keyboard takes of the screen's height, in CSS pixels. */
-const KEYBOARD_PX = 120;
 
 /** Asked before a link for another computer replaces the one this phone is paired with. */
 export function Replace({ from, to, choose }: { from: Pairing; to: Pairing; choose(pairing: Pairing): void }) {

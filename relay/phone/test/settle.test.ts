@@ -6,11 +6,10 @@ import { CEILING_MS, QUIET_MS, settle } from "../src/settle";
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
 
-it("shows a terminal once its output pauses", () => {
+it("reveals an empty grid after a short pause", () => {
   const show = vi.fn();
   const s = settle(show);
   s.resize();
-  s.output();
   vi.advanceTimersByTime(QUIET_MS - 1);
   expect(show).not.toHaveBeenCalled();
   vi.advanceTimersByTime(1);
@@ -20,6 +19,7 @@ it("shows a terminal once its output pauses", () => {
 it("shows a terminal that never pauses at the ceiling, resize or not", () => {
   const show = vi.fn();
   const s = settle(show);
+  s.resize();
   // A working timer redrawn every ~100 ms, and the phone resizing right after opening.
   for (let at = 0; at < CEILING_MS; at += 100) {
     if (at === 200) s.resize();
@@ -36,4 +36,15 @@ it("shows an ended terminal at once, and only once", () => {
   s.output();
   vi.advanceTimersByTime(CEILING_MS * 2);
   expect(show).toHaveBeenCalledTimes(1);
+});
+
+it("reveals the first parsed output without waiting for the next timer", () => {
+  const show = vi.fn();
+  const s = settle(show);
+  s.resize();
+  s.output();
+  expect(show).toHaveBeenCalledOnce();
+  s.output();
+  vi.advanceTimersByTime(CEILING_MS);
+  expect(show).toHaveBeenCalledOnce();
 });
