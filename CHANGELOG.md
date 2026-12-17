@@ -109,6 +109,7 @@ All notable changes to Keel are recorded here. Format follows Keep a Changelog.
 
 ### Fixed
 
+- Isolated delivery tests from the Mac Keychain so simulated pull requests could finish without a sign-in prompt. Kept test edits inside temporary checkouts.
 - Recovered local Oya browsing after a lane's tab was closed: opening a page creates a new owned
   tab, while other calls clear stale page state and explain how to continue without a restart.
 - Added lane-scoped browser viewport sizing and PNG screenshots, with native capability errors and a fixed-size preview on macOS; corrected wrapped-link targeting in the companion Oya adapter.
