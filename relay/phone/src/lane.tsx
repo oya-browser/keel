@@ -11,7 +11,8 @@ import { emptyChat, laneState, readOnly, typed, waiting, type Controller, type L
 import { STATE_WORD } from "./home";
 import { Icon, Mark, Spinner, type IconName } from "./icons";
 import { TurnView } from "./turn";
-import { MicButton, MicNote, Speaking, useMic } from "./voice";
+import { MicNote, Speaking, useMic } from "./voice";
+import { composerTaps, MessageAction } from "./message-action";
 import { hush, unlock } from "./speak";
 import { Waiting } from "./waiting";
 import { awaitingChecks } from "./previews";
@@ -32,13 +33,6 @@ function placeholder(state: ReturnType<typeof laneState>, online: boolean): stri
   return state === "needs" ? "Answer the card above" : "Message";
 }
 
-/** Stop never replaces Send under the same finger after a quick second tap. */
-function Go({ ready, sending, queue, send }: { ready: boolean; sending: boolean; queue: boolean; send(): void }) {
-  return <button class="go send queue" disabled={!ready || sending} onPointerDown={(e) => e.preventDefault()} onClick={send}>
-    {sending ? "Sending…" : queue ? "Queue" : "Send"}
-  </button>;
-}
-
 /** The field, its pictures and its button. In a terminal lane the words are typed into the
  *  computer's terminal, and Stop is the key a person would press there. */
 function Composer({ open, app, online, chat, seed, check, lane }: { lane?: LaneInfo; check(): void; open: Open; app: Controller; online: boolean; chat: boolean; seed?: { words: string; n: number } }) {
@@ -49,7 +43,7 @@ function Composer({ open, app, online, chat, seed, check, lane }: { lane?: LaneI
   const [refused, setRefused] = useState("");
   const box = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
-  const submitting = useRef(false);
+  const [taps] = useState(composerTaps);
   // A reopened composer can still show the draft of a request started on the previous visit.
   const resumedSend = useRef(chat && open.sending);
   useEffect(() => {
@@ -73,7 +67,7 @@ function Composer({ open, app, online, chat, seed, check, lane }: { lane?: LaneI
     if (!field || CSS.supports("field-sizing", "content")) return;
     field.style.height = "auto";
     field.style.height = `${field.scrollHeight}px`;
-  }, [text]);
+  }, [text, composed, deferred, mic.listening, adding, open.sending]);
   // Words offered from elsewhere in the lane land in the field, to be read and sent by hand.
   useEffect(() => {
     if (!seed) return;
@@ -81,8 +75,7 @@ function Composer({ open, app, online, chat, seed, check, lane }: { lane?: LaneI
     box.current?.focus();
   }, [seed?.n]);
   const send = async () => {
-    if (submitting.current || !ready || !box.current || box.current.value !== text) return;
-    submitting.current = true;
+    if (!ready || !box.current || box.current.value !== text || !taps.begin()) return;
     mic.abort();
     hush();
     unlock();
@@ -103,13 +96,14 @@ function Composer({ open, app, online, chat, seed, check, lane }: { lane?: LaneI
         }
       }
       if (!box.current) return;
+      taps.sent();
       setPictures([]);
       if (box.current.value === text) {
         if (immediate) setText("");
         else write("");
       }
     } finally {
-      submitting.current = false;
+      taps.end();
       box.current?.focus();
     }
   };
@@ -130,11 +124,12 @@ function Composer({ open, app, online, chat, seed, check, lane }: { lane?: LaneI
     }
   };
   const full = awaitingChecks(open.previews);
-  const ready = !open.sending && !adding && !full && (online || (open.canQueue === true && !pictures.length)) && composed;
-  const failure = full ? "Check the terminal and dismiss a command before sending more." :
+  const recovering = !chat && app.store.get().recovering?.has(open.scope);
+  const ready = !recovering && !open.sending && !adding && !full && (online || (open.canQueue === true && !pictures.length)) && composed;
+  const failure = recovering ? "Open the terminal before sending." : full ? "Check the terminal and dismiss a command before sending more." :
     open.failed ?? open.previews?.find((m) => m.unconfirmed)?.unconfirmed;
   return (
-    <footer class="composer">
+    <footer class="composer message-composer">
       {failure && <p class="failure" role="alert">{failure}{!chat && <button class="link" onClick={check}>Check terminal</button>}</p>}
       {(open.storageFailed || unsaved) && <p class="failure" role="alert">Couldn’t save on this phone.</p>}
       {refused && <p class="failure" role="alert">{refused}</p>}
@@ -157,7 +152,7 @@ function Composer({ open, app, online, chat, seed, check, lane }: { lane?: LaneI
       <Waiting open={open} app={app} online={online} chat={chat} />
       {/* With nothing typed and nothing running: the things said most often, one tap from the
           field. They fill it; the person reads and sends. */}
-      {online && !text && !pictures.length && !open.view.running && !waiting(open).length && (
+      {online && !text && !pictures.length && !open.view.conv.turns.length && !open.view.running && !waiting(open).length && (
         <div class="prompts" role="group" aria-label="Saved prompts">
           {PROMPTS.map((words) => <button key={words} disabled={!online} onClick={() => (write(words), box.current?.focus())}>{words}</button>)}
         </div>
@@ -165,12 +160,10 @@ function Composer({ open, app, online, chat, seed, check, lane }: { lane?: LaneI
       <Pictures pictures={pictures} adding={adding} remove={(path) => setPictures((now) => now.filter((p) => p.path !== path))} />
       {!online && !open.canQueue && composed && <p class="queue-note" role="status">Reconnect to send this message.</p>}
       {!online && open.canQueue && <p class="queue-note">{pictures.length ? "Reconnect to send pictures." : "Sends when this lane is open and connected."}</p>}
-      <div class="compose-row">
-        {open.view.running && <button class="attach halt" aria-label="Stop" disabled={!online || open.sending} onClick={() => void app.stop()}><Icon name="stop" size={16} /></button>}
-        <button class="attach" aria-label="Attach a picture" disabled={!online || adding || open.sending} onClick={() => picker.current?.click()}><Icon name="photo" size={22} /></button>
-        <MicButton mic={mic} disabled={!online || open.sending} />
+      <div class="message-row">
         <input ref={picker} class="sr" type="file" accept="image/*" tabIndex={-1} aria-hidden="true" onChange={(e) => { const input = e.target as HTMLInputElement; void add(input.files?.[0]); input.value = ""; }} />
-        <div class="compose">
+        <div class="compose message-field">
+          <button class="attach" aria-label="Attach a picture" disabled={!online || recovering || adding || open.sending} onClick={() => picker.current?.click()}><Icon name="photo" size={24} /></button>
           <textarea
             ref={box}
             aria-label="Message"
@@ -180,8 +173,9 @@ function Composer({ open, app, online, chat, seed, check, lane }: { lane?: LaneI
             readOnly={open.sending}
             onInput={(e) => { if (mic.listening && (e as InputEvent).isTrusted) mic.abort(); write((e.target as HTMLTextAreaElement).value); }}
           />
-          <Go ready={ready} sending={open.sending} queue={deferred} send={() => void send()} />
         </div>
+        <MessageAction mic={{ ...mic, toggle: () => taps.dictate(mic) }} online={online} composed={composed} ready={ready} sending={open.sending}
+          adding={adding} queue={deferred} send={() => void send()} />
       </div>
     </footer>
   );
@@ -301,7 +295,7 @@ function Tabs({ tabs, tab, choose }: { tabs: [Tab, string][]; tab: Tab; choose(t
 
 /** The terminal view, fetched the first time its tab is opened: it is most of what the page
  *  would otherwise weigh, and nobody approving a command needs it first. */
-function LiveTerminal(props: { app: Controller; lane: LaneInfo; online: boolean }) {
+function LiveTerminal(props: { app: Controller; lane: LaneInfo; online: boolean; view(): void }) {
   const [Pane, setPane] = useState<typeof import("./terminal").default>();
   const [failed, setFailed] = useState(false);
   useEffect(() => {
@@ -411,12 +405,17 @@ export function LaneScreen({ state, app, stopped }: { state: State; app: Control
             <h1 tabIndex={-1}>{info?.title || "Lane"}</h1>
             <p>{state.status.kind === "reconnecting" ? <button class="link" onClick={app.retry}>Try now</button> : where}</p>
           </div>
-          <p class={`chip ${online ? now : "offline"}`} role="status"><span class="light" />{status}</p>
+          <div class="lane-status">
+            <p class={`chip ${online ? now : "offline"}`} role="status"><span class="light" />{status}</p>
+            {tab === "chat" && !watched && open.view.running && (
+              <button class="attach halt" aria-label="Stop" disabled={!online || open.sending || (terminal && state.recovering?.has(open.scope))} onClick={() => void app.stop()}><Icon name="stop" size={21} /></button>
+            )}
+          </div>
         </div>
       </header>
       {stopped}
       {/* The other tabs' panes. Chat stays mounted beside them, hidden, so it keeps its place. */}
-      {tab === "terminal" && info && <LiveTerminal app={app} lane={info} online={!away && state.status.kind === "online"} />}
+      {tab === "terminal" && info && <LiveTerminal app={app} lane={info} online={!away} view={() => setTab("chat")} />}
       {tab === "browser" && info && <LiveBrowser app={app} lane={info} online={!away && state.status.kind === "online"} ask={(words) => (setSeed({ words, n: Date.now() }), setTab("chat"))} />}
       {tab === "changes" && info && <Changes app={app} lane={info} counted={setChanged} onBack={(close) => (inner.current = close)} />}
       <div class="turns" ref={scroller} onScroll={scrolled} hidden={tab !== "chat"}>

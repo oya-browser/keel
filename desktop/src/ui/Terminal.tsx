@@ -5,6 +5,7 @@ import { canAutofocusTerminal, terminalConnectionFocus } from "../terminal-focus
 import { type Endpoint } from "../api";
 import { AGENT_NAME, useStore } from "../store";
 import { register } from "../typers";
+import { canRestore, type PhoneTerminal } from "../phone-terminal";
 import { nextFollow, PERSON_SCROLL_MS } from "../terminal-follow";
 import { consumeChatFocus } from "../chat-focus";
 import { isKeel } from "../keys";
@@ -123,13 +124,43 @@ function terminalReady(options: { opening: ReturnType<typeof terminalConnectionF
   if (options.agent && !options.hidden.current) consumeChatFocus(options.lane, options.term);
 }
 
+/** Build the same provider launch on both surfaces. A phone never inherits a local takeover. */
+function terminalParams(lane: string, agent: boolean, wt: string | undefined, takeOver: boolean, grid?: { cols: number; rows: number }) {
+  const params = new URLSearchParams();
+  if (wt) params.set("wt", wt);
+  if (grid) {
+    params.set("cols", String(grid.cols));
+    params.set("rows", String(grid.rows));
+  }
+  const current = useStore.getState().lanes[lane];
+  if (agent && current?.session) {
+    params.set("agent", current.agent);
+    params.set("session", current.session);
+    params.set("lane", lane);
+    // Codex chooses its own session ID. Only resume after the provider has confirmed it.
+    if (current.known) params.set("resume", "true");
+    if (takeOver) params.set("takeover", "true");
+    params.set("theme", isDark() ? "dark" : "light");
+  }
+  return params;
+}
+
+/** Keep a running terminal mounted when leaving a lane, including a phone-initiated launch. */
 export function Terminal({ lane, agent = false, hidden = false, onExit, onTitle }: { lane: string; agent?: boolean; hidden?: boolean; onExit?: () => void; onTitle?: (title: string) => void }) {
   const host = useRef<HTMLDivElement>(null);
   const fitRef = useRef<() => void>(() => {});
   const visibilityRef = useRef<() => void>(() => {});
   const [title, setTitle] = useState("");
   const [state, setState] = useState<"starting" | "open" | "closed">("starting");
-  const [generation, setGeneration] = useState(0);
+  const request = useStore((s) => agent ? s.lanes[lane]?.phoneOpen : undefined);
+  const [generation, setGeneration] = useState<{ phone?: PhoneTerminal }>(() => ({ phone: request }));
+  useEffect(() => {
+    // A new mount already captured the request. Only an exited terminal needs another generation.
+    if (!request) return;
+    useStore.setState((s) => s.lanes[lane]?.phoneOpen === request
+      ? { lanes: { ...s.lanes, [lane]: { ...s.lanes[lane], phoneOpen: undefined } } } : s);
+    if (state === "closed") setGeneration({ phone: request });
+  }, [request, lane, state]);
   const [error, setError] = useState<string>();
   const kind = useStore((s) => s.lanes[lane]?.agent ?? "claude");
   const kindRef = useRef(kind);
@@ -144,7 +175,7 @@ export function Terminal({ lane, agent = false, hidden = false, onExit, onTitle 
   const [findToken, setFindToken] = useState(0);
   useFindKey(host, () => { setFinding(true); setFindToken((t) => t + 1); }, elsewhere);
   // A quick command waiting on a shell that exited starts it again rather than timing out.
-  useEffect(() => { if (!agent && quickWaits && state === "closed") setGeneration((g) => g + 1); }, [agent, quickWaits, state]);
+  useEffect(() => { if (!agent && quickWaits && state === "closed") setGeneration({}); }, [agent, quickWaits, state]);
 
   useEffect(() => {
     if (!host.current || elsewhere) return;
@@ -157,6 +188,12 @@ export function Terminal({ lane, agent = false, hidden = false, onExit, onTitle 
       const store = useStore.getState();
       const l = store.lanes[lane];
       if (!l) return;
+      const { phone } = generation;
+      const valid = () => {
+        const s = useStore.getState();
+        return !phone || canRestore(phone, s.lanes[lane], s.projects[phone.path]?.endpoint);
+      };
+      if (!valid()) return setState("closed");
       let ep: Endpoint | undefined;
       let wt = l.wt;
       try {
@@ -174,6 +211,7 @@ export function Terminal({ lane, agent = false, hidden = false, onExit, onTitle 
       const [{ Terminal: XTerm }, { FitAddon }, { SearchAddon }] = await Promise.all([import("@xterm/xterm"), import("@xterm/addon-fit"), import("@xterm/addon-search")]);
       await import("@xterm/xterm/css/xterm.css");
       if (disposed || !host.current) return;
+      if (phone && (!valid() || ep !== phone.endpoint || wt !== (phone.target.wt ?? undefined))) return setState("closed");
       setBg(theme().background);
       const term = new XTerm(xtermOptions());
       const fit = new FitAddon();
@@ -188,28 +226,10 @@ export function Terminal({ lane, agent = false, hidden = false, onExit, onTitle 
       // Claude Code reads its theme once, at launch, so repainting under it put its dark diff
       // blocks and panels on a light background. It takes the new colours when it next starts.
       const untheme = agent ? () => undefined : onAppearance(() => { term.options.theme = theme(); setBg(theme().background); });
-      const current = useStore.getState().lanes[lane];
-      const params = new URLSearchParams();
-      if (wt) params.set("wt", wt);
-      // Measured before the process starts, so its first prompt is drawn for this panel: a shell
-      // started at 80×24 and told its real size afterwards drew its prompt at the bottom of a
-      // short panel, with empty rows above it, on every new tab.
-      if (host.current.offsetWidth) {
-        fit.fit();
-        params.set("cols", String(term.cols));
-        params.set("rows", String(term.rows));
-      }
-      if (agent && current?.session) {
-        params.set("agent", current.agent);
-        params.set("session", current.session);
-        params.set("lane", lane);
-        // Codex and Antigravity name their own conversations; until the daemon has found the id
-        // on disk (`terminal.session`), the lane starts fresh rather than resuming nothing.
-        if (current.known) params.set("resume", "true");
-        if (takeoverRef.current) params.set("takeover", "true");
-        // Claude Code is started in the terminal's theme; Codex and agy ask the terminal itself.
-        params.set("theme", isDark() ? "dark" : "light");
-      }
+      // Set the visible grid before launch. Background terminals fit when first displayed.
+      const visible = !!host.current.offsetWidth;
+      if (visible) fit.fit();
+      const params = terminalParams(lane, agent, wt, !phone && takeoverRef.current, visible ? term : undefined);
       // The token goes as a subprotocol: a page's WebSocket cannot set headers, and a URL is
       // somewhere it would be logged.
       const ws = new WebSocket(`ws://127.0.0.1:${ep.port}/api/term/ws?${params}`, ["keel", `keel.${ep.token}`]);
@@ -221,7 +241,7 @@ export function Terminal({ lane, agent = false, hidden = false, onExit, onTitle 
         if (ws.readyState === WebSocket.OPEN) ws.send(`\u0000${term.cols},${term.rows}`);
       };
       fitRef.current = resize;
-      ws.onopen = () => terminalReady({ opening: openingFocus, term, hidden: hiddenRef, ready: () => setState("open"), resize, agent, lane });
+      ws.onopen = () => !disposed && terminalReady({ opening: openingFocus, term, hidden: phone ? { current: true } : hiddenRef, ready: () => setState("open"), resize, agent, lane });
       ws.onmessage = (e) => {
         // A text frame is the tab title, never output: writing it to the screen printed `zsh`
         // into the shell.
@@ -230,6 +250,7 @@ export function Terminal({ lane, agent = false, hidden = false, onExit, onTitle 
       };
       ws.onclose = (e) => {
         openingFocus.dispose();
+        if (disposed) return;
         // The daemon found this conversation open in another process: follow it, don't fork it.
         if (e.code === ELSEWHERE) {
           if (!disposed) setElsewhere(lane, true);
@@ -244,11 +265,12 @@ export function Terminal({ lane, agent = false, hidden = false, onExit, onTitle 
       // opening, or has closed, was lost — after its job had already been marked delivered.
       let unregister = () => {};
       ws.addEventListener("open", () => {
+        if (disposed) return;
         if (!agent) { unregister = registerShell(lane, (text) => ws.readyState === WebSocket.OPEN && (ws.send(encoder.encode(text)), true)); return; }
         const connection = providerInput(lane, ws, term, () => !hiddenRef.current && useStore.getState().active === lane, () => !disposed);
         visibilityRef.current = connection.refresh;
         unregister = () => { connection.close(); if (visibilityRef.current === connection.refresh) visibilityRef.current = () => {}; };
-        useStore.getState().connected(lane);
+        if (!phone) useStore.getState().connected(lane);
       });
       ws.addEventListener("close", () => { unregister(); if (!agent) shellFailed(lane, "The shell closed before it opened."); });
       // Refit once the size settles, not on every frame of a drag: each refit reflows the
@@ -316,6 +338,7 @@ export function Terminal({ lane, agent = false, hidden = false, onExit, onTitle 
             className="primary"
             onClick={() => {
               takeoverRef.current = true;
+              setGeneration({});
               setElsewhere(lane, false);
             }}
             title="Resume it here. Stop the other one first, or the two will interleave."
@@ -337,7 +360,7 @@ export function Terminal({ lane, agent = false, hidden = false, onExit, onTitle 
           ) : (
             <>
               <span className="muted">{name} exited.</span>{" "}
-              <button className="link" onClick={() => setGeneration((g) => g + 1)}>
+              <button className="link" onClick={() => setGeneration({})}>
                 Start again
               </button>
               {agent && !wtName && (
@@ -345,7 +368,7 @@ export function Terminal({ lane, agent = false, hidden = false, onExit, onTitle 
                   className="link"
                   onClick={() => {
                     useStore.setState((s) => ({ lanes: { ...s.lanes, [lane]: { ...s.lanes[lane], isolated: true } } }));
-                    setGeneration((g) => g + 1);
+                    setGeneration({});
                   }}
                   title="If another lane is writing this tree, give this one a branch and checkout of its own"
                 >

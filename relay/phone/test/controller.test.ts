@@ -6,6 +6,7 @@ import { EMPTY, type Pending } from "../src/fold";
 import { load, save, type Pairing } from "../src/link";
 import { PhoneStorage } from "./storage";
 import { desk, type Asked, type Desk, type Reply } from "./desk";
+import { terminalStream } from "../src/terminal-stream";
 
 const LANE: LaneInfo = { id: "lane-1", title: "Checkout", agent: "agent-b", interface: "chat", session: "s-1", known: true, isolated: false, elsewhere: false, running: false, model: "m" };
 const SECRET = "ab".repeat(16);
@@ -321,6 +322,39 @@ test("a terminal lane is typed into on the computer's terminal, never sent a tur
     // Stop is the key a person would press in that terminal.
     expect.objectContaining({ path: "/p/p1/api/term/send", body: { lane: "lane-1", key: "interrupt" } }),
   ]);
+});
+
+test("closing the terminal locks Chat, Stop and keys across Home until the restored watch paints", async () => {
+  const { far, state, app } = await begin({ token: "tok", confirmed: true }, { lane: TERMINAL });
+  await far.until(() => state().projects);
+  app.open("p1", "lane-1");
+  await far.until(() => state().open);
+  const screen = { state: vi.fn(), output: vi.fn(), size: vi.fn(), reset: vi.fn() };
+  const watch = vi.fn<Controller["watch"]>(() => () => {});
+  const tab = () => terminalStream({ store: app.store, term: app.term, watch }, "lane-1", screen);
+  const first = tab();
+  first.restart();
+  watch.mock.calls[0][2]("closed", false, 409);
+  await first.restore(async () => {
+    expect(await app.send("before reply")).toBe(false);
+    throw Error("no reply");
+  });
+  first.close();
+  app.leave();
+  app.open("p1", "lane-1");
+  await far.until(() => state().open);
+  const next = tab();
+  next.restart();
+  const each = watch.mock.calls[1][1];
+  each({ event: "size", data: '{"cols":40,"rows":24}' });
+  each({ event: "out", data: "YQ==" });
+  await app.stop();
+  expect(await app.term({ key: "enter" })).toBe(false);
+  expect(await app.send("too early")).toBe(false);
+  expect(far.asked.some((a) => a.path.endsWith("/term/send"))).toBe(false);
+  screen.output.mock.calls[0][1]();
+  expect(await app.send("ready")).toBe(true);
+  next.close();
 });
 
 test("a picture is kept on the computer in the lane's checkout, then sent with the message", async () => {

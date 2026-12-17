@@ -17,5 +17,7 @@ pub(crate) use api::{continue_task, inspect, save, stop};
 pub(crate) use model::{Source, Task};
 pub(crate) use ownership::hold as hold_ownership;
 pub(crate) use progress::{TOOL, call, schema};
-pub(crate) use recovery::{for_lane, for_session, get, key_for, list, lookup, owner, pin, recover};
+pub(crate) use recovery::{
+    for_lane, for_session, get, key_for, list, lookup, owner, pin, recover, registered_lanes,
+};
 pub(crate) use tracking::{destructive_guard, guard, input, observed, register, session};

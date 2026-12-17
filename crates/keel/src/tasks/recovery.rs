@@ -52,6 +52,20 @@ pub(crate) fn for_lane(repo: &Utf8Path, lane: &str) -> Result<Option<String>, St
         .map(|task| task.id.clone()))
 }
 
+/// Read membership once for the entire phone listing. A CLI that exited before its first
+/// transcript is still registered and must never be advertised as an unused lane.
+pub(crate) fn registered_lanes(
+    repo: &Utf8Path,
+) -> Result<std::collections::HashSet<String>, String> {
+    let store = Repository::new(repo)?.read_strict()?;
+    Ok(store
+        .tasks
+        .into_values()
+        .flat_map(|task| task.members)
+        .map(|source| source.lane)
+        .collect())
+}
+
 /// Machine facts belong only to the registered session/checkout pair, including prior handoff members.
 pub(crate) fn for_session(
     repo: &Utf8Path,

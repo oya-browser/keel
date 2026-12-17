@@ -5,6 +5,8 @@ All notable changes to Keel are recorded here. Format follows Keep a Changelog.
 ## [Unreleased]
 
 ### Changed
+- Added Open terminal on the phone for closed Claude and Codex sessions. The phone waits for the terminal to display output before accepting input.
+- Gave mobile Chat an expanding message field with an inset photo button. The microphone changes to Send or Queue when a draft is ready. Moved Stop beside the agent’s status.
 - Put Settings at the top of the phone’s Home screen. Return to the same filter and scroll position after managing the connection, voice, notifications or 4G plan.
 - Kept the live terminal steady during swipes. Added fixed keys and a photo picker with previews, optional captions and delivery feedback.
 - Made Send join an active Chat turn when possible. Queue shows when a message must wait, and Stop has its own button.

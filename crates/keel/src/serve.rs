@@ -1210,6 +1210,10 @@ async fn serve(state: AppState, port: u16) -> Result<()> {
         .route("/api/fs/delete", axum::routing::post(crate::fsops::delete))
         .route("/api/fs/reveal", axum::routing::post(crate::fsops::reveal))
         .route("/api/term/ws", get(crate::term::ws))
+        .route(
+            "/api/term/open",
+            axum::routing::post(crate::lanes::open_terminal),
+        )
         .route("/api/term/send", axum::routing::post(crate::term::send))
         .route("/api/term/watch", get(crate::term::watch))
         .route("/api/browser/watch", get(crate::browser::drive::watch))

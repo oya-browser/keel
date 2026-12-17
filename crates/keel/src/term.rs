@@ -119,7 +119,7 @@ enum Launch {
 
 /// A session id goes on a command line: a UUID's characters and nothing else, so it can never be
 /// read as a flag.
-fn plausible_session(id: &str) -> bool {
+pub(crate) fn plausible_session(id: &str) -> bool {
     // At least one hex digit, and not starting with a dash: `-` alone, or `--x`, is a flag.
     id.len() >= 8
         && id.len() <= 64
@@ -199,17 +199,6 @@ enum Cmd {
     Resize(u16, u16),
 }
 
-/// The terminals a lane's agent runs in, by lane, so a paired phone can type into one: the
-/// same PTY the window draws, so what the phone sends is what the person would have typed.
-/// Each entry carries the id of the socket that put it there, so a socket that closes after
-/// a newer one took the lane removes nothing of the newer one's.
-type Typists = std::collections::HashMap<String, (u64, std::sync::mpsc::Sender<Cmd>)>;
-
-fn typists() -> &'static std::sync::Mutex<Typists> {
-    static TYPISTS: std::sync::OnceLock<std::sync::Mutex<Typists>> = std::sync::OnceLock::new();
-    TYPISTS.get_or_init(Default::default)
-}
-
 /// The most of a terminal's output kept for a second screen: one relay window. A screen that
 /// connects late is sent this much and then follows; it is memory, and it goes with the socket.
 const RING: usize = 256 * 1024;
@@ -242,6 +231,8 @@ struct Recent {
     /// The terminal's input, for resizing it; gone once it has ended, so this never keeps a
     /// closed terminal's program alive.
     input: Option<std::sync::mpsc::Sender<Cmd>>,
+    /// Installation and setup can print lines before there is a child to receive input.
+    started: bool,
     ended: bool,
     /// The modes set by output that has left the ring.
     modes: Modes,
@@ -343,7 +334,9 @@ struct Step {
 impl Screen {
     #[cfg(test)]
     fn new(size: (u16, u16)) -> Self {
-        Self::over(size, None)
+        let screen = Self::over(size, None);
+        screen.started();
+        screen
     }
 
     fn over(size: (u16, u16), input: Option<std::sync::mpsc::Sender<Cmd>>) -> Self {
@@ -354,6 +347,7 @@ impl Screen {
                 desk: size,
                 phone: None,
                 input,
+                started: false,
                 ended: false,
                 modes: Modes::default(),
             }),
@@ -367,9 +361,17 @@ impl Screen {
         self.changed.send_modify(|version| *version += 1);
     }
 
-    /// Output as the window was sent it. Past `RING`, the oldest goes.
+    /// This signal is sent before the first PTY bytes, after both the child and writer exist.
+    fn started(&self) {
+        self.change(|recent| recent.started = true);
+    }
+
+    /// Only child output is replayed to a phone. Installer diagnostics stay in the desktop.
     fn push(&self, bytes: &[u8]) {
         self.change(|recent| {
+            if !recent.started {
+                return;
+            }
             recent.ring.extend(bytes);
             let over = recent.ring.len().saturating_sub(RING);
             for byte in recent.ring.drain(..over) {
@@ -409,7 +411,7 @@ impl Screen {
     }
 }
 
-/// Each lane's mirror, with the id of the socket that put it there (see [`Typists`]).
+/// A lane's input and mirror share a socket ID so an older exit cannot remove its replacement.
 type Screens = std::collections::HashMap<String, (u64, Arc<Screen>)>;
 
 fn screens() -> &'static std::sync::Mutex<Screens> {
@@ -417,7 +419,7 @@ fn screens() -> &'static std::sync::Mutex<Screens> {
     SCREENS.get_or_init(Default::default)
 }
 
-/// One terminal's place in [`typists`] and [`screens`], for as long as its socket is open.
+/// One terminal's place in [`screens`], for as long as its socket is open.
 struct Typist {
     lane: String,
     id: u64,
@@ -427,15 +429,16 @@ struct Typist {
 impl Typist {
     #[cfg(test)]
     fn hold(lane: String, input: std::sync::mpsc::Sender<Cmd>) -> Self {
-        Self::hold_sized(lane, input, DEFAULT_SIZE)
+        let held = Self::hold_sized(lane, input, DEFAULT_SIZE);
+        held.screen.started();
+        held
     }
 
     fn hold_sized(lane: String, input: std::sync::mpsc::Sender<Cmd>, size: (u16, u16)) -> Self {
         use crate::lock::Locked;
         static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let id = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let screen = Arc::new(Screen::over(size, Some(input.clone())));
-        typists().locked().insert(lane.clone(), (id, input));
+        let screen = Arc::new(Screen::over(size, Some(input)));
         // A newer terminal for the lane takes its place; the older one's watchers are told it ended.
         if let Some((_, old)) = screens()
             .locked()
@@ -450,14 +453,6 @@ impl Typist {
 impl Drop for Typist {
     fn drop(&mut self) {
         use crate::lock::Locked;
-        let mut typists = typists().locked();
-        if typists
-            .get(&self.lane)
-            .is_some_and(|(id, _)| *id == self.id)
-        {
-            typists.remove(&self.lane);
-        }
-        drop(typists);
         let mut screens = screens().locked();
         if screens
             .get(&self.lane)
@@ -533,6 +528,24 @@ fn key_bytes(key: &str) -> Option<Vec<u8>> {
     Some(fixed.to_vec())
 }
 
+/// A desktop socket can still be installing the agent. Never acknowledge input in that state.
+fn phone_screen(lane: &str) -> Option<Arc<Screen>> {
+    use crate::lock::Locked;
+    let screen = screens().locked().get(lane)?.1.clone();
+    let started = screen.recent.locked().started;
+    started.then_some(screen)
+}
+
+fn phone_input(lane: &str) -> Option<std::sync::mpsc::Sender<Cmd>> {
+    use crate::lock::Locked;
+    phone_screen(lane)?.recent.locked().input.clone()
+}
+
+/// Only a started child can accept a second display. A busy turn alone is not a terminal.
+pub(crate) fn attached(lane: &str) -> bool {
+    phone_screen(lane).is_some()
+}
+
 #[derive(serde::Deserialize)]
 pub struct Watched {
     lane: String,
@@ -545,11 +558,9 @@ pub struct Watched {
 /// when the terminal has gone. Refused, like `send`, when no terminal is open for the lane.
 pub async fn watch(axum::extract::Query(q): axum::extract::Query<Watched>) -> Response {
     // no-blocking: copies from a ring in memory.
-    use crate::lock::Locked;
     use axum::response::sse::{Event, KeepAlive, Sse};
     use base64::Engine;
-    let screen = screens().locked().get(&q.lane).map(|(_, s)| s.clone());
-    let Some(screen) = screen else {
+    let Some(screen) = phone_screen(&q.lane) else {
         return (axum::http::StatusCode::CONFLICT, NO_TERMINAL).into_response();
     };
     let (tx, rx) = tokio::sync::mpsc::channel::<Result<Event, std::convert::Infallible>>(8);
@@ -672,11 +683,10 @@ fn keystrokes(text: &str) -> Vec<u8> {
 /// open for the lane, which the phone says rather than sending into nothing.
 pub async fn send(axum::Json(typed): axum::Json<Typed>) -> Response {
     // no-blocking: hands bytes to the PTY's own thread over a channel.
-    use crate::lock::Locked;
     use axum::http::StatusCode;
     if let Some(grid) = typed.resize {
         let fits = |n: u16| (SMALLEST..=LARGEST).contains(&n);
-        let screen = screens().locked().get(&typed.lane).map(|(_, s)| s.clone());
+        let screen = phone_screen(&typed.lane);
         return match screen {
             Some(screen) if fits(grid.cols) && fits(grid.rows) => {
                 screen.change(|recent| recent.fit(Some((grid.cols, grid.rows))));
@@ -694,10 +704,7 @@ pub async fn send(axum::Json(typed): axum::Json<Typed>) -> Response {
             )
                 .into_response();
         }
-        let input = typists()
-            .locked()
-            .get(&typed.lane)
-            .map(|(_, tx)| tx.clone());
+        let input = phone_input(&typed.lane);
         return match input {
             Some(input) => {
                 let sent = match wheel_steps(raw) {
@@ -724,10 +731,7 @@ pub async fn send(axum::Json(typed): axum::Json<Typed>) -> Response {
         )
             .into_response();
     }
-    let input = typists()
-        .locked()
-        .get(&typed.lane)
-        .map(|(_, tx)| tx.clone());
+    let input = phone_input(&typed.lane);
     let Some(input) = input else {
         return (StatusCode::CONFLICT, NO_TERMINAL).into_response();
     };
@@ -791,6 +795,7 @@ async fn send_spaced(input: &std::sync::mpsc::Sender<Cmd>, steps: Vec<&str>) -> 
 /// Two kinds on one socket, split the same way the browser's own messages are: bytes are output,
 /// text is out of band. So a websocket text frame is the tab's title and never terminal output.
 enum Out {
+    Started,
     Bytes(Vec<u8>),
     Title(String),
 }
@@ -842,9 +847,14 @@ async fn session(
     let mut pump = tokio::spawn(async move {
         while let Some(msg) = out_rx.recv().await {
             let frame = match msg {
+                Out::Started => {
+                    if let Some(screen) = &mirrored {
+                        screen.started();
+                    }
+                    continue;
+                }
                 Out::Bytes(bytes) => {
-                    // Everything the window is sent, before it is sent: a second screen sees the
-                    // same terminal, including the lines written when its program exits.
+                    // Mirror the running agent, including its final exit message.
                     if let Some(screen) = &mirrored {
                         screen.push(&bytes);
                     }
@@ -1268,6 +1278,9 @@ fn pty_thread(
     };
     let titles = out.clone();
     let mut writer = pair.master.take_writer().ok();
+    if writer.is_some() {
+        let _ = out.blocking_send(Out::Started);
+    }
 
     // Reading is blocking and must not stall command handling.
     let reading_attention = attention.clone();
@@ -1441,6 +1454,25 @@ mod tests {
         assert_eq!(reply.status(), axum::http::StatusCode::CONFLICT);
     }
 
+    /// Installer output cannot stand in for a prompt, even while the desktop socket is open.
+    #[tokio::test]
+    async fn a_phone_cannot_watch_or_write_before_the_cli_starts() {
+        let lane = "installing-agent";
+        let (tx, rx) = std::sync::mpsc::channel();
+        let held = Typist::hold_sized(lane.into(), tx, DEFAULT_SIZE);
+        held.screen.push(b"Installing...");
+        assert!(!attached(lane));
+        assert_eq!(
+            send(typed(lane, "early")).await.status(),
+            axum::http::StatusCode::CONFLICT
+        );
+        assert!(rx.try_recv().is_err());
+        held.screen.started();
+        held.screen.push(b"prompt");
+        assert!(attached(lane));
+        assert_eq!(held.screen.after(None).0.bytes, b"prompt");
+    }
+
     /// The words reach the lane's PTY and then an Enter, as the person would type them; several
     /// lines go as one paste, so a newline is never an Enter that sends half a message.
     #[tokio::test]
@@ -1592,6 +1624,7 @@ mod tests {
     async fn a_phone_sizes_the_terminal_and_gives_it_back() {
         let (tx, rx) = std::sync::mpsc::channel();
         let held = Typist::hold_sized("fitted-lane".into(), tx, (110, 34));
+        held.screen.started();
         let ask = |raw: Option<&str>, resize: Option<Grid>| {
             axum::Json(Typed {
                 lane: "fitted-lane".into(),

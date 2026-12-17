@@ -7,6 +7,7 @@ const PATHS = {
   back: "M15 5l-7 7 7 7",
   forward: "M9 5l7 7-7 7",
   up: "M12 19V6M6 11.5L12 5.5l6 6",
+  send: "M3 3.5L21 12 3 20.5 5.5 12zM6 12h8",
   close: "M6 6l12 12M18 6L6 18",
   check: "M5 12.5l4.5 4.5L19 7",
   alert: "M12 6.5v7.5M12 18v.01",

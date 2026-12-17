@@ -41,6 +41,8 @@ export interface LaneInfo {
   elsewhere: boolean;
   /** The window follows its transcript, so this phone can read it (`lane-publisher.ts`). */
   follows?: boolean;
+  /** Absent on desktops that only mirror a terminal already open on the computer. */
+  can_open_terminal?: boolean;
   /** The lane's agent has a browser, so there may be a page to watch. */
   browser?: boolean;
   /** The mark of whatever drives the lane, as the computer draws it: a path and its box. */
@@ -140,6 +142,9 @@ export interface State {
   projects?: Project[];
   refreshFailed?: boolean;
   open?: Open;
+  /** A closed terminal cannot accept any input until its replacement paints. A pending
+   *  launch is also shared across tab changes and returning from Home. */
+  recovering?: ReadonlyMap<string, true | Promise<void>>;
 }
 
 /** A lane whose agent runs in a terminal, in Oya Factory or outside it. The phone follows its
@@ -259,7 +264,7 @@ export interface Controller {
   read<T>(path: string): Promise<T>;
   /** Follow a stream of the open lane's project until the returned function is called. `ended`
    *  says the stream closed for good (the computer refused it, or it finished). */
-  watch(path: string, each: (event: { event: string; data: string }) => void, ended: (why?: string, retryable?: boolean) => void): () => void;
+  watch(path: string, each: (event: { event: string; data: string }) => void, ended: (why?: string, retryable?: boolean, status?: number) => void): () => void;
   /** Post to the open lane's project: `path` is the project's own API path. Throws with the
    *  computer's own sentence when it refuses. */
   act<T>(path: string, body: unknown): Promise<T>;
@@ -717,6 +722,7 @@ export function start(pairing: Pairing | "bad" | undefined, seams: Seams): Contr
   }
 
   function writable(open: Open, l: LaneInfo) {
+    if (typed(l) && store.get().recovering?.has(open.scope)) return false;
     return !over && reading === target(l) && store.get().status.kind === "online" && !closedBecause(l) &&
       (!readOnly(l) || typed(l)) && (open.readState === "live" || open.readState === "opening");
   }
@@ -984,7 +990,7 @@ export function start(pairing: Pairing | "bad" | undefined, seams: Seams): Contr
           for await (const event of stream.events) if (!stopped && from === watching) each(event);
           if (!stopped && from === watching) ended(undefined, true);
         } catch (why) {
-          if (!stopped && from === watching) ended(said(why, "The connection dropped."), !(why instanceof Refused));
+          if (!stopped && from === watching) ended(said(why, "The connection dropped."), !(why instanceof Refused), why instanceof Refused ? why.status : undefined);
         }
       })();
       return () => ((stopped = true), stream.stop());
@@ -995,7 +1001,8 @@ export function start(pairing: Pairing | "bad" | undefined, seams: Seams): Contr
       try {
         return await calls.post<T>(`/p/${open.project}${path}`, body);
       } catch (why) {
-        throw new Error(said(why, "The connection dropped."));
+        if (why instanceof Refused) throw why;
+        throw new Error("The connection dropped.");
       }
     },
     protectedLink: () => !kept.direct || tailnet(kept.address ?? "") || !!seams.trusted?.(),
@@ -1010,7 +1017,7 @@ export function start(pairing: Pairing | "bad" | undefined, seams: Seams): Contr
       const from = watching;
       // A replacement watch cannot slip a byte into the daemon's paste-to-Enter gap.
       const typing = !("resize" in act);
-      if (typing && (writing.has(open.scope) || boxes.get(open.scope)?.sending)) return false;
+      if (typing && (store.get().recovering?.has(open.scope) || writing.has(open.scope) || boxes.get(open.scope)?.sending)) return false;
       const posted = calls.post<{ ok: boolean }>(`/p/${open.project}/api/term/send`, { lane: open.lane, ...act }).catch(() => undefined);
       if (typing) writing.set(open.scope, posted);
       const result = await posted;

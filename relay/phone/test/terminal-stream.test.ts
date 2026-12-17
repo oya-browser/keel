@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { Controller, State } from "../src/controller";
 import { terminalStream } from "../src/terminal-stream";
+import { REQUEST_MS } from "../src/api";
 import { create } from "../src/store";
 
 beforeEach(() => vi.useFakeTimers());
@@ -141,4 +142,113 @@ test("a delayed key blocks a replacement writer and warns before discarding unse
   expect(await stream.message(photo)).toBe(true);
   expect(order).toEqual(["a", "photo"]);
   expect(term).toHaveBeenCalledOnce();
+});
+
+test("a missing screen enables one explicit restore and waits for the current output to paint", async () => {
+  const { watch, stream, term, screen } = setup();
+  const restore = vi.fn(async () => {});
+  watch.mock.calls[0][2]("closed", false, 409);
+  expect(screen.state).toHaveBeenLastCalledWith("missing");
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(watch).toHaveBeenCalledOnce();
+  const first = stream.restore(restore);
+  stream.raw("dropped");
+  await stream.restore(restore);
+  await first;
+  expect(restore).toHaveBeenCalledOnce();
+  expect(watch).toHaveBeenCalledTimes(2);
+  stream.key("enter");
+  expect(term).not.toHaveBeenCalled();
+  watch.mock.calls[1][1](size);
+  stream.raw("early");
+  watch.mock.calls[1][1]({ event: "out", data: "YQ==" });
+  stream.key("enter");
+  expect(await stream.message(async () => true)).toBe(false);
+  expect(term).not.toHaveBeenCalled();
+  screen.output.mock.calls[0][1]();
+  expect(screen.state).toHaveBeenLastCalledWith("live");
+  stream.raw("ok");
+  expect(term.mock.calls).toEqual([[{ raw: "ok" }]]);
+});
+
+test("a silent new terminal times out and stale paint cannot unlock a later watch", async () => {
+  const { watch, stream, screen, term } = setup();
+  watch.mock.calls[0][2]("closed", false, 409);
+  await stream.restore(async () => {});
+  watch.mock.calls[1][1](size);
+  watch.mock.calls[1][1]({ event: "out", data: "YQ==" });
+  await vi.advanceTimersByTimeAsync(REQUEST_MS);
+  expect(screen.state).toHaveBeenLastCalledWith("closed", expect.stringContaining("Reconnect"));
+  stream.restart(true);
+  watch.mock.calls[2][1](size);
+  screen.output.mock.calls[0][1]();
+  stream.key("enter");
+  expect(term).not.toHaveBeenCalled();
+  expect(screen.state).toHaveBeenLastCalledWith("opening");
+});
+
+test("opening after exit waits for the last in-flight key and never replays it", async () => {
+  const { watch, stream, term } = setup();
+  const restore = vi.fn(async () => {});
+  term.mockImplementationOnce(() => new Promise((resolve) => setTimeout(() => resolve(false), 70)));
+  watch.mock.calls[0][1](size);
+  stream.raw("a");
+  watch.mock.calls[0][1]({ event: "ended", data: "{}" });
+  const result = stream.restore(restore);
+  expect(restore).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(70);
+  await result;
+  expect(restore).toHaveBeenCalledOnce();
+  expect(term).toHaveBeenCalledOnce();
+});
+
+test("a dropped connection or a stale open callback can never launch a new terminal", async () => {
+  const { watch, stream, store } = setup();
+  const restore = vi.fn(async () => {});
+  watch.mock.calls[0][2]("dropped", true);
+  await stream.restore(restore);
+  expect(restore).not.toHaveBeenCalled();
+  stream.restart();
+  watch.mock.calls[1][1]({ event: "ended", data: "{}" });
+  const result = stream.restore(restore);
+  store.set({ open: { scope: "other" } as State["open"] });
+  await result;
+  expect(watch).toHaveBeenCalledTimes(2);
+});
+
+test("failed recovery returns to a read-only reconnect, with no automatic retry", async () => {
+  const { watch, stream, screen } = setup();
+  watch.mock.calls[0][2]("missing", false, 409);
+  const restore = vi.fn(async () => { throw Error("Check the computer"); });
+  await stream.restore(restore);
+  await stream.restore(restore);
+  expect(restore).toHaveBeenCalledOnce();
+  expect(screen.state).toHaveBeenLastCalledWith("closed", "Check the computer");
+  expect(watch).toHaveBeenCalledOnce();
+});
+
+test.each(["reply", "lost"])("a launch with a %s response keeps a replacement tab read-only until paint", async (result) => {
+  const { watch, stream, store, screen, term } = setup();
+  watch.mock.calls[0][2]("closed", false, 409);
+  let finish!: () => void;
+  const flight = new Promise<void>((resolve, reject) => {
+    finish = result === "reply" ? resolve : () => reject(Error("lost"));
+  });
+  const launch = stream.restore(() => flight);
+  stream.close();
+  const tab = terminalStream({ store, watch, term }, "one", screen);
+  tab.restart();
+  expect(screen.status).not.toHaveBeenCalled();
+  expect(watch).toHaveBeenCalledOnce();
+  finish();
+  await launch;
+  const each = watch.mock.calls[1][1];
+  each(size);
+  tab.raw("early");
+  tab.key("enter");
+  expect(term).not.toHaveBeenCalled();
+  each({ event: "out", data: "YQ==" });
+  screen.output.mock.calls[0][1]();
+  tab.raw("ready");
+  expect(term.mock.calls).toEqual([[{ raw: "ready" }]]);
 });

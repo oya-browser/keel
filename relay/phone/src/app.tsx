@@ -327,7 +327,7 @@ function say(words: string, tries = 40) {
   field.value = pictured ? words.slice(5) : words;
   field.dispatchEvent(new Event("input", { bubbles: true }));
   const press = (left = 60) => {
-    const go = document.querySelector<HTMLButtonElement>(".compose .go.send");
+    const go = document.querySelector<HTMLButtonElement>(".message-row .message-action");
     // With a picture, Send waits for its thumbnail: the upload has finished.
     if (go && !go.disabled && (!pictured || document.querySelector(".pictures canvas"))) return go.click();
     if (left) setTimeout(() => press(left - 1), 250);

@@ -9,6 +9,7 @@ import { useStore } from "./store";
 import { terminalStream, type TerminalState } from "./terminal-stream";
 import { terminalGrid } from "./terminal-grid";
 import { TerminalTools } from "./terminal-tools";
+import { openTerminal, TerminalRecovery } from "./terminal-recovery";
 import { settle } from "./settle";
 import { drawAhead } from "./ahead";
 
@@ -98,7 +99,7 @@ function gridFor(frame: HTMLElement, term: Xterm): { cols: number; rows: number 
 }
 
 /** The live terminal and its keyboard controls, attached only while this tab is visible. */
-export default function TerminalPane({ app, lane, online }: { app: Controller; lane: LaneInfo; online: boolean }) {
+export default function TerminalPane({ app, lane, online, view }: { app: Controller; lane: LaneInfo; online: boolean; view(): void }) {
   const frame = useRef<HTMLDivElement>(null);
   const term = useRef<Xterm | undefined>(undefined);
   const ctrl = useRef(false);
@@ -153,19 +154,23 @@ export default function TerminalPane({ app, lane, online }: { app: Controller; l
     const sized = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(fit);
     sized?.observe(frame.current!);
     let disposed = false;
-    const shown = settle(() => {
-      if (disposed) return;
-      xterm.scrollToBottom();
-      setSettled(true);
-    });
+    let shown: ReturnType<typeof settle> | undefined;
+    const nextGrid = () => {
+      const grid = settle(() => {
+        if (disposed || shown !== grid) return;
+        xterm.scrollToBottom();
+        setSettled(true);
+      });
+      return grid;
+    };
     const stream = terminalStream(app, lane.id, {
       status: report,
       ready: setReady,
       state(next, reason) {
         setState(next);
         setWhy(reason ?? "");
-        xterm.options.disableStdin = next !== "live" || !!app.store.get().open?.sending;
         if (next !== "live") {
+          xterm.options.disableStdin = true;
           xterm.blur();
           setKeyboard(false);
           arm(false);
@@ -173,18 +178,25 @@ export default function TerminalPane({ app, lane, online }: { app: Controller; l
           asked = "";
           ahead.stop();
         }
-        if (next === "ended") shown.stop();
+        if (next === "ended") shown?.stop();
       },
-      reset() { xterm.reset(); },
-      size(cols, rows) {
+      reset() {
+        xterm.options.disableStdin = true;
+        setSettled(false);
+        shown = nextGrid();
+        xterm.reset();
+      },
+      size(cols, rows, waitForOutput) {
         xterm.resize(cols, rows);
         fit();
-        shown.resize();
+        if (!waitForOutput) shown?.resize();
       },
-      output(text) {
+      output(text, painted) {
+        const grid = shown;
         xterm.write(text, () => {
-          if (disposed) return;
-          shown.output();
+          if (disposed || grid !== shown) return;
+          grid?.output();
+          painted?.();
         });
       },
     });
@@ -196,7 +208,7 @@ export default function TerminalPane({ app, lane, online }: { app: Controller; l
       document.removeEventListener("visibilitychange", wake);
       stream.close();
       feed.current = undefined;
-      shown.stop();
+      shown?.stop();
       clearTimeout(resizing);
       field?.removeEventListener("focus", focused);
       field?.removeEventListener("blur", blurred);
@@ -209,7 +221,7 @@ export default function TerminalPane({ app, lane, online }: { app: Controller; l
   }, [app, lane.id]);
   useEffect(() => { feed.current?.restart(); }, [app, lane.id, online]);
   const live = state === "live" && online;
-  const writable = live && !submitting;
+  const writable = live && settled && !submitting;
   useEffect(() => {
     if (term.current) term.current.options.disableStdin = !writable;
   }, [writable]);
@@ -224,15 +236,13 @@ export default function TerminalPane({ app, lane, online }: { app: Controller; l
   };
   return (
     <div class="pane term-pane">
-      {state !== "live" && (
-        <div class="term-bar">
-          <span class="dim">{state === "opening" ? "Opening the terminal…" : state === "ended" ? "This terminal has ended." : why || "The terminal isn’t open on the computer."}</span>
-          {state !== "opening" && <button class="link" onClick={() => online ? feed.current?.restart(true) : app.retry()}>Try again</button>}
-        </div>
-      )}
       {state === "live" && !settled && <p class="connecting pad term-opening" role="status"><Spinner />Opening the terminal…</p>}
       {live && notice && <button class="term-status" aria-live="polite" onClick={() => report("")}>{notice}</button>}
-      <div class={`term-frame${live ? "" : " dimmed"}${settled ? "" : " settling"}`} ref={frame} onClick={() => keyboardFocus(true)} />
+      <div class={`term-frame${live ? "" : " dimmed"}${settled ? "" : " settling"}${!settled && !live ? " unstarted" : ""}`} ref={frame} onClick={() => keyboardFocus(true)} />
+      {!live && <TerminalRecovery state={state} online={online} lane={lane} why={why} previous={settled}
+        pending={submitting} view={view}
+        launch={() => void feed.current?.restore(() => openTerminal(app, lane))}
+        reconnect={() => online ? feed.current?.restart(true) : app.retry()} />}
       <TerminalTools key={JSON.stringify([lane.id, lane.wt, lane.agent])}
         app={app} lane={lane} stream={() => feed.current} live={writable} ready={ready} ctrl={held} setCtrl={arm}
         focused={keyboard} keyboard={keyboardFocus} report={report} />
