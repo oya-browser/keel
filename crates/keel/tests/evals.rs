@@ -484,6 +484,7 @@ fn stubbed_project() -> (tempfile::TempDir, u16, Child, std::path::PathBuf) {
     let port = free_port();
     let daemon = with_window_token(
         Command::new(env!("CARGO_BIN_EXE_keel"))
+            .current_dir(dir)
             .arg("serve")
             .arg(dir)
             .args(["--port", &port.to_string(), "--no-open"])
@@ -1244,9 +1245,15 @@ fn serve(dir: &std::path::Path, port: u16) -> Child {
 /// window's alone (`pair::TOKENLESS` lists what is not), so the evals speak as the window, as a person would.
 const WINDOW_TOKEN: &str = "eval-window-token-0123456789abcdef0123456789";
 
+/// The debug account adapter uses an in-memory, signed-out account when a test URL is set.
+const EVAL_ACCOUNT_URL: &str = "http://127.0.0.1:1";
+
 /// Starts the daemon the way the app does: the token first, and the pipe held open for its life.
 fn with_window_token(command: &mut Command) -> Child {
     let mut child = command
+        // Simulated PRs must never read the real Keychain or attest with an inherited account.
+        .env_remove("KEEL_ACCOUNT_KEY")
+        .env("KEEL_OYA_URL", EVAL_ACCOUNT_URL)
         .arg("--exit-on-stdin-eof")
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
@@ -1260,6 +1267,23 @@ fn with_window_token(command: &mut Command) -> Child {
         .write_all(format!("{WINDOW_TOKEN}\n").as_bytes())
         .expect("token");
     child
+}
+
+/// A developer's account settings must never follow a simulated PR into the test daemon.
+#[test]
+fn eval_daemons_discard_inherited_account_settings() {
+    let probe = r#"
+        read -r token &&
+        test -z "${KEEL_ACCOUNT_KEY+x}" &&
+        test "$KEEL_OYA_URL" = http://127.0.0.1:1
+    "#;
+    let mut child = with_window_token(
+        Command::new("/bin/sh")
+            .args(["-c", probe])
+            .env("KEEL_ACCOUNT_KEY", "synthetic-account")
+            .env("KEEL_OYA_URL", "https://account.invalid"),
+    );
+    assert!(child.wait().expect("account isolation probe").success());
 }
 
 /// Shared across test daemons but never written into a fixture repository or the user's HOME.

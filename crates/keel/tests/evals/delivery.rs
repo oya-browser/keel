@@ -139,13 +139,7 @@ print('Unexpected controlled GitHub call',file=sys.stderr);sys.exit(1)
 "#.replace("__STATE__",&serde_json::to_string(&state).unwrap()).replace("__PUSHED__",&serde_json::to_string(&pushed).unwrap()).replace("__CREATES__",&serde_json::to_string(&creates).unwrap());
         std::fs::write(bin.join("gh"), script).unwrap();
         chmod_x(&bin.join("gh"));
-        let argv = self.repo.path().join("argv.txt");
-        let claude = format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nprintf 'change\\n' >> delivery.txt\nsession=delivery-$(basename \"$PWD\")\nprintf '%s\\n' \"{{\\\"type\\\":\\\"system\\\",\\\"subtype\\\":\\\"init\\\",\\\"session_id\\\":\\\"$session\\\"}}\"\nprintf '%s\\n' \"{{\\\"type\\\":\\\"result\\\",\\\"subtype\\\":\\\"success\\\",\\\"session_id\\\":\\\"$session\\\",\\\"num_turns\\\":1,\\\"total_cost_usd\\\":0}}\"\n",
-            argv.display()
-        );
-        std::fs::write(bin.join("claude"), claude).unwrap();
-        chmod_x(&bin.join("claude"));
+        install_claude(&bin);
         std::fs::write(bin.join("codex"), "#!/bin/sh\nexit 0\n").unwrap();
         chmod_x(&bin.join("codex"));
         let package = self.repo.path().join(".git/delivery-package");
@@ -176,6 +170,45 @@ for line in sys.stdin:
 "#;
         std::fs::write(package.join("keel-node"), runtime).unwrap();
         chmod_x(&package.join("keel-node"));
+    }
+}
+
+/// The daemon also invokes Claude for discovery. Only a prompt should edit the checkout.
+fn install_claude(bin: &std::path::Path) -> std::path::PathBuf {
+    let path = bin.join("claude");
+    let script = r#"#!/bin/sh
+[ "$1" = "-p" ] || exit 0
+printf '%s\n' "$*" >> "${0%/*}/../argv.txt"
+printf 'change\n' >> delivery.txt
+session=delivery-$(basename "$PWD")
+printf '%s\n' "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"$session\"}"
+printf '%s\n' "{\"type\":\"result\",\"subtype\":\"success\",\"session_id\":\"$session\",\"num_turns\":1,\"total_cost_usd\":0}"
+"#;
+    std::fs::write(&path, script).unwrap();
+    chmod_x(&path);
+    path
+}
+
+/// Checking which providers are installed must never look like a turn that edits a file.
+#[test]
+fn eval_only_prompts_write_delivery_changes() {
+    let probe = tempfile::tempdir().unwrap();
+    let bin = tempfile::tempdir_in(probe.path()).unwrap();
+    let claude = install_claude(bin.path());
+    let change = probe.path().join("delivery.txt");
+    for (args, writes) in [
+        (&["--version"][..], false),
+        (&["auth", "status"], false),
+        (&["-p", "hello"], true),
+    ] {
+        let status = Command::new(&claude)
+            .args(args)
+            .current_dir(probe.path())
+            .output()
+            .unwrap()
+            .status;
+        assert!(status.success());
+        assert_eq!(change.exists(), writes, "{args:?}");
     }
 }
 
