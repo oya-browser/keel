@@ -42,7 +42,7 @@ export function computerOnly(card: Pending): boolean {
   return form || unread;
 }
 
-type Answer = (card: Pending, choice: unknown) => Promise<void>;
+type Answer = (card: Pending, choice: unknown) => Promise<boolean>;
 /** Send words in the lane, as the message field does: what follows an approved plan. */
 type Send = (text: string) => Promise<boolean>;
 
@@ -135,8 +135,8 @@ function Plan({ card, answer, send, head }: { card: Pending; answer: Answer; sen
   const plan = typeof card.input?.plan === "string" ? card.input.plan : "";
   const decide = async (approved: boolean) => {
     setBusy(true);
-    await answer(card, { say: approved ? PLAN_APPROVED : "", decision: "deny" });
-    if (approved) await send?.(plan ? `${BUILD_IT}\n\n${plan}` : BUILD_IT);
+    const delivered = await answer(card, { say: approved ? PLAN_APPROVED : "", decision: "deny" });
+    if (approved && delivered) await send?.(plan ? `${BUILD_IT}\n\n${plan}` : BUILD_IT);
     setBusy(false);
   };
   return (

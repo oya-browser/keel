@@ -1,7 +1,6 @@
-// The keys a phone keyboard does not have, in a row above it while the terminal has the
-// keyboard: pressed in the lane's own terminal on the computer. Ctrl is sticky: press it, then
+// The keys a phone keyboard does not have, in a scrollable row with Keyboard and Enter
+// pinned at the edges: pressed in the lane's own terminal on the computer. Ctrl is sticky: press it, then
 // a letter on the keyboard.
-import type { Controller } from "./controller";
 
 /** What each key is called on the bar, and the name the computer knows it by. */
 const KEYS: [label: string, name: string, said: string][] = [
@@ -14,20 +13,27 @@ const KEYS: [label: string, name: string, said: string][] = [
   ["^C", "ctrl-c", "Control C"],
 ];
 
-/** A key acts on the press and keeps the keyboard up: a press that took focus from the
- *  terminal would put the keyboard, and this row with it, away under the finger. */
+/** Keep keyboard focus, but wait for click so swiping the scrollable row never types a key. */
 function pressed(act: () => void) {
-  return (event: Event) => {
-    event.preventDefault();
-    act();
+  return {
+    onPointerDown(event: PointerEvent) { event.preventDefault(); },
+    onClick: act,
   };
 }
 
-export function Keys({ app, disabled, ctrl, setCtrl }: { app: Controller; disabled: boolean; ctrl: boolean; setCtrl(on: boolean): void }) {
+/** Keep toolbar keys in the same order as the terminal's own keyboard stream. */
+export function Keys({ press, disabled, ctrl, setCtrl, focused, keyboard }: {
+  press(key: string): void; disabled: boolean; ctrl: boolean; setCtrl(on: boolean): void;
+  focused: boolean; keyboard(show: boolean): void;
+}) {
   return (
-    <div class="keybar" role="toolbar" aria-label="Terminal keys">
-      <button class="key" aria-pressed={ctrl} disabled={disabled} onPointerDown={pressed(() => setCtrl(!ctrl))}>ctrl</button>
-      {KEYS.map(([label, name, said]) => <button key={name} class="key" aria-label={said} disabled={disabled} onPointerDown={pressed(() => void app.term({ key: name }))}>{label}</button>)}
+    <div class="term-keys" role="toolbar" aria-label="Terminal keys">
+      <button class="key keyboard" disabled={disabled} {...pressed(() => keyboard(!focused))}>{focused ? "Done" : "Keyboard"}</button>
+      <div class="keybar">
+        <button class="key" aria-pressed={ctrl} disabled={disabled} {...pressed(() => setCtrl(!ctrl))}>ctrl</button>
+        {KEYS.map(([label, name, said]) => <button key={name} class="key" aria-label={said} disabled={disabled} {...pressed(() => press(name))}>{label}</button>)}
+      </div>
+      <button class="key enter" disabled={disabled} aria-label="Enter" {...pressed(() => press("enter"))}>Enter</button>
     </div>
   );
 }

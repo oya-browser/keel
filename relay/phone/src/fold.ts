@@ -24,6 +24,10 @@ export interface LaneView {
   conv: Conversation;
   /** The last journal record folded; a reconnect resumes after it. */
   cursor: number;
+  /** Keep the latest receipt even if the turn ended in the same paint. */
+  accepted?: string;
+  /** Receipt whose prompt has appeared in this journal. */
+  shown?: string;
   running: boolean;
   /** The journal up to now has been read. */
   loaded: boolean;
@@ -41,6 +45,13 @@ export interface LaneView {
 
 export const EMPTY: LaneView = { conv: { turns: [] }, cursor: 0, running: false, loaded: false, asked: [] };
 
+/** The reducer preserves untouched turns. Layout changes, tab visits and catch-up alone
+ * must not tell a reader there is a new message at the bottom. */
+export function hasNewActivity(previous: LaneView, current: LaneView): boolean {
+  const latest = current.conv.turns.at(-1);
+  return !!latest && latest !== previous.conv.turns.at(-1);
+}
+
 interface Entry {
   seq: number;
   event: string;
@@ -54,13 +65,16 @@ type Apply = (view: LaneView, data: never) => Partial<LaneView>;
 
 /** What each kind of journal record does to the lane. */
 const RECORDS: { [event: string]: Apply | undefined } = {
-  accepted: () => ({ running: true, error: undefined }),
+  accepted: (_view, data: { id?: string }) => ({ accepted: data.id, running: true, error: undefined }),
   snapshot: (view, data: { frames: Frame[] }) => ({ conv: restoreTranscript(view.conv, data.frames) }),
   append: (view, data: { frames: Frame[] }) => ({
     conv: appendTranscript(interrupt(view.conv), withoutSession(data.frames)),
     session: sessionOf(data.frames) ?? view.session,
   }),
-  turn: (view, frames: Frame[]) => ({ conv: applyFrames(view.conv, withoutSession(frames)), session: sessionOf(frames) ?? view.session }),
+  turn: (view, frames: Frame[]) => ({
+    conv: applyFrames(view.conv, withoutSession(frames)), session: sessionOf(frames) ?? view.session,
+    shown: view.running && frames.some((f) => f.op === "open" && f.prompt != null) ? view.accepted : view.shown,
+  }),
   fact: (view, fact: Fact) => ({ conv: applyFact(view.conv, fact) }),
   request: (view, card: Pending) => ({ asked: [...view.asked.filter((p) => p.id !== card.id), card] }),
   resolved: (view, done: { id: string }) => ({ asked: view.asked.filter((p) => p.id !== done.id) }),
@@ -98,7 +112,7 @@ const FOLLOWED: { [event: string]: Apply | undefined } = {
   fact: (view, fact: Fact) => ({ conv: applyFact(view.conv, fact) }),
   observation: (_view, seen: { running?: boolean }) => ({ running: !!seen.running, observed: true }),
   // The CLI went away: whatever was running is over.
-  ended: (view) => ({ running: false, conv: interrupt(view.conv) }),
+  ended: (view) => ({ loaded: true, running: false, conv: interrupt(view.conv) }),
   // No transcript yet (nothing typed in it): a wait, retried by the stream, never an error.
   fatal: () => ({ loaded: true }),
   // The read began partway into the conversation.

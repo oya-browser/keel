@@ -24,6 +24,7 @@ import { requestChatFocus } from "./chat-focus";
 import { carried } from "./branch-off";
 import { createReferenceActions } from "./reference-actions";
 import { createQuestionActions } from "./question-actions";
+import { phoneLane } from "./phone-lane";
 import { createLanePublisher } from "./lane-publisher";
 import { createTrustController, type TrustRequest } from "./project-trust";
 import { acknowledgeQuestion, resolvedQuestion, type QuestionDrafts } from "./question-drafts";
@@ -627,6 +628,23 @@ export const useStore = create<State>()((set, getState, api) => {
       if (d) set((s) => ({ setupRun: { ...s.setupRun, [path]: d } }));
       // A run that ended may have installed plugins or skills: every count of what is missing reads again.
       if (d && (d.phase === "done" || d.phase === "failed")) window.dispatchEvent(new Event(SKILLS_CHANGED));
+    },
+    "lane.open": (path, ep, event) => {
+      const state = getState();
+      const current = state.projects[path];
+      if (!current || current.endpoint !== ep) return;
+      const l = phoneLane(path, state.lanes, event);
+      if (!l) return;
+      if (!state.lanes[l.id]) {
+        const projects = { ...state.projects, [path]: { ...current, lanes: [...current.lanes, l.id] } };
+        const lanes = { ...state.lanes, [l.id]: l };
+        // Publication confirms to the phone that this lane survives a desktop restart.
+        if (!save({ ...state, projects, lanes })) return;
+        set({ projects, lanes });
+        if (l.known) void names.register(l.id);
+      }
+      chatSource(l.id);
+      publishLanes(path);
     },
     connected: (path, ep) => {
       void refreshDelivery(ep);

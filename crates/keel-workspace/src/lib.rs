@@ -36,9 +36,9 @@ pub use follow::{Agent as Follows, Observation, ReportedUsage, Transcript};
 pub use plugins::{Plugin, discover_plugins};
 pub use session_names::{NativeName, SessionNames};
 pub use sessions::{
-    Kind, MAX_READ, Session, Status, discover_sessions, interactive, kind_of, opener_of,
-    opening_turn, pid_alive, project_key, session_dirs, session_summary, status, tail, tail_last,
-    transcript_len, transcript_path,
+    Kind, MAX_READ, Session, Status, discover_registered, discover_sessions, interactive, kind_of,
+    opener_of, opening_turn, pid_alive, project_key, session_dirs, session_summary, status, tail,
+    tail_last, transcript_len, transcript_path,
 };
 pub use skills::{Skill, discover_skills, plugin_skills};
 

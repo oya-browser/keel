@@ -134,6 +134,10 @@ pub async fn direct_request(
 /// Stop a request the page no longer wants: its stream ends now.
 #[tauri::command]
 pub fn direct_cancel(direct: State<'_, Arc<Direct>>, id: u32) {
+    cancel(&direct, id);
+}
+
+fn cancel(direct: &Direct, id: u32) {
     let running = direct
         .running
         .lock()
@@ -166,10 +170,46 @@ pub async fn request(
     if let Some(body) = ask.body {
         request = request.body(body);
     }
-    let response = request
-        .send()
-        .await
-        .map_err(|_| "Can’t reach the computer.".to_string())?;
+    let id = ask.id;
+    let (reply, headers) = tokio::sync::oneshot::channel();
+    {
+        // Publish the handle under the same lock that completion takes. Even an immediate
+        // failure must not race insertion, and cancellation must reach the wait for headers.
+        let mut running = direct.running.lock().unwrap_or_else(|e| e.into_inner());
+        let owner = direct.clone();
+        let task = tokio::spawn(async move {
+            stream(request, reply, send).await;
+            let mut running = owner.running.lock().unwrap_or_else(|e| e.into_inner());
+            if running
+                .get(&id)
+                .is_some_and(|handle| handle.id() == tokio::task::id())
+            {
+                running.remove(&id);
+            }
+        });
+        if let Some(previous) = running.insert(id, task.abort_handle()) {
+            previous.abort();
+        }
+    }
+    headers.await.map_err(|_| "The request was cancelled.")?
+}
+
+/// One task owns both phases so cancelling a pending connection also closes its channel.
+async fn stream(
+    request: reqwest::RequestBuilder,
+    mut reply: tokio::sync::oneshot::Sender<Result<Head, String>>,
+    send: impl Fn(Body),
+) {
+    let response = tokio::select! {
+        () = reply.closed() => return,
+        result = request.send() => match result {
+            Ok(response) => response,
+            Err(_) => {
+                let _ = reply.send(Err("Can’t reach the computer.".into()));
+                return;
+            }
+        }
+    };
     let head = Head {
         status: response.status().as_u16(),
         headers: response
@@ -178,36 +218,23 @@ pub async fn request(
             .filter_map(|(k, v)| Some((k.to_string(), v.to_str().ok()?.to_string())))
             .collect(),
     };
-    let id = ask.id;
-    let owner = direct.clone();
-    let task = tokio::spawn(async move {
-        let mut body = response.bytes_stream();
-        let ending = loop {
-            match body.next().await {
-                Some(Ok(bytes)) => send(Body::Data {
-                    bytes: bytes.to_vec(),
-                }),
-                Some(Err(_)) => {
-                    break Body::Cut {
-                        reason: "The computer stopped answering.".into(),
-                    };
-                }
-                None => break Body::End,
+    if reply.send(Ok(head)).is_err() {
+        return;
+    }
+    let mut body = response.bytes_stream();
+    while let Some(part) = body.next().await {
+        match part {
+            Ok(bytes) => send(Body::Data {
+                bytes: bytes.to_vec(),
+            }),
+            Err(_) => {
+                return send(Body::Cut {
+                    reason: "The computer stopped answering.".into(),
+                });
             }
-        };
-        send(ending);
-        owner
-            .running
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&id);
-    });
-    direct
-        .running
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(id, task.abort_handle());
-    Ok(head)
+        }
+    }
+    send(Body::End);
 }
 
 #[cfg(test)]
@@ -327,6 +354,30 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn cancelling_before_headers_drops_the_connection_and_frees_its_id() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let direct = paired(listener.local_addr().unwrap());
+        let ask = tokio::spawn(request(direct.clone(), ask("/events"), |_| {}));
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut bytes = [0; 1024];
+        assert!(socket.read(&mut bytes).await.unwrap() > 0);
+        cancel(&direct, 1);
+        let result = tokio::time::timeout(Duration::from_secs(2), ask)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(result.err().as_deref(), Some("The request was cancelled."));
+        assert!(direct.running.lock().unwrap().is_empty());
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(2), socket.read(&mut bytes))
+                .await
+                .unwrap()
+                .unwrap(),
+            0
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn cancelling_ends_a_stream_at_once() {
         let addr =
             computer(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\ndata: 1\n\n")
@@ -339,13 +390,7 @@ mod tests {
         .await
         .unwrap();
         assert!(matches!(rx.recv().await, Some(Body::Data { .. })));
-        let task = direct
-            .running
-            .lock()
-            .unwrap()
-            .remove(&1)
-            .expect("still running");
-        task.abort();
+        cancel(&direct, 1);
         assert!(rx.recv().await.is_none(), "the stream went on after cancel");
     }
 }

@@ -227,3 +227,22 @@ fn pending_names_have_revisions_before_native_session_creation() {
     assert_eq!(second.title_source, Some("pending"));
     assert!(second.title_revision > first.title_revision);
 }
+
+/// A modern Claude runtime uses sdk-ts, as do many unrelated background scripts.
+#[test]
+fn history_keeps_registered_runtime_chats_and_hides_unrelated_sdk_jobs() {
+    let (_tmp, store, identity) = fixture();
+    let repo = Utf8Path::new(&identity.repo);
+    let chat = transcript(&store, &identity);
+    let record = serde_json::json!({"type":"user", "cwd":identity.cwd, "entrypoint":"sdk-ts","message":{"content":"ask"}});
+    std::fs::write(&chat, format!("{record}\n")).unwrap();
+    std::fs::copy(&chat, chat.with_file_name("unrelated.jsonl")).unwrap();
+    let list = || store.discover(repo, &store.native.claude).unwrap();
+    assert!(list().is_empty());
+    store.register(identity.clone()).unwrap();
+    let visible = list();
+    assert_eq!(visible.len(), 1);
+    assert_eq!(visible[0].id, identity.id);
+    std::fs::remove_file(&chat).unwrap();
+    assert!(list().is_empty());
+}

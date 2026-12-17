@@ -974,6 +974,7 @@ async fn serve(state: AppState, port: u16) -> Result<()> {
         .route("/api/state", get(api_state))
         .route("/api/events", get(crate::events::stream))
         .route("/api/sessions", get(api_sessions))
+        .route("/api/lanes/open", axum::routing::post(crate::lanes::open))
         .route(
             "/api/session/register",
             axum::routing::post(crate::names::register),
@@ -2662,7 +2663,9 @@ async fn api_ignore(
 /// one `stat` per transcript the summary cache already makes cheap, and it is what keeps
 /// "● running" honest: `live` is a fact about the transcript's mtime, so a panel that never asks
 /// again shows a session running for as long as it stays open.
-async fn api_sessions(State(state): State<Arc<AppState>>) -> Json<Vec<keel_workspace::Session>> {
+pub(crate) async fn api_sessions(
+    State(state): State<Arc<AppState>>,
+) -> Json<Vec<keel_workspace::Session>> {
     if !state.project_open() {
         return Json(Vec::new());
     }

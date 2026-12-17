@@ -12,11 +12,12 @@ export const DEMO: Pairing = { direct: true, address: DEMO_ADDRESS, r: "", k: ""
 const MINUTE = 60;
 const HOUR = 60 * MINUTE;
 const MS = 1000;
+const KEEP_ALIVE_MS = 15 * MS;
 /** How long the canned reply takes to arrive, so a sent message reads as a turn. */
 const REPLY_MS = 900;
 const now = () => Math.floor(Date.now() / MS);
 
-const lane = (id: string, title: string, more: object = {}) => ({ id, title, agent: "", interface: "chat", session: `s-${id}`, known: true, isolated: false, elsewhere: false, running: false, ...more });
+const lane = (id: string, title: string, more: object = {}) => ({ id, title, agent: "demo", interface: "chat", session: `s-${id}`, known: true, isolated: false, elsewhere: false, running: false, ...more });
 
 const PROJECTS = [
   { id: "shop", name: "shop" },
@@ -76,7 +77,12 @@ function stream(begin: (write: (text: string) => void) => () => void): Response 
   const encoder = new TextEncoder();
   let end = () => {};
   const body = new ReadableStream<Uint8Array>({
-    start: (control) => void (end = begin((text) => control.enqueue(encoder.encode(text)))),
+    start(control) {
+      const write = (text: string) => control.enqueue(encoder.encode(text));
+      const stop = begin(write);
+      const timer = setInterval(() => write(": ping\n\n"), KEEP_ALIVE_MS);
+      end = () => { clearInterval(timer); stop(); };
+    },
     cancel: () => end(),
   });
   return new Response(body, { headers: { "content-type": "text/event-stream" } });
@@ -96,10 +102,10 @@ const DIFF = {
 };
 
 /** A sent message: its own turn, and a reply that says what this is. */
-function reply(id: string, prompt: string) {
+function reply(id: string, prompt: string, submission: string) {
   const kept = journal(id);
   kept.running = true;
-  record(id, "accepted", {});
+  record(id, "accepted", { id: submission });
   record(id, "turn", [{ turn: null, op: "open", prompt }]);
   setTimeout(() => {
     record(id, "turn", [said(`r${kept.records.length}`, "This is a demo, so nothing ran. Paired with your computer, this message would have gone to the agent in this lane, and you would watch it work here."), { turn: null, op: "close" }]);
@@ -118,6 +124,15 @@ export const demoFetch: typeof fetch = async (input, init = {}) => {
   if (path === "/api/projects") return json(PROJECTS);
   // The plan screen's account: a sample one, so the screen can be seen without a computer.
   if (path === "/api/account/plan") return json({ login: "you", plan: "none", apple: false, apple_account: "00000000-0000-4000-8000-000000000000" });
+  if (path === "/api/coding-agents") return json([{ id: "demo", name: "Demo agent", installed: true }]);
+  if (path === "/api/sessions") return json((LANES[project] ?? []).map((l) => ({ id: l.session, title: l.title, provider: l.agent, live: false })));
+  if (path === "/api/lanes/open") {
+    const list = LANES[project] ?? [];
+    const existing = list.find((l) => l.id === body.id || (l.agent === body.provider && l.session === body.session));
+    if (existing) return json({ lane: existing.id });
+    list.push(lane(body.id, "New chat", { agent: body.provider }));
+    return json({ lane: body.id });
+  }
   if (path === "/api/lanes") return json((LANES[project] ?? []).map((l) => ({ ...l, running: journal(l.id).running })));
   if (path === "/api/approve/open") return json(waiting.filter((card) => !id || (card as { lane: string }).lane === id));
   if (path === "/api/approve/answer") {
@@ -136,7 +151,7 @@ export const demoFetch: typeof fetch = async (input, init = {}) => {
       return () => kept.readers.delete(write);
     });
   if (path === "/api/events") return stream((write) => (write(frame("connected", {})), () => undefined));
-  if (path === "/api/chat/send") return reply(body.lane, body.prompt), json({ id: body.id, accepted: true, running: true });
+  if (path === "/api/chat/send") return reply(body.lane, body.prompt, body.id), json({ id: body.id, accepted: true, running: true });
   if (path === "/api/git/status") return json({ is_repo: true, branch: "main", changes: project === "shop" ? [{ path: DIFF.path, status: "M", label: "modified" }] : [] });
   if (path === "/api/git/log") return json([{ sha: "4f2a9c1", subject: "Apply the discount before tax", when: now() - 2 * MINUTE }, { sha: "9be0d37", subject: "Add the cart page", when: now() - 26 * HOUR }]);
   if (path === "/api/git/diff") return json(DIFF);

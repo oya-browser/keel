@@ -107,3 +107,13 @@ test("a dial that never finishes its handshake is given up and tried again", asy
   await vi.advanceTimersByTimeAsync(1000);
   expect(wires).toHaveLength(2);
 });
+
+test("a cancelled read leaves the dial queue and writes never wait for another connection", async () => {
+  const { connection } = setup();
+  const request = new AbortController();
+  const pending = connection.request({ method: "GET", path: "/", signal: request.signal });
+  request.abort();
+  await expect(pending).rejects.toThrow("cancelled");
+  await expect(connection.request({ method: "POST", path: "/key" })).rejects.toThrow("not connected");
+  connection.close();
+});

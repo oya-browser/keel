@@ -8,6 +8,7 @@ const PAIR: { [K in Pair["kind"]]?: (name: string) => Notice } = {
   bad: () => ({ title: "This link is incomplete.", body: "Scan the code on your computer again." }),
   waiting: (name) => ({ title: "Check your computer.", body: `Confirm on ${name} only if it shows this code. Waiting…` }),
   used: () => ({ title: "This link was already used or has expired.", body: "If your computer shows a different code, choose Not my phone there. Then pair again with a new code." }),
+  unreachable: (name) => ({ title: `Couldn’t reach ${name}.`, body: "Check your connection and make sure your computer is awake." }),
   expired: () => ({ title: "This code was already used or has expired.", body: "On your computer, choose Pair a phone and scan the new code." }),
   timeout: () => ({ title: "Nobody confirmed in time. Nothing was paired.", body: "On your computer, choose Pair a phone and scan the new code." }),
   revoked: (name) => ({ title: `This phone was removed from ${name}.`, body: "To use it again, pair it again from the computer." }),
@@ -38,6 +39,7 @@ export function PairScreen({ state, app }: { state: State; app: Controller }) {
       ) : (
         <p class="pair-body connecting" role="status"><Spinner />Connecting to {name}…</p>
       )}
+      {pair.kind === "unreachable" && !stopped && <button class="wide primary" onClick={app.retry}>Try again</button>}
       {stopped && (
         <div class="pair-actions">
           {status.why === "impostor" ? <button class="wide" onClick={app.forget}>Forget this computer</button> : <button class="wide primary" onClick={app.retry}>Try again</button>}

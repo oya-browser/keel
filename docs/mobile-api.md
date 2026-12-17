@@ -110,6 +110,8 @@ The streams worth knowing:
 | Path | What it carries |
 | --- | --- |
 | `/api/lanes` | The lanes the desktop window has open in this project, each with `running` and, once it has a conversation, `at`: when that was last written, in seconds since the epoch (never for OpenCode, which keeps one database for every session). The window publishes them; a project with no window open lists none. |
+| `/api/coding-agents` and `/api/sessions` | Load installed agent choices for New and recent sessions for History on demand. Keep provider, session and checkout together. |
+| `POST /api/lanes/open` with `{id, provider, session?, wt?}` | Supply a UUID for this request and reuse it on retry. The desktop saves or reuses a lane before the daemon confirms `{lane}`. Refresh the lane list before opening it. Sessions running outside the app remain read-only. |
 | `/api/events` | What changed in the project (git, sessions, approvals, jobs). Coarse: read again on each. |
 | `/api/chat/events?lane=&after=<seq>` | One lane's turn, replayable from any sequence number. |
 | `/api/session/tail?id=<session>&agent=<agent>&ops=1&from=0&reader=1[&wt=]` | A terminal lane, or one running outside the app, followed from its transcript: the same `turn` ops plus `observation`, `fact` and `ended`. Only lanes published with `follows: true` have one. **Pass `reader=1`**: without it the stream is taken for the window's and runs the turn's checks and commit a second time. |
@@ -117,10 +119,10 @@ The streams worth knowing:
 | `/api/term/ws` | A terminal, over WebSocket. A text frame is the tab title, not output. |
 | `POST /api/term/send` `{lane, text, attachments}` or `{lane, key}` | Types `text` into the agent terminal the window has open for `lane` and presses Enter, naming any `attachments` uploaded through `/api/attach`. With `key` it presses one named key instead: `interrupt`, `esc`, `tab`, `enter`, `up`, `down`, `left`, `right`, or `ctrl-a` to `ctrl-z`. `409` when no terminal is open for the lane, `400` for a key that is not one of these. |
 | `/api/term/watch?lane=` | What that terminal is showing, as it is written: `size` (`{cols, rows}`, first and on every resize), `out` (base64 bytes), `reset` (clear, then draw what follows) and `ended`. A screen that connects late is sent the last 256 KiB. It mirrors the window's terminal and never resizes it, so the lane's terminal must be open on the computer. |
-| `/api/browser/watch?lane=` | The page the lane's agent has open, as pictures, for as long as the stream is open: `state` (`{stream, driving}`, where `driving` is `agent`, `you`, `other` or `idle`), `frame` (`{w, h, page_w, page_h, jpeg}`, a base64 JPEG; sharper while this stream drives) and `unavailable` (`{reason}`). A picture that has not changed is not sent again. Capturing happens only while a stream is open. |
-| `POST /api/browser/drive/take` `{lane, stream}` | The person takes the lane's browser, as the stream named. Until it is given back the agent's browser calls are refused. The lease ends with the stream, after five idle minutes, or on release. `409` when another screen holds it. |
-| `POST /api/browser/drive/input` `{lane, stream, tap \| text \| key}` | One thing done to the page by the stream that holds it: `tap` is `[x, y]` as fractions of the picture, and answers with the kind of field now focused (`none`, `text`, `password`); `text` is typed as key presses; `key` is `enter`, `tab`, `backspace`, `page-up` or `page-down`. Typed text is written down nowhere. Typing is Oya Browser lanes only for now. |
-| `POST /api/browser/drive/release` `{lane}` | The browser goes back to the agent. |
+| `/api/browser/watch?lane=` | The page the lane's agent has open, as pictures, for as long as the stream is open: `state` (`{stream, driving, typing}`, where `driving` is `agent`, `you`, `other` or `idle`), `frame` (`{w, h, page_w, page_h, jpeg}`, a base64 JPEG; sharper while this stream drives) and `unavailable` (`{reason}`). A picture that has not changed is not sent again. Capturing happens only while a stream is open. |
+| `POST /api/browser/drive/take` `{lane, stream}` | The person takes the lane's browser, as the stream named. Until it is given back the agent's browser calls are refused. The lease ends with the stream, after five idle minutes, or on release. A newer watch can take over from a disconnected screen. |
+| `POST /api/browser/drive/input` `{lane, stream, tap \| text \| key}` | One thing done to the page by the stream that holds it: `tap` is `[x, y]` as fractions of the picture, and answers with the kind of field now focused (`none`, `text`, `password`); `text` is typed as key presses; `key` is `enter`, `tab`, `backspace`, `page-up` or `page-down`. Tab also returns the new field kind. Enable typing when the watch reports `typing: true` for a local Oya tab. Keep field values out of messages, drafts and retries. |
+| `POST /api/browser/drive/release` `{lane, stream}` | Release this watch’s lease. Stop watching to finish a blocked sign-in or popup on the computer without pulling focus back. |
 | `/api/stream?path=<path and query>` | Any event stream above, carried over a WebSocket. |
 
 **Do not call `/api/approve/poll`.** It is the desktop window's, and it takes the cards it
@@ -282,9 +284,14 @@ which the page offers only over 4G or a tailnet, where what is typed is protecte
 A lane also has a live view of its terminal with a key bar (`/api/term/watch`), and its
 changed files, diffs and recent commits (`/api/git/status`, `/api/git/diff`, `/api/git/log`).
 
-Not in it yet: staging and committing, starting or finishing lanes, the preview and
-Browser tabs, settings, plans and forms (those cards say "Answer this on the computer"), and
-Wi-Fi or Tailscale pairing, because an `https://` page may not call a plain `http://` address.
+New and History live beside each project, including projects with no open lanes.
+Queued Chat messages survive a restart on the paired phone. Store confirmed Chat receipts
+separately until the corresponding prompt appears. Older drafts keyed only by lane require
+explicit recovery into an empty chat. A local terminal can receive keys before its first
+transcript. Terminal previews stay in memory and input is never retried automatically.
+
+Use the desktop for staging, committing, closing a lane, previews and settings. The HTTPS
+phone page cannot connect directly to a plain HTTP address. Use the app for local pairing.
 
 **What the encryption does and does not promise for the page.** The page seals everything in
 the browser before the relay carries it, so the relay as it runs sees no content. But the relay

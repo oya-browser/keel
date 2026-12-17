@@ -56,6 +56,8 @@ export class Cut extends Error {
 export interface Ask {
   method: string;
   path: string;
+  /** Local lifetime only. Never sent to the computer. */
+  signal?: AbortSignal;
   headers?: [string, string][];
   body?: Uint8Array;
 }
@@ -77,6 +79,7 @@ class Incoming {
   private wake: (() => void) | undefined;
   head: ((answer: { status: number; headers: [string, string][] }) => void) | undefined;
   fail: ((why: Error) => void) | undefined;
+  release?: () => void;
 
   /** Take a chunk; false when more is waiting unread than the computer was ever given credit for. */
   push(chunk: Uint8Array): boolean {
@@ -88,6 +91,8 @@ class Incoming {
   }
 
   end(why?: Error) {
+    this.release?.();
+    if (this.head && !why) why = new Cut("missing response headers");
     this.done ??= why ?? true;
     if (why) this.fail?.(why);
     this.wake?.();
@@ -196,6 +201,7 @@ export class Session {
     if (frame.kind === Kind.Head) {
       try {
         stream.head?.(JSON.parse(text(frame.payload)) as { status: number; headers: [string, string][] });
+        stream.head = undefined;
       } catch {
         this.drop(frame.stream, new Cut("the answer's beginning could not be read"));
       }
@@ -222,6 +228,7 @@ export class Session {
 
   /** Ask the computer for something. The promise settles when the answer begins. */
   request(ask: Ask): Promise<Answer> {
+    if (ask.signal?.aborted) return Promise.reject(new Cut("cancelled"));
     if (this.over) return Promise.reject(new Cut(this.over.reason));
     if (this.streams.size >= STREAMS) return Promise.reject(new Cut("too many requests at once"));
     if ((ask.body?.length ?? 0) > BODY) return Promise.reject(new Cut("that is too much to send from a phone"));
@@ -238,6 +245,8 @@ export class Session {
       this.drop(id, new Cut("cancelled"));
     };
     return new Promise((resolve, reject) => {
+      ask.signal?.addEventListener("abort", cancel, { once: true });
+      incoming.release = () => ask.signal?.removeEventListener("abort", cancel);
       incoming.fail = reject;
       incoming.head = (head) => resolve({ ...head, body: incoming.read((count) => void (this.streams.has(id) && this.send(credit(id, count)))), cancel });
     });

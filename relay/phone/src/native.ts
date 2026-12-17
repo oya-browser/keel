@@ -1,52 +1,69 @@
-// In the phone app, a `fetch` the page's Wi-Fi/Tailscale transport (`direct.ts`) can use
-// unchanged, carried by the app's native code (`mobile/src-tauri/src/direct.rs`). The page in the
-// app is served from the app itself, so a real `fetch` to a computer on the local network would
-// meet CORS, mixed content and the platforms' rules for plain http.
+// The app's same-network fetch adapter. Only native code can reach a paired local address
+// from the webview. Cancelling before headers must also release older native requests.
 import { Channel, invoke } from "@tauri-apps/api/core";
 
 type Part = { kind: "data"; bytes: number[] } | { kind: "end" } | { kind: "cut"; reason: string };
+type Head = { status: number; headers: [string, string][] };
 
+const NO_CONTENT = 204;
 let next = 1;
 
-/** Tell the app which computer this phone is paired with on its network: `192.168.1.4:7787`. */
+/** Tell the app which computer this phone is paired with on its network. */
 export const pairWith = (address: string) => invoke<void>("direct_address", { address });
 
-/** A `fetch` to the paired computer, by path. The body streams as the computer sends it. */
+/** Start buffering immediately because the native channel can beat the response headers. */
 export async function nativeFetch(input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {
   const id = next++;
+  const signal = init.signal;
+  const cancelled = new DOMException("The request was cancelled.", "AbortError");
+  if (signal?.aborted) throw cancelled;
   const channel = new Channel<Part>();
-  let push: ((part: Part) => void) | undefined;
-  const early: Part[] = [];
-  channel.onmessage = (part) => (push ? push(part) : early.push(part));
   const body = init.body ? [...new Uint8Array(init.body as ArrayBuffer | Uint8Array)] : undefined;
   const headers = [...new Headers(init.headers).entries()];
   const ask = { id, method: init.method ?? "GET", path: String(input), headers, body };
-  // The native side stops the request and sends nothing more, so the stream is ended here:
-  // without that a cancelled stream's reader waited forever, and whatever followed it never ran.
-  let ended: ((why: Error) => void) | undefined;
-  init.signal?.addEventListener("abort", () => {
-    void invoke("direct_cancel", { id });
-    ended?.(new DOMException("The request was cancelled.", "AbortError"));
-  });
-  const head = await invoke<{ status: number; headers: [string, string][] }>("direct_request", { ask, channel });
+  const cancel = () => void invoke("direct_cancel", { id }).catch(() => undefined);
+  let abort: () => void;
+  let rejectHead: (error: Error) => void;
+  const aborted = new Promise<never>((_, reject) => { rejectHead = reject; });
+  let receivedHead = false;
+  let ended = false;
+  const release = () => {
+    signal?.removeEventListener("abort", abort);
+    channel.onmessage = () => {};
+  };
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
-      let over = false;
-      const finish = (act: () => void) => {
-        if (over) return;
-        over = true;
-        act();
+      abort = () => {
+        release();
+        cancel();
+        rejectHead(cancelled);
+        controller.error(cancelled);
       };
-      ended = (why) => finish(() => controller.error(why));
-      push = (part) => {
-        if (over) return;
-        if (part.kind === "data") controller.enqueue(new Uint8Array(part.bytes));
-        else if (part.kind === "end") finish(() => controller.close());
-        else finish(() => controller.error(new TypeError(part.reason)));
+      signal?.addEventListener("abort", abort, { once: true });
+      channel.onmessage = (part) => {
+        if (part.kind === "data") return controller.enqueue(new Uint8Array(part.bytes));
+        ended = true;
+        // The body channel and the command result are independent. Keep the abort hook
+        // until both have arrived, including when a complete body precedes HEAD.
+        if (receivedHead) release();
+        if (part.kind === "end") controller.close();
+        else controller.error(new TypeError(part.reason));
       };
-      early.splice(0).forEach(push);
     },
-    cancel: () => void invoke("direct_cancel", { id }),
+    cancel() { release(); cancel(); },
   });
-  return new Response(stream, { status: head.status, headers: head.headers });
+  const starting = invoke<Head>("direct_request", { ask, channel }).then((head) => {
+    // An installed shell predating early cancellation only registers the task at HEAD.
+    if (signal?.aborted) { cancel(); throw cancelled; }
+    return head;
+  });
+  try {
+    const head = await Promise.race([starting, aborted]);
+    receivedHead = true;
+    if (ended) release();
+    return new Response(head.status === NO_CONTENT ? null : stream, { status: head.status, headers: head.headers });
+  } catch (why) {
+    release();
+    throw why;
+  }
 }

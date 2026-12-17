@@ -681,6 +681,16 @@ const MAX_LISTED: usize = 300;
 
 /// Every session recorded for `repo` and the directories around it, most recently active first.
 pub fn discover_sessions(repo: &Utf8Path, claude_home: &Utf8Path) -> Vec<Session> {
+    discover_registered(repo, claude_home, |_| false)
+}
+
+/// Keel's agent runtime also writes sdk-ts transcripts. Include registered chats during
+/// normal discovery so they keep live status, without exposing unrelated automation runs.
+pub fn discover_registered(
+    repo: &Utf8Path,
+    claude_home: &Utf8Path,
+    registered: impl Fn(&str) -> bool,
+) -> Vec<Session> {
     let running = running(claude_home);
     // Every transcript is stat'd; only the newest are parsed.
     let mut found: Vec<(std::time::SystemTime, Utf8PathBuf, &'static str)> = Vec::new();
@@ -714,7 +724,8 @@ pub fn discover_sessions(repo: &Utf8Path, claude_home: &Utf8Path) -> Vec<Session
         let project = p.parent().map(|d| d.to_owned()).unwrap_or_default();
         {
             if let Some(mut s) = parse_session(&p) {
-                if !s.is_conversation() {
+                let managed = s.entrypoint.as_deref() == Some("sdk-ts") && registered(&s.id);
+                if !(managed || s.is_conversation()) {
                     continue;
                 }
                 s.scope = scope.to_string();

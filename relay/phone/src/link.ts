@@ -4,6 +4,8 @@
 // server. The pairing is kept in this origin's storage: anyone holding the unlocked phone can
 // use it, and removing the phone in Settings › Devices on the computer is what ends it.
 
+import { eraseWork, upgradeDrafts } from "./work";
+
 /** What a phone needs to reach one computer. */
 export interface Pairing {
   /**
@@ -24,6 +26,8 @@ export interface Pairing {
   /** The link's one-use secret, until it has been redeemed. */
   secret?: string;
   token?: string;
+  /** Non-secret ID returned by the gateway. A Wi-Fi address can be reused by another computer. */
+  deviceId?: string;
   /** The confirmation code of the session that redeemed the link, shown until confirmed. */
   code?: string;
   /** When the link was redeemed, to know when two minutes without a confirmation are up. */
@@ -57,9 +61,9 @@ export function parse(fragment: string): Pairing | undefined {
 export const looksLikeLink = (fragment: string) => /[#&]v=/.test(fragment);
 
 /** The stored pairing, if this phone has one that still reads as one. */
-export function load(storage: Storage): Pairing | undefined {
+export function load(storage: Storage | null): Pairing | undefined {
   try {
-    const saved = JSON.parse(storage.getItem(KEY) ?? "null") as Pairing | null;
+    const saved = JSON.parse(storage?.getItem(KEY) ?? "null") as Pairing | null;
     return saved && (saved.direct || (RENDEZVOUS.test(saved.r) && PIN.test(saved.k))) ? saved : undefined;
   } catch {
     return undefined;
@@ -67,12 +71,26 @@ export function load(storage: Storage): Pairing | undefined {
 }
 
 /** Keep `pairing`, or forget the one kept. */
-export function save(storage: Storage, pairing: Pairing | undefined) {
+export function save(storage: Storage | null, pairing: Pairing | undefined) {
+  if (!storage) return;
   try {
-    if (pairing) storage.setItem(KEY, JSON.stringify(pairing));
-    else storage.removeItem(KEY);
+    const prior = load(storage);
+    if (!pairing) {
+      storage.removeItem(KEY);
+      eraseWork(storage);
+      return;
+    }
+
+    if (prior && !prior.deviceId && pairing.deviceId && prior.token === pairing.token) {
+      const computer = pairing.direct ? pairing.address ?? globalThis.location?.host : pairing.r;
+      if (computer) upgradeDrafts(storage, computer, pairing.deviceId);
+    }
+    // A full phone can reject the replacement. Keep the current pairing's work
+    // intact until the new owner is actually stored.
+    storage.setItem(KEY, JSON.stringify(pairing));
+    if (prior?.token && pairing.token !== prior.token) eraseWork(storage);
   } catch {
-    // Private browsing with storage off: the pairing lasts as long as the tab.
+    // Without storage, the pairing lasts as long as the tab.
   }
 }
 

@@ -5,6 +5,7 @@ import { ThisPhone } from "./voice";
 import { AppTile, Icon, Spinner } from "./icons";
 import { render } from "preact";
 import { useEffect, useState } from "preact/hooks";
+import { phoneStorage } from "./work";
 import { SPEAKS } from "./connection";
 import { start, type Controller } from "./controller";
 import { load, parseLink, RELAYS, save, type Pairing } from "./link";
@@ -29,7 +30,8 @@ async function begin(pairing: Pairing): Promise<Controller> {
   return start(pairing, {
     dial: (r) => new WebSocket(`wss://${relay}/d/${r}?${SPEAKS}`) as unknown as Socket,
     ask: demo ?? nativeFetch,
-    keep: (kept) => save(localStorage, kept),
+    storage: demo ? undefined : phoneStorage(),
+    keep: (kept) => save(phoneStorage(), kept),
     deviceName: deviceName(),
     trusted: () => underTest,
   });
@@ -141,9 +143,9 @@ const NATIVE_OFF = "Notifications are off.";
 /** Asked once on the home screen, as a line rather than a sheet: whether to be told when a lane
  *  needs you. "denied" is the phone's own setting saying no, which only Settings can change. */
 function Notifications({ app }: { app: Controller }) {
-  const paired = useStore(app.store, (s) => s.pair.kind === "paired");
-  const [now, setNow] = useState(() => localStorage.getItem(ASKED));
-  const keep = (value: string) => (localStorage.setItem(ASKED, value), setNow(value));
+  const paired = useStore(app.store, (s) => s.pair.kind === "paired" && s.status.kind === "online");
+  const [now, setNow] = useState(() => phoneStorage()?.getItem(ASKED));
+  const keep = (value: string) => (phoneStorage()?.setItem(ASKED, value), setNow(value));
   // Each step that can fail says so: the phone refusing, Apple not answering, and the computer
   // not taking the address were all the same silence, with the switch reading "on".
   const [failed, setFailed] = useState<string>();
@@ -212,7 +214,7 @@ function Computer({ app }: { app: Controller }) {
 
 function LeaveDemo() {
   const leave = () => {
-    save(localStorage, undefined);
+    save(phoneStorage(), undefined);
     location.hash = "";
     location.reload();
   };
@@ -269,7 +271,7 @@ function PlanRow() {
 
 function AppRoot() {
   const hash = useHash();
-  const [kept] = useState(() => load(localStorage));
+  const [kept] = useState(() => load(phoneStorage()));
   const [app, setApp] = useState<Controller>();
   const [instead, setInstead] = useState<Pairing>();
   const [starting, setStarting] = useState(false);

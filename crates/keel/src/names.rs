@@ -109,12 +109,11 @@ pub fn relocate(from: &[String], to: &Utf8Path) -> Result<(), String> {
 }
 
 pub fn discover(repo: &Utf8Path, home: &Utf8Path) -> Vec<keel_workspace::Session> {
-    let raw = keel_workspace::discover_sessions(repo, home);
-    match Repository::local().and_then(|store| store.list(repo, raw.clone())) {
+    match Repository::local().and_then(|store| store.discover(repo, home)) {
         Ok(list) => list,
         Err(_) => {
             tracing::warn!("Could not refresh session names");
-            raw
+            keel_workspace::discover_sessions(repo, home)
         }
     }
 }

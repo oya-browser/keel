@@ -9,6 +9,9 @@
 //! daemon is told within a second, and a list nobody is publishing is a list of lanes nobody
 //! has open. Names and identifiers only, never what was said in one (non-negotiable 7).
 
+mod open;
+pub use open::open;
+
 use crate::lock::Locked;
 use crate::serve::AppState;
 use axum::{Json, extract::State};

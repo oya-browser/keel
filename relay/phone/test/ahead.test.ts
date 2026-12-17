@@ -1,6 +1,6 @@
 // How far a redraw moved the screen, read from its rows: what lets a swipe be drawn ahead.
 import { describe, expect, it } from "vitest";
-import { movedBy } from "../src/ahead";
+import { drawAhead, movedBy } from "../src/ahead";
 
 const history = Array.from({ length: 20 }, (_, i) => `line ${i}`);
 const prompt = ["─────", "❯ ", "─────"];
@@ -25,4 +25,12 @@ describe("movedBy", () => {
     spun[11] = "✻ Thinking…";
     expect(movedBy(screen(5), spun, 3)).toBe(0);
   });
+});
+
+it("ordinary output never scans the terminal rows when no swipe is pending", () => {
+  let rows = 0;
+  const term = { rows: 40, buffer: { active: { viewportY: 0, getLine: () => { rows++; } } } };
+  const ahead = drawAhead(term as never, {} as HTMLElement);
+  for (let i = 0; i < 1000; i++) ahead.redrawn();
+  expect(rows).toBe(0);
 });

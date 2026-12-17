@@ -517,3 +517,23 @@ describe("a held message names who it waits on", () => {
     expect(writerName(lanes, "lane", "gone")).toBe("lane");
   });
 });
+
+it.each(["claude", "codex"])("a repeated phone request persists one %s Chat without switching desktop focus", async (provider) => {
+  const store = await fixture();
+  store.setState((s) => ({ projects: { "/repo": { ...s.projects["/repo"], endpoint: undefined } } }));
+  store.getState().load("test");
+  await vi.waitFor(() => expect(mocks.open.mock.calls.some(([u]) => u.includes("/api/events"))).toBe(true));
+  const receive = mocks.open.mock.calls.find(([u]) => u.includes("/api/events"))![2];
+  const open = (id: string, session?: string) => receive([{ event: "lane.open", data: { data: { id, provider, session, wt: session ? "tree" : null } } }]);
+  open("new");
+  open("new");
+  open("old", "history");
+  open("repeat", "history");
+  await settle();
+  expect(store.getState().active).toBe("test");
+  expect(store.getState().lanes.new).toMatchObject({ agent: provider, known: false, interface: "chat" });
+  expect(store.getState().lanes.old).toMatchObject({ session: "history", wt: "tree", agent: provider, known: true });
+  expect(JSON.parse(localStorage.getItem("keel.layout.v1")!).projects[0].lanes).toEqual(["test", "new", "old"]);
+  expect(mocks.open.mock.calls.some(([u]) => u.includes("/api/chat/events") && u.includes("lane=old") && u.includes("session=history"))).toBe(true);
+  expect(mocks.post.mock.calls.some(([, path, body]) => path === "/api/lanes" && body.length === 3)).toBe(true);
+});

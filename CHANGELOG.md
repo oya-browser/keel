@@ -5,6 +5,12 @@ All notable changes to Keel are recorded here. Format follows Keep a Changelog.
 ## [Unreleased]
 
 ### Changed
+- Added New and History to each project on the phone. Start a chat or continue a Claude or Codex session in its original checkout. Terminal rows now open the live terminal directly.
+- Kept submitted prompts visible until they appear in the conversation. Added Enter feedback in the terminal and clearer sign-in controls, including a way to pause the phone preview when a site opens another tab.
+- Saved queued Chat messages on the phone across restarts. Added offline text queueing, Home delivery counts and a way to check unconfirmed sends before retrying.
+- Kept Keyboard and Enter in reach in the mobile terminal. Protected Browser input when switching fields, preserved Chat drafts when choosing examples and added retries for individual Changes reads.
+- Made mobile chat show available history while loading, recover stalled lanes with a retry and check delivery receipts before resending. Kept drafts and queued messages separate by computer, project and lane.
+- Showed the first terminal output sooner on phones and kept typing responsive during swipes. Pending keystrokes are discarded on disconnect to avoid repeating commands.
 - Added macOS, Windows and Linux installation links to failed Oya Factory checks on GitHub so contributors can install the app before pushing again.
 - Kept the bundled script name, line and column in uncaught desktop error reports so developers can locate failures while private paths and quoted text stay hidden.
 - Fixed a race that could make one gateway test mistake another test’s open port for its own when the runs used different temporary folders.

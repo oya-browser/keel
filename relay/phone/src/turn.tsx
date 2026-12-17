@@ -123,8 +123,8 @@ function CallRow({ call, inside = [] }: { call: Call; inside?: Call[] }) {
 function Run({ run, inside }: { run: Call[]; inside(call: Call): Call[] }) {
   const quiet = run.every((call) => call.state === "ok");
   const [open, setOpen] = useState(false);
-  const rows = run.map((call) => <CallRow key={call.id} call={call} inside={inside(call)} />);
-  if (run.length <= FOLD_AFTER || !quiet) return <div class="calls">{rows}</div>;
+  const rows = () => run.map((call) => <CallRow key={call.id} call={call} inside={inside(call)} />);
+  if (run.length <= FOLD_AFTER || !quiet) return <div class="calls">{rows()}</div>;
   return (
     <div class="calls">
       <button class="call-row fold" aria-expanded={open} onClick={() => setOpen(!open)}>
@@ -133,7 +133,7 @@ function Run({ run, inside }: { run: Call[]; inside(call: Call): Call[] }) {
         <span class="call-subject">{[...new Set(run.map((call) => call.tool))].join(" · ")}</span>
         <Icon name="forward" size={14} class={`chevron${open ? " open" : ""}`} />
       </button>
-      {open && rows}
+      {open && rows()}
     </div>
   );
 }
@@ -148,8 +148,7 @@ function steps(turn: Turn): ComponentChildren[] {
   const out: ComponentChildren[] = [];
   let run: Call[] = [];
   // What a call handed to another agent did: the calls that name it as their parent.
-  const all = Object.values(turn.calls);
-  const inside = (call: Call) => all.filter((child) => child.parent === call.id);
+  const inside = (call: Call) => (turn.children[call.id] ?? []).map((id) => turn.calls[id]);
   const flush = () => {
     if (run.length) out.push(<Run key={`g${out.length}`} run={run} inside={inside} />);
     run = [];

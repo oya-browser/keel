@@ -2,11 +2,20 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "vitest";
-import { EMPTY, fold, type LaneView } from "../src/fold";
+import { EMPTY, fold, hasNewActivity, type LaneView } from "../src/fold";
 import { choose, load, looksLikeLink, parse, parseLink, save } from "../src/link";
 
 const record = (seq: number, event: string, data: unknown) => ({ event: "record", data: JSON.stringify({ seq, event, data }) });
 const all = (events: { event: string; data: string }[], from: LaneView = EMPTY) => events.reduce(fold, from);
+
+test("returning to unchanged chat stays quiet, but text streamed into its last turn counts", () => {
+  const visible = fold(EMPTY, record(1, "turn", [{ turn: "one", op: "open", prompt: "hello" }]));
+  const resumed = fold(visible, { event: "caught-up", data: '{"running":true}' });
+  expect(hasNewActivity(visible, visible)).toBe(false);
+  expect(hasNewActivity(visible, resumed)).toBe(false);
+  const reply = fold(resumed, record(2, "turn", [{ turn: "one", op: "text", step: "s", kind: "say", append: "hey" }]));
+  expect(hasNewActivity(visible, reply)).toBe(true);
+});
 
 test("records fold in order, and one already folded is skipped", () => {
   const open = record(1, "turn", [{ turn: null, op: "session", id: "s-9" }, { turn: null, op: "open", prompt: "hello" }]);
