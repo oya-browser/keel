@@ -1,7 +1,7 @@
 // One modal per project action. Closing the modal cannot navigate the person away later.
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { Controller, Project } from "./controller";
-import { ago } from "./changes";
+import { ago } from "./ago";
 import { Icon, Spinner } from "./icons";
 import { laneLink, type Choice, type Launch, type Recent } from "./sessions";
 

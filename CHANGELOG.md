@@ -5,6 +5,9 @@ All notable changes to Keel are recorded here. Format follows Keep a Changelog.
 ## [Unreleased]
 
 ### Changed
+- Put Settings at the top of the phone’s Home screen. Return to the same filter and scroll position after managing the connection, voice, notifications or 4G plan.
+- Kept the live terminal steady during swipes. Added fixed keys and a photo picker with previews, optional captions and delivery feedback.
+- Made Send join an active Chat turn when possible. Queue shows when a message must wait, and Stop has its own button.
 - Added New and History to each project on the phone. Start a chat or continue a Claude or Codex session in its original checkout. Terminal rows now open the live terminal directly.
 - Kept submitted prompts visible until they appear in the conversation. Added Enter feedback in the terminal and clearer sign-in controls, including a way to pause the phone preview when a site opens another tab.
 - Saved queued Chat messages on the phone across restarts. Added offline text queueing, Home delivery counts and a way to check unconfirmed sends before retrying.

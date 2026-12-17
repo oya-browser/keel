@@ -3,10 +3,10 @@
 // Each entry (`main.tsx` for the browser, `app.tsx` for the app) says only how it reaches the
 // computer and where a pairing comes from.
 import { watchViewport } from "./viewport";
-import { ThisPhone } from "./voice";
+import { Settings, surface } from "./settings";
 import { AppTile } from "./icons";
 import type { ComponentChildren } from "preact";
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { HOME_POLL_MS, type Controller, type State } from "./controller";
 import { HomeScreen } from "./home";
 import { LaneScreen } from "./lane";
@@ -84,10 +84,14 @@ function Banner({ state, app }: { state: State; app: Controller }) {
   );
 }
 
-/** `homeNotice` is what only one entry has to say on the home screen (the app's notifications
- *  line). It comes in as a prop so this file, which the browser page builds too, imports
- *  nothing native. */
-export function App({ app, homeNotice }: { app: Controller; homeNotice?: ComponentChildren }) {
+/** Keep a single controller across Home, Settings, purchase and notification navigation. */
+export function App({ app, extras, plan, demo }: {
+  app: Controller; extras?: ComponentChildren; plan?: (close: () => void) => ComponentChildren; demo?: ComponentChildren;
+}) {
+  const [screen, setScreen] = useState(() => surface(location.hash, !!plan));
+  const previous = useRef(screen);
+  const fromHome = useRef(false);
+  const fromSettings = useRef(false);
   const state = useStore(app.store, (s) => s);
   const paired = state.pair.kind === "paired";
   useEffect(() => {
@@ -95,7 +99,14 @@ export function App({ app, homeNotice }: { app: Controller; homeNotice?: Compone
     route(app);
     // A pairing link opened in this same tab changes only the fragment: start over, so it is
     // handled (and taken out of the address) the way a fresh load handles it.
-    const routed = () => (looksLikeLink(location.hash) ? location.reload() : route(app));
+    const routed = () => {
+      if (looksLikeLink(location.hash)) return location.reload();
+      const next = surface(location.hash, !!plan);
+      if (next === "settings" && previous.current !== "plan") fromHome.current = previous.current === "home" && !app.store.get().open;
+      if (next === "plan") fromSettings.current = previous.current === "settings";
+      setScreen(next);
+      route(app);
+    };
     // A phone drops its sockets in the background; coming back is when to dial again.
     const woke = () => document.visibilityState === "visible" && app.retry();
     const poll = setInterval(() => document.visibilityState === "visible" && void app.refresh(), HOME_POLL_MS);
@@ -115,12 +126,22 @@ export function App({ app, homeNotice }: { app: Controller; homeNotice?: Compone
     };
   }, [paired]);
   useEffect(() => watchViewport(window, document.documentElement), []);
-  // After a screen changes, focus goes to its heading so a screen reader says where it is.
-  useEffect(() => document.querySelector<HTMLElement>("h1")?.focus(), [paired, state.open?.scope]);
+  useEffect(() => {
+    const before = previous.current;
+    previous.current = screen;
+    const selector = state.open ? ".lane h1" : screen === "settings" ? before === "plan" ? 'a[href="#plan"]' : ".settings h1" :
+      screen === "home" && before === "settings" ? 'a[href="#settings"]' : "main:not([hidden]) h1";
+    document.querySelector<HTMLElement>(selector)?.focus({ preventScroll: true });
+  }, [screen, paired, state.open?.scope]);
   if (!paired) return <PairScreen state={state} app={app} />;
-  return (
-    state.open ? <LaneScreen key={state.open.scope} state={state} app={app} stopped={<Banner state={state} app={app} />} /> : <HomeScreen app={app} state={state} top={<Banner state={state} app={app} />} notice={homeNotice} retry={app.retry} />
-  );
+  const close = () => fromHome.current ? history.back() : location.replace("#home");
+  const closePlan = () => fromSettings.current ? history.back() : location.replace("#settings");
+  return <>
+    {state.open ? <LaneScreen key={state.open.scope} state={state} app={app} stopped={<Banner state={state} app={app} />} /> :
+      <HomeScreen app={app} state={state} hidden={screen !== "home"} top={<Banner state={state} app={app} />} notice={demo} retry={app.retry} />}
+    <Settings app={app} state={state} active={!state.open && screen === "settings"} close={close} extras={extras} demo={demo} />
+    {!state.open && screen === "plan" && plan?.(closePlan)}
+  </>;
 }
 
 
@@ -146,5 +167,5 @@ export function Root({ first, begin }: { first: Start; begin(pairing: Start["pai
   const [asking, setAsking] = useState(first.instead);
   const [app, setApp] = useState<Controller | undefined>(() => (first.instead ? undefined : begin(first.pairing)));
   if (asking) return <Replace from={first.pairing as Pairing} to={asking} choose={(pairing) => (setAsking(undefined), setApp(begin(pairing)))} />;
-  return app ? <App app={app} homeNotice={<ThisPhone />} /> : null;
+  return app ? <App app={app} /> : null;
 }

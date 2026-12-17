@@ -1,10 +1,10 @@
 // The phone app's entry (`mobile/`): the same screens as the browser page, a pairing that comes
 // from the camera or the clipboard rather than the address bar, Wi-Fi and Tailscale through the
 // app's native code (`native.ts`), and 4G through the relay the link named.
-import { ThisPhone } from "./voice";
+import { deferred } from "./deferred";
 import { AppTile, Icon, Spinner } from "./icons";
 import { render } from "preact";
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { phoneStorage } from "./work";
 import { SPEAKS } from "./connection";
 import { start, type Controller } from "./controller";
@@ -14,7 +14,7 @@ import type { Socket } from "./session";
 import { App, deviceName, Replace } from "./shell";
 import { addPluginListener, invoke } from "@tauri-apps/api/core";
 import { useStore } from "./store";
-import { PlanScreen, useOnSale } from "./plan";
+import { useOnSale } from "./sale";
 import { checkPermissions, Format, openAppSettings, requestPermissions, scan } from "@tauri-apps/plugin-barcode-scanner";
 
 /** Start the controller for `pairing`, telling the app where the computer is first. */
@@ -140,37 +140,49 @@ const APPLE_WAIT_MS = 15000;
 /** What the app says when the phone's own setting refuses notifications (OyaPlugin.swift). */
 const NATIVE_OFF = "Notifications are off.";
 
-/** Asked once on the home screen, as a line rather than a sheet: whether to be told when a lane
- *  needs you. "denied" is the phone's own setting saying no, which only Settings can change. */
+/** Keep the device registered while paired even if the person never opens Settings. */
 function Notifications({ app }: { app: Controller }) {
   const paired = useStore(app.store, (s) => s.pair.kind === "paired" && s.status.kind === "online");
-  const [now, setNow] = useState(() => phoneStorage()?.getItem(ASKED));
+  const [now, setNow] = useState(() => phoneStorage()?.getItem(ASKED) ?? null);
   const keep = (value: string) => (phoneStorage()?.setItem(ASKED, value), setNow(value));
-  // Each step that can fail says so: the phone refusing, Apple not answering, and the computer
-  // not taking the address were all the same silence, with the switch reading "on".
   const [failed, setFailed] = useState<string>();
+  const [busy, setBusy] = useState(false);
+  const attempt = useRef(0);
   const register = async () => {
+    const id = ++attempt.current;
     setFailed(undefined);
-    const late = new Promise<never>((_, no) => setTimeout(() => no(new Error("Apple didn’t answer.")), APPLE_WAIT_MS));
-    const push = await Promise.race([invoke<{ platform: string; token: string; sandbox: boolean }>("plugin:oya|register"), late]);
-    if (!(await app.notifyAt(push))) throw new Error("Your computer didn’t take this phone’s address.");
-  };
-  const refused = (why: unknown) => {
-    const said = why instanceof Error ? why.message : String(why);
-    if (said === NATIVE_OFF) keep("denied");
-    else setFailed(said);
+    setBusy(true);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const late = new Promise<never>((_, no) => {
+        timer = setTimeout(() => no(new Error("Apple didn’t answer.")), APPLE_WAIT_MS);
+      });
+      const push = await Promise.race([invoke<{ platform: string; token: string; sandbox: boolean }>("plugin:oya|register"), late]);
+      if (attempt.current !== id) return;
+      if (!(await app.notifyAt(push))) throw new Error("Your computer didn’t take this phone’s address.");
+    } catch (why) {
+      if (attempt.current !== id) return;
+      const said = why instanceof Error ? why.message : String(why);
+      if (said === NATIVE_OFF) keep("denied");
+      else setFailed(said);
+    } finally {
+      clearTimeout(timer);
+      if (attempt.current === id) setBusy(false);
+    }
   };
   const turnOn = () => {
+    if (busy) return;
     keep("on");
-    void register().catch(refused);
+    void register();
   };
   // Said again on every launch and every pairing: the computer keeps the address with the
   // pairing, so a phone paired again had notifications "on" and a computer with nowhere to
   // send them. Apple also changes the address over time.
   useEffect(() => {
-    if (paired && now === "on") void register().catch(refused);
+    if (paired && now === "on") void register();
+    return () => { attempt.current++; };
   }, [paired]);
-  if (!paired) return null;
+  if (!paired) return <p class="denied">Reconnect to manage notifications.</p>;
   if (failed && now === "on") return <p class="denied" role="alert">Notifications aren’t set up. {failed} <button class="link" onClick={turnOn}>Try Again</button></p>;
   if (now === null)
     return (
@@ -185,33 +197,14 @@ function Notifications({ app }: { app: Controller }) {
   if (now === "denied")
     return <p class="denied">Notifications are off in Settings. <button class="link" onClick={() => void openAppSettings()}>Open Settings</button> <button class="link" onClick={turnOn}>Try Again</button></p>;
   if (now === "off") return <p class="denied">Notifications are off. <button class="link" onClick={turnOn}>Turn On</button></p>;
-  return null;
+  return <div class="group group-row">
+    <span class="tile"><Icon name="bell" size={18} /></span>
+    <p class="notice-text"><b>Notifications</b><span role="status">{busy ? "Setting up…" : "On"}</span></p>
+    <button class="link" onClick={() => void openAppSettings()}>Manage</button>
+  </div>;
 }
 
 /** On the demo's home screen: that these lanes are samples, and the way to the real thing. */
-/** The computer this phone is paired with, as a Settings-style group: who it is, then what can
- *  be done to it — Reconnect, and Forget in red, which asks again because the phone cannot undo it. */
-function Computer({ app }: { app: Controller }) {
-  const name = useStore(app.store, (s) => s.name);
-  const [sure, setSure] = useState(false);
-  const forget = () => {
-    if (!sure) return setSure(true);
-    app.forget();
-    location.hash = "";
-    location.reload();
-  };
-  return (
-    <section class="group" aria-label="Paired computer">
-      <div class="group-row">
-        <span class="tile"><Icon name="laptop" size={18} /></span>
-        <p class="notice-text"><b>{name}</b><span>Paired computer</span></p>
-      </div>
-      <button class="group-row action" onClick={app.retry}>Reconnect</button>
-      <button class="group-row action danger" onClick={forget}>{sure ? "Tap again to forget — you’ll pair again" : "Forget This Computer"}</button>
-    </section>
-  );
-}
-
 function LeaveDemo() {
   const leave = () => {
     save(phoneStorage(), undefined);
@@ -246,18 +239,9 @@ function openFromNotifications() {
 let probed = false;
 let opening = false;
 
-/** The address's fragment, kept current: the plan screen is one, so Back leaves it. */
-function useHash(): string {
-  const [hash, setHash] = useState(location.hash);
-  useEffect(() => {
-    const changed = () => setHash(location.hash);
-    addEventListener("hashchange", changed);
-    return () => removeEventListener("hashchange", changed);
-  }, []);
-  return hash;
-}
+const PlanScreen = deferred("4G plan", () => import("./plan").then((m) => m.PlanScreen));
 
-/** On Home, in the app: where the 4G plan is bought — one row that opens it. */
+/** Offer purchases only where the native StoreKit integration reports availability. */
 function PlanRow() {
   if (!useOnSale()) return null;
   return (
@@ -270,7 +254,6 @@ function PlanRow() {
 }
 
 function AppRoot() {
-  const hash = useHash();
   const [kept] = useState(() => load(phoneStorage()));
   const [app, setApp] = useState<Controller>();
   const [instead, setInstead] = useState<Pairing>();
@@ -316,8 +299,9 @@ function AppRoot() {
     }).catch(() => undefined);
   }
   const inDemo = isDemo(kept) || demoing;
-  if (app && hash === "#plan") return <PlanScreen app={app} name={inDemo ? "your computer" : (kept?.name ?? "your computer")} demo={inDemo} close={() => history.back()} />;
-  if (app) return <App app={app} homeNotice={inDemo ? <><PlanRow /><LeaveDemo /></> : <><PlanRow /><Notifications app={app} /><ThisPhone /><Computer app={app} /></>} />;
+  if (app) return <App app={app} demo={inDemo && <LeaveDemo />}
+    extras={<>{!inDemo && <Notifications app={app} />}<PlanRow /></>}
+    plan={(close) => <PlanScreen app={app} name={inDemo ? "your computer" : (kept?.name ?? "your computer")} demo={inDemo} close={close} />} />;
   return starting ? <Connecting /> : <Unpaired use={use} said={failed ? "failed" : "start"} />;
 }
 

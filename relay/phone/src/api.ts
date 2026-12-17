@@ -15,6 +15,8 @@ const OK = 200;
 const MULTIPLE_CHOICES = 300;
 /** The token is not one the computer accepts: not confirmed yet, or the phone was removed. */
 export const UNAUTHORIZED = 401;
+/** These terminal responses reject a request before the first byte reaches the PTY. */
+export const TERMINAL_REFUSALS = new Set([400, 404, 409, 413, 422]);
 
 /** The computer answered, and the answer was a refusal. `message` is its own sentence. */
 export class Refused extends Error {

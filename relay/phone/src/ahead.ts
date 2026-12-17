@@ -1,114 +1,89 @@
-// Scrolling a full-screen terminal program from a phone, drawn ahead of the program.
-//
-// A swipe over a program that reports the mouse is wheel steps sent to the computer, and the
-// program's redraw is a round trip away: the screen moved a beat after the finger. So the
-// screen is moved with the finger at once, and each redraw that arrives is read for how far
-// the program really scrolled, which is taken off what is still drawn ahead.
+// A touch drag over a mouse-aware terminal sends wheel reports. Only the remote program
+// knows its history and pinned prompt. Moving the entire grid exposes blank space.
 import type { Terminal } from "@xterm/xterm";
 
-/** How long steps the program has not redrawn are held ahead: a program at the top of its
- *  history never scrolls, and the screen goes back to where the program has it. */
-export const AHEAD_MS = 700;
-/** How a screen drawn ahead goes back when the program did not scroll that far. */
-const EASE_BACK = "transform 0.15s ease-out";
-/** A redraw is taken for a scroll only when at least this many rows line up. */
-const LINED_UP = 3;
+const MAX_STEPS = 2;
+const TAP_SLOP = 6;
+const CLICK_GUARD_MS = 450;
 
-export interface Ahead {
-  /** The finger moved `px` down (negative: up). */
-  drag(px: number): void;
-  /** The finger lifted: a part-row is let go. */
-  release(): void;
-  /** Output was drawn: read how far the program scrolled. */
-  redrawn(): void;
-  stop(): void;
-}
-
-/** The rows on screen, as text. */
-function rowsOf(term: Terminal): string[] {
-  const buffer = term.buffer.active;
-  const rows: string[] = [];
-  for (let i = 0; i < term.rows; i++) rows.push(buffer.getLine(buffer.viewportY + i)?.translateToString(true) ?? "");
-  return rows;
-}
-
-/** How many rows `after` is `before` moved down by (negative: up), within `most`, or 0. */
-export function movedBy(before: string[], after: string[], most: number): number {
-  const lined = (by: number) => {
-    let n = 0;
-    for (let i = Math.max(0, -by); i < before.length && i + by < after.length; i++) if (before[i] && before[i] === after[i + by]) n++;
-    return n;
-  };
-  const still = lined(0);
-  let best = 0;
-  let bestLined = Math.max(still, LINED_UP - 1);
-  for (let by = 1; by <= Math.min(Math.abs(most), before.length); by++) {
-    const step = Math.sign(most) * by;
-    const n = lined(step);
-    if (n > bestLined) (best = step), (bestLined = n);
-  }
-  return best;
-}
-
-export function drawAhead(term: Terminal, frame: HTMLElement): Ahead {
-  const screen = () => frame.querySelector<HTMLElement>(".xterm-screen");
-  const rowPx = () => (screen()?.clientHeight ?? 0) / term.rows;
-  let carried = 0; // pixels the finger moved that are not yet a whole step
-  let pending = 0; // steps sent that no redraw has shown yet; positive scrolls back
-  let before: string[] = [];
-  let giveUp: ReturnType<typeof setTimeout> | undefined;
-  // Let go of steps the program never drew (the end of its history): eased back, not jumped.
-  const draw = (eased = false) => {
-    const el = screen();
-    if (!el) return;
-    el.style.transition = eased ? EASE_BACK : "";
-    const most = el.clientHeight / 3;
-    const px = Math.max(-most, Math.min(most, pending * rowPx() + carried));
-    el.style.transform = px ? `translateY(${px}px)` : "";
-  };
-  const hold = () => {
-    clearTimeout(giveUp);
-    giveUp = setTimeout(() => ((pending = 0), draw(true)), AHEAD_MS);
-  };
-  // A wheel step at the frame's middle, which a screen drawn ahead still covers.
-  const wheel = (step: number) => {
-    const box = frame.getBoundingClientRect();
-    const at = { clientX: box.left + box.width / 2, clientY: box.top + box.height / 2 };
-    term.element?.dispatchEvent(new WheelEvent("wheel", { deltaY: -step, deltaMode: WheelEvent.DOM_DELTA_LINE, ...at, bubbles: true, cancelable: true }));
-  };
+/** Convert a drag into at most one small batch per move. A reversal starts at this position. */
+export function wheelMotion(report: (step: number) => void) {
+  let distance = 0;
   return {
-    drag(px) {
-      const row = rowPx();
-      if (!row) return;
-      if (!pending) before = rowsOf(term);
-      carried += px;
-      while (Math.abs(carried) >= row) {
-        const step = Math.sign(carried);
-        carried -= step * row;
-        pending += step;
-        wheel(step);
-      }
-      hold();
-      draw();
+    drag(px: number, row: number) {
+      if (!row || !px) return;
+      if (px * distance < 0) distance = 0;
+      distance += px;
+      const amount = Math.trunc(distance / row);
+      distance -= amount * row;
+      for (let i = 0; i < Math.min(Math.abs(amount), MAX_STEPS); i++) report(Math.sign(amount));
     },
-    release() {
-      carried = 0;
-      draw();
-    },
-    redrawn() {
-      if (!pending) return;
-      const after = rowsOf(term);
-      const moved = movedBy(before, after, pending);
-      pending -= moved;
-      // Output unrelated to the swipe must not keep an unacknowledged offset alive forever.
-      if (moved) hold();
-      draw();
-      before = after;
-    },
-    stop() {
-      clearTimeout(giveUp);
-      pending = carried = 0;
-      draw();
+    stop() { distance = 0; },
+  };
+}
+
+/** Let xterm encode the report in the mode the application actually requested. */
+export function drawAhead(term: Terminal, frame: HTMLElement) {
+  let y: number | undefined;
+  let first = 0;
+  let moved = false;
+  let blockedUntil = 0;
+  let height = 0;
+  let point = { clientX: 0, clientY: 0 };
+  const motion = wheelMotion((step) => {
+    term.element?.dispatchEvent(new WheelEvent("wheel", {
+      ...point, deltaMode: WheelEvent.DOM_DELTA_LINE, deltaY: -step, bubbles: true, cancelable: true,
+    }));
+  });
+  const start = (e: TouchEvent) => {
+    motion.stop();
+    moved = e.touches.length !== 1;
+    first = y = e.touches[0]?.clientY ?? 0;
+    const screen = frame.querySelector<HTMLElement>(".xterm-screen") ?? frame;
+    const box = screen.getBoundingClientRect();
+    height = box.height / term.rows;
+    point = { clientX: box.left + box.width / 2, clientY: box.top + box.height / 2 };
+  };
+  const drag = (e: TouchEvent) => {
+    if (y === undefined) return;
+    if (e.touches.length !== 1) { moved = true; y = undefined; return; }
+    const next = e.touches[0].clientY;
+    if (!moved && Math.abs(next - first) < TAP_SLOP) return;
+    moved = true;
+    const delta = next - y;
+    y = next;
+    // Keep regular shell scrollback native. Only full-screen mouse programs need a wheel.
+    if (term.modes.mouseTrackingMode === "none") return;
+    if (e.cancelable) e.preventDefault();
+    e.stopPropagation();
+    motion.drag(delta, height);
+  };
+  const stop = () => {
+    if (moved) blockedUntil = Date.now() + CLICK_GUARD_MS;
+    y = undefined;
+    moved = false;
+    motion.stop();
+  };
+  const suppress = (e: Event) => {
+    if (!moved && Date.now() >= blockedUntil) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  };
+  frame.addEventListener("touchstart", start, { capture: true, passive: true });
+  frame.addEventListener("touchmove", drag, { capture: true, passive: false });
+  frame.addEventListener("touchend", stop, true);
+  frame.addEventListener("touchcancel", stop, true);
+  frame.addEventListener("click", suppress, true);
+  frame.addEventListener("mousedown", suppress, true);
+  return {
+    stop,
+    dispose() {
+      frame.removeEventListener("touchstart", start, true);
+      frame.removeEventListener("touchmove", drag, true);
+      frame.removeEventListener("touchend", stop, true);
+      frame.removeEventListener("touchcancel", stop, true);
+      frame.removeEventListener("click", suppress, true);
+      frame.removeEventListener("mousedown", suppress, true);
     },
   };
 }

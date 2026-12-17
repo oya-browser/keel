@@ -1,7 +1,7 @@
 // What the page does: pair, stay connected, list projects and lanes, follow one lane, and send
 // what the person types or answers. The screens draw the store and call these; nothing here
 // touches the document, so all of it runs under test with a pretend computer.
-import { api, REQUEST_MS, Refused, type Api } from "./api";
+import { api, REQUEST_MS, Refused, TERMINAL_REFUSALS, type Api } from "./api";
 import { Connection, type Begun, type Status, type Transport } from "./connection";
 import { Direct } from "./direct";
 import { EMPTY, type LaneView, type Pending } from "./fold";
@@ -12,6 +12,7 @@ import { hush } from "./speak";
 import { follow, type Reader } from "./follow";
 import { readLane, type ReadState } from "./lane-read";
 import { deliveryLine, Outbox, type Draft } from "./outbox";
+import { canSteer, type SteerResult } from "./steer";
 import type { Preview } from "./previews";
 import { sessionActions, type Sessions } from "./sessions";
 import { Drafts, LaneStorage, type Attempt } from "./work";
@@ -127,6 +128,7 @@ export interface Queued {
   failed?: boolean;
   changed?: true;
   attempt?: Attempt;
+  steerAfter?: number;
 }
 
 export interface State {
@@ -220,6 +222,8 @@ export interface Controller {
   drafts: Drafts;
   /** A distinct action to save text offline. It cannot carry a terminal command or an approval. */
   queue(text: string, attachments?: Attached[]): boolean;
+  /** A distinct action for live plain text. Never route an uncertain steer through Chat send. */
+  steer(text: string): Promise<SteerResult>;
   retry(): void;
   /** Retire this controller when another tab replaces its computer. */
   checkPairing(): boolean;
@@ -262,6 +266,8 @@ export interface Controller {
   /** Whether what this phone sends is protected on its way to the computer: through the sealed
    *  relay, or over a tailnet. On plain Wi-Fi it is not, and a password is not typed there. */
   protectedLink(): boolean;
+  /** The previous writer may still be finishing a key after the terminal tab unmounted. */
+  readonly pendingInput?: Promise<unknown>;
   /** Act on the open lane's terminal: press a named `key`, type `raw` keystrokes as they are,
    *  or `resize` it to the phone's grid. */
   term(act: { key: string } | { raw: string } | { resize: { cols: number; rows: number } }): Promise<boolean>;
@@ -289,7 +295,7 @@ export function start(pairing: Pairing | "bad" | undefined, seams: Seams): Contr
   if (!pairing || pairing === "bad") {
     store.set({ pair: { kind: pairing ? "bad" : "none" } });
     const nothing = async () => undefined;
-    return { store, requestId: uuid, sessions: () => { throw Error("Pair this phone first."); }, drafts: new Drafts(), checkPairing: () => false, queue: () => false, retry() {}, forget() {}, notifyAt: async () => false, plan: async () => undefined, refresh: nothing, open() {}, leave() {}, send: async () => false, attach: async () => undefined, stop: nothing, unqueue() {}, dismissPreview() {}, retryQueued() {}, earlier() {}, read: async () => undefined as never, watch: () => () => undefined, act: async () => undefined as never, protectedLink: () => false, term: async () => false, answer: async () => false, close() {} };
+    return { store, requestId: uuid, sessions: () => { throw Error("Pair this phone first."); }, drafts: new Drafts(), checkPairing: () => false, queue: () => false, steer: async () => "blocked", retry() {}, forget() {}, notifyAt: async () => false, plan: async () => undefined, refresh: nothing, open() {}, leave() {}, send: async () => false, attach: async () => undefined, stop: nothing, unqueue() {}, dismissPreview() {}, retryQueued() {}, earlier() {}, read: async () => undefined as never, watch: () => () => undefined, act: async () => undefined as never, protectedLink: () => false, term: async () => false, answer: async () => false, close() {} };
   }
   let kept: Pairing = pairing;
   let over = false;
@@ -310,8 +316,10 @@ export function start(pairing: Pairing | "bad" | undefined, seams: Seams): Contr
   let cardRequest: AbortController | undefined;
   let queueReady = true;
   let verification = 0;
+  let verifiedListing: number | undefined;
   let publication = 0;
   const boxes = new Map<string, Outbox>();
+  const writing = new Map<string, Promise<unknown>>();
   const computer = kept.direct ? kept.address ?? globalThis.location?.host : kept.r;
   const scope = (project: string, lane: string) => JSON.stringify([computer, kept.deviceId, project, lane]);
   let confirmation = "";
@@ -339,7 +347,7 @@ export function start(pairing: Pairing | "bad" | undefined, seams: Seams): Contr
   };
   if (seams.storage && kept.token && owns() && !kept.deviceId) keep({ ...kept, deviceId: uuid() });
   const heard = { now, changed: (status: Status) => {
-    if (status.kind !== "online" && store.get().open) holdQueue();
+    if (status.kind !== "online") holdQueue();
     store.set({ status });
   }, began: (session: Begun) => void began(session) };
   const connection: Transport = kept.direct
@@ -451,9 +459,9 @@ export function start(pairing: Pairing | "bad" | undefined, seams: Seams): Contr
 
   let refreshing: { result: Promise<void>; version: number } | undefined;
   // A refresh begun before the phone slept cannot validate a resumed queue.
-  function holdQueue() {
+  function holdQueue(opening = false) {
     const open = store.get().open;
-    if (!open || (!open.canQueue && !open.queued.length)) return;
+    if (opening && !open?.queued.length) return;
     verification++;
     queueReady = false;
     lane({ canRetry: false });
@@ -478,6 +486,9 @@ export function start(pairing: Pairing | "bad" | undefined, seams: Seams): Contr
       }
       // A Home poll can predate a newly adopted chat. It must not close that lane.
       if (!over && started === publication) {
+        // Retain the generation with the cached listing. Reopening a lane during a wake
+        // refresh may show old rows, but those rows cannot authorize an upload.
+        verifiedListing = version;
         store.set({ projects: summaries(projects, true), refreshFailed: projects.some((p) => p.stale) });
         const current = info();
         if (journal?.waitingForTranscript && current?.follows && typed(current) && !closedBecause(current) &&
@@ -580,6 +591,7 @@ export function start(pairing: Pairing | "bad" | undefined, seams: Seams): Contr
     journal = readLane(calls, {
       project: open.project, info: () => info() ?? initial, initial: store.get().open!.view, transcript: readOnly(initial),
       shown: (id) => box.shown(id),
+      steered: (seq, text) => box.steered(seq, text),
       accepted(receipt) {
         const accepted = box.accept(receipt);
         if (accepted) {
@@ -634,18 +646,18 @@ export function start(pairing: Pairing | "bad" | undefined, seams: Seams): Contr
     store.set({ open: { project, lane: laneId, terminal, scope: key, readState: "opening", view: EMPTY, cards: [], sending: box.sending, failed: box.failed, queued: box.queued, previews: box.previews.rows, storageFailed: box.storageFailed } });
     // A cached lane is useful for reading history after a failed poll. It cannot
     // authorize even the first new message until the checkout is current.
-    queueReady = !!known && !refreshFailed && !selected?.stale;
-    holdQueue();
+    queueReady = verifiedListing === verification && !!known && !refreshFailed && !selected?.stale;
+    holdQueue(true);
     if (known && !queueReady) void refresh();
     load(++watching, !known);
   }
 
   function resume() {
     const open = store.get().open;
-    if (!open) return;
     // The old poll can outlive sleep even while the reader is still opening or reconnecting.
     // In those states restart does not transition away from live, so invalidate it here too.
     holdQueue();
+    if (!open) return;
     if (!journal || open.readState === "unavailable") {
       cancelReads();
       lane({ readState: "opening" });
@@ -675,16 +687,28 @@ export function start(pairing: Pairing | "bad" | undefined, seams: Seams): Contr
     store.set({ open: undefined });
   }
 
+  // Unlike a draft, selecting a photo writes to a checkout immediately. A stale Home
+  // listing cannot authorize that write or a later submission of the uploaded path.
+  function verifiedPhotos() {
+    if (queueReady) return true;
+    lane({ failed: "Couldn’t verify this checkout. Reconnect and try again." });
+    void refresh();
+    return false;
+  }
+
   async function attach(bytes: Uint8Array, name: string): Promise<Attached | undefined> {
     const open = store.get().open;
     const l = info();
-    if (!open || !l || !writable(open, l)) return undefined;
+    if (!open || !l || !writable(open, l) || !verifiedPhotos()) return undefined;
     const from = watching;
     const query = new URLSearchParams({ name });
     if (l.wt) query.set("wt", l.wt);
     try {
       const kept = await calls.upload<{ path: string }>(`/p/${open.project}/api/attach?${query}`, bytes);
-      if (from !== watching) return undefined;
+      const current = info();
+      if (from !== watching || !queueReady || !current || current.wt !== l.wt || current.agent !== l.agent ||
+        current.interface !== l.interface || current.elsewhere || (l.known && current.session !== l.session)) return undefined;
+      lane({ failed: boxes.get(open.scope)?.failed });
       return { path: kept.path, name, mime: "image/jpeg" };
     } catch (why) {
       if (from === watching) lane({ failed: `Picture not attached. ${said(why, "The connection dropped.")}` });
@@ -693,7 +717,7 @@ export function start(pairing: Pairing | "bad" | undefined, seams: Seams): Contr
   }
 
   function writable(open: Open, l: LaneInfo) {
-    return !over && store.get().status.kind === "online" && !closedBecause(l) &&
+    return !over && reading === target(l) && store.get().status.kind === "online" && !closedBecause(l) &&
       (!readOnly(l) || typed(l)) && (open.readState === "live" || open.readState === "opening");
   }
 
@@ -715,6 +739,7 @@ export function start(pairing: Pairing | "bad" | undefined, seams: Seams): Contr
       (!text.trim() && !attachments.length) || (!online && attachments.length) ||
       reading !== target(l) || open.readState === "unavailable") return false;
     const box = boxes.get(open.scope)!;
+    if (attachments.length && !verifiedPhotos()) return false;
     if (!online) holdQueue();
     const saved = box.enqueue({ id: nextId(), text, attachments });
     publish();
@@ -729,16 +754,52 @@ export function start(pairing: Pairing | "bad" | undefined, seams: Seams): Contr
     const box = boxes.get(open.scope)!;
     const first = box.queued[0];
     const l = info();
-    if (!first || first.failed || box.busy || !l || readOnly(l) || reading !== target(l) || !active()) return;
+    if (!first || first.failed || first.steerAfter !== undefined || box.busy || !l || readOnly(l) || reading !== target(l) || !active()) return;
     void send(first.text, first.attachments, first);
+  }
+
+  async function steer(text: string): Promise<SteerResult> {
+    const open = store.get().open;
+    const l = info();
+    const view = journal?.current;
+    if (!open || !view || !l || !active() || !queueReady || !writable(open, l) ||
+      !canSteer({ ...open, view }, l, text, 0)) return "blocked";
+    const box = boxes.get(open.scope)!;
+    if (box.sending || box.busy || box.queued.length) return "blocked";
+    box.sending = true;
+    box.failed = undefined;
+    let owned = false;
+    const result = box.steer(calls, { ...open, view }, { id: nextId(), text, attachments: [] }, () => {
+      // A restart after this point restores a pending send, never a second sendable draft.
+      owned = drafts.read(open.scope) === text;
+      if (owned && !drafts.write(open.scope, "")) box.storageFailed = true;
+    });
+    publish();
+    try {
+      const delivered = await result;
+      // An explicit refusal returns the text to its original lane unless someone edited it.
+      if (owned && delivered === "declined" && !drafts.read(open.scope)) {
+        if (!drafts.write(open.scope, text)) box.storageFailed = true;
+      }
+      return delivered;
+    } finally {
+      box.sending = false;
+      publish();
+      drain();
+    }
   }
 
   async function send(text: string, attachments: Attached[] = [], queued?: Queued): Promise<boolean> {
     const open = store.get().open;
     const l = info();
     if (!open || !l || !writable(open, l) || (!text.trim() && !attachments.length) || open.sending) return false;
+    if (attachments.length && !verifiedPhotos()) return false;
     const box = boxes.get(open.scope)!;
     const item = queued ?? { id: nextId(), text, attachments };
+    if (typed(l) && writing.has(open.scope)) {
+      lane({ failed: "Finishing earlier input. Check the terminal before sending." });
+      return false;
+    }
     if (!typed(l) && !queued && (!queueReady || open.view.running || box.busy || box.queued.length)) {
       const saved = box.enqueue(item);
       publish();
@@ -756,12 +817,23 @@ export function start(pairing: Pairing | "bad" | undefined, seams: Seams): Contr
       if (!previews.typing(item, open.view)) return false;
       publish();
       const reply = await calls.post<{ ok: boolean }>(`/p/${open.project}/api/term/send`, { lane: open.lane, text, attachments });
-      if (!reply.ok) throw new Error("terminal closed");
+      if (reply?.ok === false) {
+        if (previews.shown(item.id) && box.previews === previews) box.failed = "Terminal closed. Reopen it and try again.";
+        return false;
+      }
+      if (reply?.ok !== true) throw new Error("Missing terminal acknowledgment");
       return previews.settle(item.id);
     } catch (why) {
       const refusal = why instanceof Refused ? said(why, "Message refused.") : undefined;
-      if (typed(l)) return box.previews === previews &&
-        previews.settle(item.id, refusal ?? "Delivery unconfirmed. Check the terminal before sending again.");
+      if (typed(l)) {
+        if (box.previews !== previews) return false;
+        if (why instanceof Refused && TERMINAL_REFUSALS.has(why.status)) {
+          if (!previews.shown(item.id)) return true;
+          box.failed = refusal;
+          return false;
+        }
+        return previews.settle(item.id, "Delivery unconfirmed. Check the terminal before sending again.");
+      }
       box.failed = refusal ?? "Delivery unconfirmed. Check the conversation before retrying.";
       return false;
     } finally {
@@ -889,6 +961,7 @@ export function start(pairing: Pairing | "bad" | undefined, seams: Seams): Contr
     open,
     leave,
     send,
+    steer,
     attach,
     stop,
     unqueue,
@@ -926,12 +999,22 @@ export function start(pairing: Pairing | "bad" | undefined, seams: Seams): Contr
       }
     },
     protectedLink: () => !kept.direct || tailnet(kept.address ?? "") || !!seams.trusted?.(),
+    get pendingInput() {
+      const open = store.get().open;
+      return open && writing.get(open.scope);
+    },
     async term(act) {
       const open = store.get().open;
       const l = info();
       if (!open || !l || !typed(l) || closedBecause(l) || open.readState === "unavailable" || store.get().status.kind !== "online") return false;
       const from = watching;
-      const result = await calls.post<{ ok: boolean }>(`/p/${open.project}/api/term/send`, { lane: open.lane, ...act }).catch(() => undefined);
+      // A replacement watch cannot slip a byte into the daemon's paste-to-Enter gap.
+      const typing = !("resize" in act);
+      if (typing && (writing.has(open.scope) || boxes.get(open.scope)?.sending)) return false;
+      const posted = calls.post<{ ok: boolean }>(`/p/${open.project}/api/term/send`, { lane: open.lane, ...act }).catch(() => undefined);
+      if (typing) writing.set(open.scope, posted);
+      const result = await posted;
+      if (typing) writing.delete(open.scope);
       return from === watching && !!result?.ok;
     },
     answer,

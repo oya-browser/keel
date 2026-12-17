@@ -16,6 +16,7 @@ export type TerminalState = "opening" | "live" | "ended" | "closed";
 interface Screen {
   state(value: TerminalState, why?: string): void;
   status?(message: string): void;
+  ready?(idle: boolean): void;
   size(cols: number, rows: number): void;
   reset(): void;
   output(text: string): void;
@@ -30,15 +31,25 @@ function bytes(base64: string): Uint8Array {
 }
 
 /** Keep a single current watch across wake, reconnect, manual retry and tab removal. */
-export function terminalStream(app: Pick<Controller, "watch" | "term" | "store">, lane: string, screen: Screen) {
+export function terminalStream(app: Pick<Controller, "watch" | "term" | "store" | "pendingInput">, lane: string, screen: Screen) {
   const scope = app.store.get().open?.scope;
   const current = () => app.store.get().open?.scope === scope && app.store.get().status.kind === "online";
+  // The outbox lives across watches, tab changes and a fresh visit to the same lane.
+  const writable = () => current() && !app.store.get().open?.sending;
   let input: ReturnType<typeof terminalInput> | undefined;
   let stop: (() => void) | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let generation = 0;
   let attempts = 0;
   let ended = false;
+  let outstanding: Promise<boolean> | undefined;
+
+  async function post(act: { raw: string } | { key: string }) {
+    if (!writable()) return false;
+    const sent = outstanding = app.term(act);
+    try { return await sent; }
+    finally { if (outstanding === sent) outstanding = undefined; }
+  }
 
   function close() {
     generation++;
@@ -60,6 +71,15 @@ export function terminalStream(app: Pick<Controller, "watch" | "term" | "store">
     close();
     if (!current()) return screen.state("closed", "Terminal disconnected.");
     const id = generation;
+    // An old write is never replayed. A new watch waits for its outcome, even on a new tab.
+    const prior = outstanding ?? app.pendingInput;
+    if (prior) {
+      screen.ready?.(false);
+      screen.status?.("Input unconfirmed. Check the terminal.");
+      const resume = () => { if (id === generation) start(); };
+      void prior.then(resume, resume);
+      return;
+    }
     let established: number | undefined;
     const decoder = new TextDecoder();
     const each = (event: ServerEvent) => {
@@ -73,7 +93,8 @@ export function terminalStream(app: Pick<Controller, "watch" | "term" | "store">
         const size = JSON.parse(event.data) as { cols: number; rows: number };
         if (!input) {
           screen.reset();
-          input = terminalInput((act) => current() ? app.term(act) : Promise.resolve(false), lost, screen.status);
+          input = terminalInput(post, lost, screen.status, screen.ready);
+          screen.ready?.(true);
           established = Date.now();
         }
         screen.size(size.cols, size.rows);
@@ -99,8 +120,11 @@ export function terminalStream(app: Pick<Controller, "watch" | "term" | "store">
       screen.state("opening");
       start();
     },
-    raw(raw: string) { if (raw && current()) input?.push({ raw }); },
-    key(key: string) { if (current()) input?.push({ key }); },
+    raw(raw: string) { if (raw && writable()) input?.push({ raw }); },
+    message(submit: () => Promise<boolean>) {
+      return writable() && input ? input.message(submit) : Promise.resolve(false);
+    },
+    key(key: string) { if (writable()) input?.push({ key }); },
     resize(grid: { cols: number; rows: number }) {
       if (!input || !current()) return;
       const id = generation;

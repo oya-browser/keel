@@ -60,12 +60,17 @@ function photo(a: Attached) {
     typeof a.name === "string" && a.mime === "image/jpeg";
 }
 
+function cursor(value: unknown) {
+  return value === undefined || (typeof value === "number" && Number.isSafeInteger(value) && value >= 0);
+}
+
 function message(q: Queued, i: number) {
   if (typeof q.id !== "string" || !ID.test(q.id) || typeof q.text !== "string" || "handed" in q ||
     !Array.isArray(q.attachments) || q.attachments.length > MAX_ATTACHMENTS || !q.attachments.every(photo) ||
     (!q.text.trim() && !q.attachments.length)) return false;
   if (q.failed !== undefined && typeof q.failed !== "boolean") return false;
   if (q.changed !== undefined && (q.changed !== true || !q.failed)) return false;
+  if (!cursor(q.steerAfter) || (q.steerAfter !== undefined && (i !== 0 || q.attachments.length || q.attempt))) return false;
   const a = q.attempt;
   return a === undefined || (i === 0 && typeof a.provider === "string" &&
     [a.wt, a.session, a.model, a.effort].every((s) => s === undefined || typeof s === "string"));
@@ -79,9 +84,9 @@ function decode(raw: string): Saved {
       rows.length > MAX_MESSAGES || !rows.every(message) || new Set(rows.map((q) => q.id)).size !== rows.length) throw Error();
   const receipts = record.receipts;
   if (receipts !== undefined && (!Array.isArray(receipts) || receipts.length > MAX_VISIBLE ||
-      !receipts.every((r) => typeof r.id === "string" && ID.test(r.id) && typeof r.text === "string" && !("terminal" in r)) ||
+      !receipts.every((r) => typeof r.id === "string" && ID.test(r.id) && typeof r.text === "string" && cursor(r.steerAfter) && !("terminal" in r)) ||
       new Set([...rows, ...receipts].map((r) => r.id)).size !== rows.length + receipts.length)) throw Error();
-  return { target: record.target, receipts, queued: rows.map((q) => q.attempt ? { ...q, failed: true } : q) };
+  return { target: record.target, receipts, queued: rows.map((q) => q.attempt || q.steerAfter !== undefined ? { ...q, failed: true } : q) };
 }
 
 /** One snapshot per lane. Compare the last read value so a stale tab cannot resurrect
@@ -112,7 +117,9 @@ export class LaneStorage {
     if (this.storage === undefined) return true; // The in-memory demo.
     try {
       if (!this.storage || this.storage.getItem(this.key) !== this.previous) return false;
-      const raw = snapshot.queued.length || snapshot.receipts?.length ? JSON.stringify({ version: VERSION, ...snapshot }) : null;
+      // Older tabs only understand "failed" and would drain a pending steer as a new turn.
+      const queued = snapshot.queued.map((q) => q.steerAfter === undefined ? q : { ...q, failed: true });
+      const raw = queued.length || snapshot.receipts?.length ? JSON.stringify({ version: VERSION, ...snapshot, queued }) : null;
       if (raw && (raw.length > MAX_CHARS || !snapshot.queued.every(message))) return false;
       if (raw) this.storage.setItem(this.key, raw);
       else this.storage.removeItem(this.key);

@@ -266,12 +266,17 @@ session is gone; connect again and resume streams with `after=<last seq>`.
 
 ## The phone page
 
-The first client is a page, not an app: the relay serves it at `/pair`, so scanning the 4G QR
-with a phone's camera opens it with nothing to install. Its source is `relay/phone/`. It pairs,
-lists the open projects and their lanes, follows one chat lane's turn, sends a message, stops a
-turn, and answers permission and question cards. A terminal lane shows its turns and cards, and a
-message is typed into the computer's terminal for it (`/api/term/send`); a lane running outside
-the app is read-only. A question an agent asks in its own terminal rather
+The browser and native app share the screens in `relay/phone/`. The relay serves the browser
+page at `/pair`. The native app includes a copy and checks for signed updates at launch.
+Both show projects, conversations, permission requests and questions. Home’s Settings page
+offers reconnection, voice where supported and confirmed removal of the pairing. The native
+app also manages notifications and, where available, the 4G plan.
+
+A terminal lane accepts messages through `/api/term/send`. Its Photo button uploads selected
+pictures to the lane’s checkout through `/api/attach`. Send adds their paths and any caption
+to the current terminal line and submits it. A successful response confirms submission to the
+terminal. The program may still be processing it. Lanes running outside the app are read-only.
+A question an agent asks in its own terminal rather
 than through Keel's hook is answered there: the page says the lane is waiting when the daemon
 knows it (`terminal.attention`, which Codex reports), and Antigravity's own prompt does not
 report itself yet, so on the phone such a lane reads as working. It keeps the pairing in the browser's storage
@@ -285,12 +290,16 @@ A lane also has a live view of its terminal with a key bar (`/api/term/watch`), 
 changed files, diffs and recent commits (`/api/git/status`, `/api/git/diff`, `/api/git/log`).
 
 New and History live beside each project, including projects with no open lanes.
-Queued Chat messages survive a restart on the paired phone. Store confirmed Chat receipts
-separately until the corresponding prompt appears. Older drafts keyed only by lane require
+Send can add plain text to an active Chat turn via `/api/chat/control` with method `steer`.
+A refusal keeps the draft available to queue. An uncertain result waits for a matching
+`steer:*` user block in the journal and is never sent again automatically. During a turn,
+attachments, slash commands and messages following queued work use Queue.
+Queued Chat messages survive a restart on the paired phone. Confirmed Chat receipts remain
+separate until the corresponding prompt appears. Older drafts keyed only by lane require
 explicit recovery into an empty chat. A local terminal can receive keys before its first
 transcript. Terminal previews stay in memory and input is never retried automatically.
 
-Use the desktop for staging, committing, closing a lane, previews and settings. The HTTPS
+Use the desktop for staging, committing, closing a lane, previews and project settings. The HTTPS
 phone page cannot connect directly to a plain HTTP address. Use the app for local pairing.
 
 **What the encryption does and does not promise for the page.** The page seals everything in
@@ -312,7 +321,7 @@ trusts a website one signs in to.
 
 - **No TLS.** On Wi-Fi the token and everything else travel in clear text. Use Tailscale off a
   network you trust.
-- **No push.** The computer must be awake, and on Wi-Fi or Tailscale the phone must be able to
+- **The browser page has no push notifications.** The computer must be awake, and on Wi-Fi or Tailscale the phone must be able to
   reach its address.
 - **No discovery.** If the computer's address changes (a new Wi-Fi, a new DHCP lease), the phone
   must be paired again; the QR carries the address.

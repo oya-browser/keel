@@ -13,6 +13,7 @@
 # ~/.appstoreconnect/private_keys/AuthKey_<ASC_KEY_ID>.p8, where altool looks for it.
 set -eu
 cd "$(dirname "$0")/.."
+sh packaging/ios-sdk.sh
 
 : "${ASC_KEY_ID:?Set ASC_KEY_ID to the ID of the App Store Connect API key}"
 : "${ASC_ISSUER_ID:?Set ASC_ISSUER_ID to the App Store Connect issuer ID}"

@@ -16,24 +16,13 @@ const COMMITS = 5;
 /** The daemon cuts a diff at this many lines (`MAX_DIFF_LINES`); at the cut, the screen says so. */
 const CUT_AT = 3000;
 const SHORT_SHA = 7;
-const MS = 1000;
-const MINUTE = 60;
-const HOUR = 3600;
-const DAY = 86_400;
+import { ago } from "./ago";
+export { ago } from "./ago";
 
 /** A path of the lane's own checkout: `wt` names it when the lane has one of its own. */
 export function scoped(path: string, lane: Pick<LaneInfo, "wt">, more: Record<string, string> = {}): string {
   const query = new URLSearchParams({ ...(lane.wt ? { wt: lane.wt } : {}), ...more }).toString();
   return query ? `${path}?${query}` : path;
-}
-
-/** "2h ago", from seconds since the epoch. */
-export function ago(when: number, now = Date.now() / MS): string {
-  const seconds = Math.max(0, now - when);
-  if (seconds < MINUTE) return "just now";
-  if (seconds < HOUR) return `${Math.floor(seconds / MINUTE)}m ago`;
-  if (seconds < DAY) return `${Math.floor(seconds / HOUR)}h ago`;
-  return `${Math.floor(seconds / DAY)}d ago`;
 }
 
 /** The one letter git's two-column status comes to, and the word for it. */

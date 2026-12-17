@@ -21,6 +21,7 @@ import { sessionEnded } from "./activity";
 import { createLaneNames, restoredNaming, sessionForLane, type Naming } from "./lane-names";
 import { acceptedReceipt, backToComposer, composerAfterSend, submissionBlock, type FileReference } from "./chat-files";
 import { requestChatFocus } from "./chat-focus";
+import { supportsSteering } from "./chat-constants";
 import { carried } from "./branch-off";
 import { createReferenceActions } from "./reference-actions";
 import { createQuestionActions } from "./question-actions";
@@ -139,7 +140,7 @@ export type Agent = "claude" | "codex" | "antigravity" | "opencode";
 export { AGENT_NAME } from "./agent-marks";
 import { AGENT_NAME } from "./agent-marks";
 /** Agents whose chat turn is one process per send: words typed mid-turn can only queue, and Oya Factory's Settings has no sign-in for them. */
-export const oneShot = (agent?: Agent) => agent === "antigravity" || agent === "opencode";
+export const oneShot = (agent?: Agent) => !supportsSteering(agent ?? "claude");
 export const agentName = (agent?: Agent) => AGENT_NAME[agent ?? "claude"];
 
 export interface Attachment { path: string; name: string; mime?: string; preview?: string }

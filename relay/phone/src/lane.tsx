@@ -3,9 +3,11 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Card } from "./cards";
+import { Pictures, type Picture } from "./pictures";
+import { canSteer } from "./steer";
 import { shrink } from "./attach";
-import { Changes } from "./changes";
-import { emptyChat, laneState, readOnly, typed, waiting, type Attached, type Controller, type LaneInfo, type Open, type State } from "./controller";
+import { deferred } from "./deferred";
+import { emptyChat, laneState, readOnly, typed, waiting, type Controller, type LaneInfo, type Open, type State } from "./controller";
 import { STATE_WORD } from "./home";
 import { Icon, Mark, Spinner, type IconName } from "./icons";
 import { TurnView } from "./turn";
@@ -15,15 +17,14 @@ import { Waiting } from "./waiting";
 import { awaitingChecks } from "./previews";
 import { hasNewActivity, type LaneView } from "./fold";
 
+const Changes = deferred("Changes", () => import("./changes").then((m) => m.Changes));
+
 /** Turns drawn at first; the rest are behind "Show earlier". */
 const RECENT_TURNS = 30;
 /** How close to the bottom still counts as being at the bottom, in pixels. */
 const NEAR_BOTTOM = 80;
 /** What a developer says to an agent most often, offered above an empty field. */
 const PROMPTS = ["Continue", "Run the checks", "Summarise what changed", "Commit this"];
-/** A thumbnail's side in device pixels: 64pt at 3x. */
-const THUMB_PX = 192;
-
 /** What the empty field says, by the lane's state and the connection's. It names no agent:
  *  whether words can join a running turn is the computer's to say, and it says so if not. */
 function placeholder(state: ReturnType<typeof laneState>, online: boolean): string {
@@ -31,54 +32,16 @@ function placeholder(state: ReturnType<typeof laneState>, online: boolean): stri
   return state === "needs" ? "Answer the card above" : "Message";
 }
 
-/** The round button: Send when there is something to send, and Stop while a turn runs and there
- *  is not. With words and a turn running, Send queues them for when it ends. */
-function Go({ ready, running, open, online, send, stop }: { ready: boolean; running: boolean; open: Open; online: boolean; send(): void; stop(): void }) {
-  if (open.sending) return <button class="go send" disabled aria-label="Sending"><Spinner size={18} /></button>;
-  if (!online && open.canQueue) return <button class="go send queue" disabled={!ready} onClick={send}>Queue</button>;
-  if (running && !ready) return <button class="go stop" aria-label="Stop" disabled={!online} onClick={stop}><Icon name="stop" size={18} /></button>;
-  return <button class="go send" aria-label={running ? "Queue message" : "Send"} disabled={!online || !ready} onClick={send}><Icon name="up" size={18} /></button>;
-}
-
-/** A picture waiting to go with the next message: what the computer holds, and a preview of it. */
-type Picture = Attached & { bytes: Uint8Array };
-
-/** A picture's thumbnail, drawn on a canvas: the page's content policy takes no image that is
- *  not one of its own files, and a `blob:` preview is exactly that. */
-function Thumb({ bytes }: { bytes: Uint8Array }) {
-  const canvas = useRef<HTMLCanvasElement>(null);
-  useEffect(() => {
-    void createImageBitmap(new Blob([bytes as BlobPart])).then((picture) => {
-      const el = canvas.current;
-      if (!el) return picture.close();
-      // Cover the square, as `object-fit: cover` would.
-      const side = Math.min(picture.width, picture.height);
-      el.getContext("2d")?.drawImage(picture, (picture.width - side) / 2, (picture.height - side) / 2, side, side, 0, 0, el.width, el.height);
-      picture.close();
-    }, () => undefined);
-  }, [bytes]);
-  return <canvas ref={canvas} width={THUMB_PX} height={THUMB_PX} aria-hidden="true" />;
-}
-
-/** The pictures chosen for the next message, each removable before it is sent. */
-function Pictures({ pictures, adding, remove }: { pictures: Picture[]; adding: boolean; remove(path: string): void }) {
-  if (!pictures.length && !adding) return null;
-  return (
-    <ul class="pictures" aria-label="Attached pictures">
-      {pictures.map((picture) => (
-        <li key={picture.path}>
-          <Thumb bytes={picture.bytes} />
-          <button aria-label="Remove picture" onClick={() => remove(picture.path)}><Icon name="close" size={12} /></button>
-        </li>
-      ))}
-      {adding && <li class="adding" role="status" aria-label="Attaching picture"><Spinner size={18} /></li>}
-    </ul>
-  );
+/** Stop never replaces Send under the same finger after a quick second tap. */
+function Go({ ready, sending, queue, send }: { ready: boolean; sending: boolean; queue: boolean; send(): void }) {
+  return <button class="go send queue" disabled={!ready || sending} onPointerDown={(e) => e.preventDefault()} onClick={send}>
+    {sending ? "Sending…" : queue ? "Queue" : "Send"}
+  </button>;
 }
 
 /** The field, its pictures and its button. In a terminal lane the words are typed into the
  *  computer's terminal, and Stop is the key a person would press there. */
-function Composer({ open, app, online, chat, seed, check }: { check(): void; open: Open; app: Controller; online: boolean; chat: boolean; seed?: { words: string; n: number } }) {
+function Composer({ open, app, online, chat, seed, check, lane }: { lane?: LaneInfo; check(): void; open: Open; app: Controller; online: boolean; chat: boolean; seed?: { words: string; n: number } }) {
   const [text, setText] = useState(() => chat ? app.drafts.read(open.scope) : "");
   const [unsaved, setUnsaved] = useState(false);
   const [pictures, setPictures] = useState<Picture[]>([]);
@@ -86,8 +49,22 @@ function Composer({ open, app, online, chat, seed, check }: { check(): void; ope
   const [refused, setRefused] = useState("");
   const box = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
+  const submitting = useRef(false);
+  // A reopened composer can still show the draft of a request started on the previous visit.
+  const resumedSend = useRef(chat && open.sending);
+  useEffect(() => {
+    if (open.sending || !resumedSend.current) return;
+    resumedSend.current = false;
+    setText(app.drafts.read(open.scope));
+  }, [open.sending]);
+  const [declined, decline] = useState("");
+  const immediate = online && chat && declined !== text && canSteer(open, lane, text, pictures.length);
+  const composed = !!text.trim() || pictures.length > 0;
+  const deferred = chat && (!online || !!open.queued.length || (composed && open.view.running && !immediate));
   const write = (next: string) => {
     setText(next);
+    decline("");
+    setRefused("");
     if (chat) setUnsaved(!app.drafts.write(open.scope, next));
   };
   const mic = useMic(() => text, write);
@@ -104,17 +81,37 @@ function Composer({ open, app, online, chat, seed, check }: { check(): void; ope
     box.current?.focus();
   }, [seed?.n]);
   const send = async () => {
+    if (submitting.current || !ready || !box.current || box.current.value !== text) return;
+    submitting.current = true;
     mic.abort();
     hush();
     unlock();
+    setRefused("");
     const files = pictures.map(({ path, name, mime }) => ({ path, name, mime }));
-    // A saved Chat row owns its text, including a request that might still be in flight.
-    // Terminal input has no such receipt and must wait for the terminal itself.
-    const sent = chat ? app.queue(text, files) : await app.send(text, files);
-    if (!sent || !box.current) return box.current?.focus();
-    setPictures([]);
-    if (box.current.value === text) write("");
-    box.current.focus();
+    try {
+      if (immediate) {
+        const result = await app.steer(text);
+        if (result === "declined") return decline(text);
+        if (result === "blocked") return setRefused("Chat changed. Check your message and try again.");
+      } else {
+        const sent = chat ? app.queue(text, files) : await app.send(text, files);
+        if (!sent) {
+          const current = app.store.get().open;
+          if (!current?.failed && !current?.storageFailed && !current?.previews?.some((p) => p.unconfirmed))
+            setRefused("Couldn’t send. Check the connection and try again.");
+          return;
+        }
+      }
+      if (!box.current) return;
+      setPictures([]);
+      if (box.current.value === text) {
+        if (immediate) setText("");
+        else write("");
+      }
+    } finally {
+      submitting.current = false;
+      box.current?.focus();
+    }
   };
   const add = async (file: File | undefined) => {
     if (!file) return;
@@ -125,6 +122,7 @@ function Composer({ open, app, online, chat, seed, check }: { check(): void; ope
       if (!box.current || app.store.get().open?.scope !== open.scope) return;
       const kept = await app.attach(bytes, "photo.jpg");
       if (kept) setPictures((now) => [...now, { ...kept, bytes }]);
+      else if (box.current && !app.store.get().open?.failed) setRefused("Picture didn’t upload. Check the connection and try again.");
     } catch {
       setRefused("That file could not be read as a picture.");
     } finally {
@@ -132,7 +130,7 @@ function Composer({ open, app, online, chat, seed, check }: { check(): void; ope
     }
   };
   const full = awaitingChecks(open.previews);
-  const ready = !adding && !full && (online || !pictures.length) && (!!text.trim() || pictures.length > 0);
+  const ready = !open.sending && !adding && !full && (online || (open.canQueue === true && !pictures.length)) && composed;
   const failure = full ? "Check the terminal and dismiss a command before sending more." :
     open.failed ?? open.previews?.find((m) => m.unconfirmed)?.unconfirmed;
   return (
@@ -152,6 +150,8 @@ function Composer({ open, app, online, chat, seed, check }: { check(): void; ope
           }}>Restore</button>
         </div>
       )}
+      {declined && <p class="queue-note" role="status">Couldn’t join this turn. {open.view.running ? "Queue it for the next one." : "Send as a new message."}</p>}
+      {online && deferred && ready && !declined && <p class="queue-note">{open.queued.length ? "Follows earlier messages." : "Sends when this turn finishes."}</p>}
       <Speaking />
       <MicNote mic={mic} />
       <Waiting open={open} app={app} online={online} chat={chat} />
@@ -163,8 +163,10 @@ function Composer({ open, app, online, chat, seed, check }: { check(): void; ope
         </div>
       )}
       <Pictures pictures={pictures} adding={adding} remove={(path) => setPictures((now) => now.filter((p) => p.path !== path))} />
+      {!online && !open.canQueue && composed && <p class="queue-note" role="status">Reconnect to send this message.</p>}
       {!online && open.canQueue && <p class="queue-note">{pictures.length ? "Reconnect to send pictures." : "Sends when this lane is open and connected."}</p>}
       <div class="compose-row">
+        {open.view.running && <button class="attach halt" aria-label="Stop" disabled={!online || open.sending} onClick={() => void app.stop()}><Icon name="stop" size={16} /></button>}
         <button class="attach" aria-label="Attach a picture" disabled={!online || adding || open.sending} onClick={() => picker.current?.click()}><Icon name="photo" size={22} /></button>
         <MicButton mic={mic} disabled={!online || open.sending} />
         <input ref={picker} class="sr" type="file" accept="image/*" tabIndex={-1} aria-hidden="true" onChange={(e) => { const input = e.target as HTMLInputElement; void add(input.files?.[0]); input.value = ""; }} />
@@ -178,7 +180,7 @@ function Composer({ open, app, online, chat, seed, check }: { check(): void; ope
             readOnly={open.sending}
             onInput={(e) => { if (mic.listening && (e as InputEvent).isTrusted) mic.abort(); write((e.target as HTMLTextAreaElement).value); }}
           />
-          <Go ready={ready} running={open.view.running} open={open} online={online} send={() => void send()} stop={() => void app.stop()} />
+          <Go ready={ready} sending={open.sending} queue={deferred} send={() => void send()} />
         </div>
       </div>
     </footer>
@@ -427,7 +429,7 @@ export function LaneScreen({ state, app, stopped }: { state: State; app: Control
       <div class="lane-foot" hidden={tab !== "chat"}>
         {behind && <button class="jump" onClick={toBottom}>New activity</button>}
         <Dock open={open} app={app} online={online} />
-        {watched ? <Watching open={open} lane={info} app={app} /> : <Composer key={open.scope + terminal} open={open} app={app} online={online} chat={!terminal} seed={seed} check={() => setTab("terminal")} />}
+        {watched ? <Watching open={open} lane={info} app={app} /> : <Composer lane={info} key={JSON.stringify([open.scope, terminal, info?.wt, info?.agent])} open={open} app={app} online={online} chat={!terminal} seed={seed} check={() => setTab("terminal")} />}
       </div>
       <Tabs tabs={tabs} tab={tab} choose={setTab} />
     </main>

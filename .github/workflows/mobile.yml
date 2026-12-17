@@ -19,23 +19,16 @@ permissions:
 
 jobs:
   ios:
-    # macos-15-intel, as release.yml uses: arm64 macOS runners (macos-26, then macos-15) went
-    # unassigned for 15 minutes for lack of capacity. Its default Xcode is 16, which Apple refuses
-    # (ITMS-90725), so the step below picks the newest Xcode 26 the image carries. An Intel Mac
-    # cross-compiles for aarch64-apple-ios like any other.
-    runs-on: macos-15-intel
+    # This image selects a stable Xcode 27 by default. Check its device SDK before signing.
+    runs-on: xcode-27
     timeout-minutes: 60
     env:
       ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
       ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Xcode
-        run: |
-          xcode="$(ls -d /Applications/Xcode_26*.app | grep -v -i beta | sort -V | tail -1)"
-          test -n "$xcode" || { echo "no Xcode 26 on this runner"; ls -d /Applications/Xcode*; exit 1; }
-          sudo xcode-select -s "$xcode"
-          xcodebuild -version && xcrun --sdk iphoneos --show-sdk-version
+      - name: Verify the App Store SDK
+        run: sh packaging/ios-sdk.sh
 
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
         with:

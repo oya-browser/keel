@@ -11,7 +11,8 @@ export function watchViewport(win: Window, root: HTMLElement) {
   let keyboard: boolean | undefined;
   function fit() {
     frame = undefined;
-    if (!view) return;
+    // A magnified viewport shrinks without opening a keyboard or changing the terminal grid.
+    if (!view || view.scale !== 1) return;
     const height = Math.round(view.height);
     const open = win.innerHeight - height > KEYBOARD_PX;
     const shifted = view.offsetTop || win.scrollY;
@@ -19,7 +20,7 @@ export function watchViewport(win: Window, root: HTMLElement) {
     if (keyboard !== open) root.classList.toggle("kb", open);
     lastHeight = height;
     keyboard = open;
-    if (shifted && view.scale === 1) win.scrollTo(0, 0);
+    if (shifted) win.scrollTo(0, 0);
   }
   const schedule = () => { frame ??= win.requestAnimationFrame(fit); };
   fit();

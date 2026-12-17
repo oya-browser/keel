@@ -1,5 +1,6 @@
 // One ordered list per lane. Write the exact submission before POST so a lost response,
 // page reload or background suspension can never turn that request into a second turn.
+import { steerTurn, type SteerResult } from "./steer";
 import { Previews } from "./previews";
 import type { Api } from "./api";
 import type { Attached, LaneInfo, Open, Queued } from "./controller";
@@ -134,9 +135,45 @@ export class Outbox {
   /** Confirm only the head. A different destination is a new submission, never a reused ID. */
   retry(id: string, uuid: () => string) {
     const first = this.queued[0];
-    if (!first?.failed || first.id !== id || (first.changed && first.attachments.length)) return;
+    if (!first?.failed || first.steerAfter !== undefined || first.id !== id || (first.changed && first.attachments.length)) return;
     const next = { ...first, attempt: first.changed ? undefined : first.attempt, id: first.changed ? uuid() : id, changed: undefined, failed: false };
     this.update([next, ...this.queued.slice(1)]);
+  }
+
+  /** Consume one matching journal occurrence. Later identical sends must skip it on replay. */
+  steered(seq: number, text: string) {
+    const matches = (r: { steerAfter?: number; text: string }) =>
+      r.steerAfter !== undefined && seq > r.steerAfter && text.trim() === r.text.trim();
+    const prior = this.previews.rows.find(matches);
+    const first = this.queued[0];
+    if (prior) {
+      this.previews.shown(prior.id);
+      for (const row of this.previews.rows) if (matches(row)) row.steerAfter = seq;
+      if (first && matches(first)) first.steerAfter = seq;
+      this.update(this.queued, true);
+    } else if (first && !first.changed && matches(first)) {
+      this.failed = undefined;
+      this.update(this.queued.slice(1), true);
+      this.acknowledge?.();
+    }
+  }
+
+  /** Save the request before POST, but never let a lost steer fall into the normal sender. */
+  async steer(api: Api, open: Open, item: Queued, saved: () => void): Promise<SteerResult> {
+    const pending = { ...item, steerAfter: open.view.cursor };
+    if (this.queued.length || !this.update([pending])) return "blocked";
+    saved();
+    let echoed = false;
+    const observed = new Promise<SteerResult>((resolve) => {
+      this.acknowledge = () => { echoed = true; resolve("accepted"); };
+    });
+    const result = await Promise.race([observed, steerTurn(api, open, item.text)]);
+    this.acknowledge = undefined;
+    if (echoed) return "accepted";
+    if (this.queued[0] !== pending) return "uncertain";
+    if (result === "accepted") this.previews.accepted(pending);
+    this.update(result === "uncertain" ? [{ ...pending, failed: true }] : [], true);
+    return result;
   }
 
   /** Persist a prepared request before sending. On restart any attempted request requires

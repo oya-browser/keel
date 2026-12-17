@@ -1,34 +1,55 @@
-// The two pinned terminal buttons must work without viewport events and survive narrow screens.
+// A stationary key grid recognizes intentional taps and never turns a cancelled drag into a key.
 import type { VNode } from "preact";
 import { expect, test, vi } from "vitest";
-import { Keys } from "../src/keys";
+import { Keys, pressed } from "../src/keys";
 
-interface Button { children: string; disabled: boolean; onClick(): void }
+interface Button { children: unknown; "aria-label"?: string; disabled: boolean; onClick(e: object): void }
 
 function shortcuts(focused: boolean, disabled = false) {
   const keyboard = vi.fn();
   const press = vi.fn();
-  const toolbar = Keys({ press, keyboard, disabled, focused, ctrl: false, setCtrl() {} });
-  const buttons = (toolbar.props as { children: VNode<Button>[] }).children;
-  return { keyboard, press, toggle: buttons[0].props, enter: buttons.at(-1)!.props };
+  const photo = vi.fn();
+  const toolbar = Keys({ press, keyboard, photo, disabled, focused, ctrl: false, setCtrl() {}, more: false, expand() {} });
+  const controls = (toolbar.props as { children: VNode<Button>[] }).children;
+  const buttons = controls.filter(Boolean).map((b) => b.props);
+  return { keyboard, press, photo, buttons };
 }
+const click = () => ({ currentTarget: { dataset: {} }, detail: 1 } as unknown as MouseEvent);
 
-test("Keyboard and Done change focus and only Enter sends a key", () => {
+test("the six fixed keys keep Photo, Keyboard and Enter available without a swipe", () => {
   const first = shortcuts(false);
-  expect(first.toggle.children).toBe("Keyboard");
-  first.toggle.onClick();
+  expect(first.buttons).toHaveLength(6);
+  expect(first.buttons[1].children).toBeTruthy();
+  first.buttons[0].onClick(click());
+  expect(first.photo).toHaveBeenCalledOnce();
+  first.buttons[1].onClick(click());
   expect(first.keyboard).toHaveBeenCalledWith(true);
   expect(first.press).not.toHaveBeenCalled();
   const second = shortcuts(true);
-  expect(second.toggle.children).toBe("Done");
-  second.enter.onClick();
+  expect(second.buttons[1].children).toBe("Done");
+  second.buttons[5].onClick(click());
   expect(second.press.mock.calls).toEqual([["enter"]]);
-  second.toggle.onClick();
+  second.buttons[1].onClick(click());
   expect(second.keyboard).toHaveBeenCalledWith(false);
 });
 
-test("a disconnected terminal disables both pinned controls", () => {
-  const keys = shortcuts(false, true);
-  expect(keys.toggle.disabled).toBe(true);
-  expect(keys.enter.disabled).toBe(true);
+test("a disconnected terminal disables all keys", () => {
+  expect(shortcuts(false, true).buttons.every((b) => b.disabled)).toBe(true);
+});
+
+test("dragging vertically or canceling a press suppresses the resulting click", () => {
+  const act = vi.fn();
+  const events = pressed(act);
+  const tap = click();
+  const touch = (y: number) => ({ ...tap, preventDefault() {}, clientX: 12, clientY: y } as PointerEvent);
+  events.onPointerDown(touch(45));
+  events.onPointerMove(touch(20));
+  events.onClick(tap);
+  events.onPointerDown(touch(45));
+  events.onPointerCancel(touch(45));
+  events.onClick(tap);
+  expect(act).not.toHaveBeenCalled();
+  events.onPointerDown(touch(45));
+  events.onClick(tap);
+  expect(act).toHaveBeenCalledOnce();
 });
