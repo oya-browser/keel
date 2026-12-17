@@ -21,6 +21,8 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 const ep = { port: 12345, token: "fixture" };
 
 beforeEach(() => {
+  // Store changes schedule a phone publication. Its timer must not outlive this project's mocks.
+  vi.useFakeTimers();
   vi.resetModules(); vi.resetAllMocks();
   // `select` schedules job and dev-server reads that can fire after a test ends; they must settle.
   mocks.get.mockResolvedValue(undefined);
@@ -29,7 +31,11 @@ beforeEach(() => {
   vi.stubGlobal("localStorage", { getItem: (k: string) => saved.get(k) ?? null, setItem: (k: string, v: string) => saved.set(k, v), removeItem: (k: string) => saved.delete(k) });
   mocks.open.mockReturnValue({ close: vi.fn() });
 });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.clearAllTimers();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 
 const lane = (id: string, project: string) => ({ id, project, title: id, interface: "chat", agent: "claude", known: false, isolated: false, jobs: [], queued: [], conv: { turns: [] }, running: false, loaded: true, pending: [] }) as Lane;
 
@@ -145,5 +151,9 @@ describe("opening a folder", () => {
     expect(s.getState().starting).toBe("/ws/app");
     const lid = s.getState().newLane("/ws/app", false, "codex", "terminal");
     expect(s.getState().lanes[lid]).toMatchObject({ agent: "codex", interface: "terminal" });
+    vi.runOnlyPendingTimers();
+    expect(mocks.post).toHaveBeenCalledWith(ep, "/api/lanes", [
+      expect.objectContaining({ id: lid, agent: "codex", interface: "terminal" }),
+    ]);
   });
 });
