@@ -7,8 +7,8 @@ import { useEffect, useState } from "preact/hooks";
 import type { Controller, PlanInfo } from "./controller";
 import { AppTile, Spinner } from "./icons";
 
-/** The subscription in App Store Connect (`account/wrangler.jsonc`, APPLE_PRODUCT). */
-const PRODUCT = "ai.oya.factory.4g.monthly";
+import { PRODUCT } from "./sale";
+export { useOnSale } from "./sale";
 /** The account last heard from the computer, kept so the plan can be bought while 4G is paused. */
 const KEPT = "oya-factory.plan-account";
 
@@ -57,20 +57,10 @@ function usePrice(demo: boolean): string | undefined | null {
   return price;
 }
 
-/** Whether the App Store sells the plan to this phone. Until Apple approves the subscription it
- *  answers nothing, and a row offering a plan nobody can buy is worse than no row. A browser has
- *  no App Store at all, so it never offers one. */
-export function useOnSale(): boolean {
-  const [sold, setSold] = useState(false);
-  useEffect(() => {
-    invoke("plugin:oya|product", { id: PRODUCT }).then(() => setSold(true), () => undefined);
-  }, []);
-  return sold;
-}
-
 /** What the demo shows for the price: it has no App Store to ask, and buys nothing. */
 const DEMO_PRICE = "$24.99";
 
+/** Keep cancellation reachable after loading the native plan from Settings. */
 export function PlanScreen({ app, name, close, demo = false }: { app: Controller; name: string; close(): void; demo?: boolean }) {
   const info = usePlanInfo(app, demo);
   const asked = usePrice(demo);
@@ -111,7 +101,7 @@ export function PlanScreen({ app, name, close, demo = false }: { app: Controller
       <div class="pair-actions">
         {info && !on && <button class="wide primary" disabled={busy || !price} onClick={() => void buy()}>{phase === "buying" ? "Subscribing…" : "Subscribe"}</button>}
         <button class="link" disabled={busy} onClick={() => void restore()}>Restore Purchases</button>
-        <button class="link" onClick={close}>{on ? "Done" : "Not now"}</button>
+        <button class="link" onClick={close}>Back to Settings</button>
       </div>
     </main>
   );

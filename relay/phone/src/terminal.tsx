@@ -5,8 +5,10 @@ import { Terminal as Xterm } from "@xterm/xterm";
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { Controller, LaneInfo } from "./controller";
 import { Spinner } from "./icons";
+import { useStore } from "./store";
 import { terminalStream, type TerminalState } from "./terminal-stream";
-import { Keys } from "./keys";
+import { terminalGrid } from "./terminal-grid";
+import { TerminalTools } from "./terminal-tools";
 import { settle } from "./settle";
 import { drawAhead } from "./ahead";
 
@@ -16,15 +18,12 @@ const FONT_PX = 13;
 const SCROLLBACK = 2000;
 /** A changing size (the keyboard sliding up, a rotation) is sent once it has settled. */
 const SETTLE_MS = 150;
-/** Never asked for: a terminal too small to draw a prompt in. */
-const FEWEST = { cols: 20, rows: 6 };
+const RECEIPT_MS = 1600;
 const CTRL_MASK = 0x1f;
 /** The terminal's font: one every iPhone and Android has, so what is measured is what is drawn. */
 const FONT = "Menlo, ui-monospace, SFMono-Regular, monospace";
 /** Characters measured at once, to average out rounding. */
 const PROBE = 40;
-/** The frame's side padding in CSS pixels (`.term-frame`). */
-const FRAME_PAD = 12;
 /** The emulator writes its colours and cell sizes as `<style>` elements, which the page's
  *  content policy refuses. Their text is carried into a stylesheet built by script, which the
  *  policy allows, and kept in step as the emulator rewrites them. */
@@ -91,11 +90,11 @@ function drawnWidth(host: HTMLElement): number {
  *  inside the frame's padding, and one column short so the last one is never under the edge. */
 function gridFor(frame: HTMLElement, term: Xterm): { cols: number; rows: number } | undefined {
   const screen = frame.querySelector<HTMLElement>(".xterm-screen");
-  if (!screen?.offsetWidth || !screen.offsetHeight) return undefined;
+  const box = term.element?.getBoundingClientRect();
+  if (!box?.width || !box.height || !screen?.offsetWidth || !screen.offsetHeight) return undefined;
   const wide = Math.max(screen.offsetWidth / term.cols, drawnWidth(frame));
   const tall = screen.offsetHeight / term.rows;
-  const room = frame.clientWidth - FRAME_PAD * 2;
-  return { cols: Math.max(FEWEST.cols, Math.floor(room / wide) - 1), rows: Math.max(FEWEST.rows, Math.floor(frame.clientHeight / tall)) };
+  return terminalGrid(box, wide, tall);
 }
 
 /** The live terminal and its keyboard controls, attached only while this tab is visible. */
@@ -103,9 +102,16 @@ export default function TerminalPane({ app, lane, online }: { app: Controller; l
   const frame = useRef<HTMLDivElement>(null);
   const term = useRef<Xterm | undefined>(undefined);
   const ctrl = useRef(false);
+  const submitting = useStore(app.store, (s) => !!s.open?.sending);
+  const [ready, setReady] = useState(false);
   const [held, setHeld] = useState(false);
   const [state, setState] = useState<TerminalState>("opening");
   const [notice, report] = useState("");
+  useEffect(() => {
+    if (notice !== "Sent to terminal") return;
+    const timer = setTimeout(() => report(""), RECEIPT_MS);
+    return () => clearTimeout(timer);
+  }, [notice]);
   const [why, setWhy] = useState("");
   const feed = useRef<ReturnType<typeof terminalStream> | undefined>(undefined);
   const [keyboard, setKeyboard] = useState(false);
@@ -117,30 +123,7 @@ export default function TerminalPane({ app, lane, online }: { app: Controller; l
     const host = frame.current!;
     xterm.open(host);
     const unadopt = adoptStyles(frame.current!);
-    // A swipe is the mouse wheel when the program asked for the mouse. A full-screen agent
-    // turns mouse reporting on and scrolls its own history on the wheel, and xterm leaves
-    // touches alone while that is on: measured, one sets ?1000/1002/1003/1006 and ?1049, so a
-    // swipe scrolled nothing on a phone while the wheel scrolled it on the computer. Otherwise
-    // xterm's own touch scrolling moves through the scrollback, as before.
-    // Each row the finger travels is one wheel step, and the program's redraw is a round trip
-    // away, so the screen is moved with the finger at once and the redraw catches up behind it.
-    const ahead = drawAhead(xterm, frame.current!);
-    let swiped: number | undefined;
-    const swipeStart = (event: TouchEvent) => (swiped = event.touches[0]?.clientY);
-    const swipe = (event: TouchEvent) => {
-      const touch = event.touches[0];
-      if (!touch || swiped === undefined || xterm.modes.mouseTrackingMode === "none") return;
-      const moved = touch.clientY - swiped;
-      swiped = touch.clientY;
-      if (!moved) return;
-      event.preventDefault();
-      ahead.drag(moved);
-    };
-    const swipeEnd = () => ahead.release();
-    host.addEventListener("touchstart", swipeStart, { passive: true });
-    host.addEventListener("touchmove", swipe, { passive: false });
-    host.addEventListener("touchend", swipeEnd, { passive: true });
-    host.addEventListener("touchcancel", swipeEnd, { passive: true });
+    const ahead = drawAhead(xterm, host);
     const typing = xterm.onData((data) => {
       if (ctrl.current && /^[a-zA-Z]$/.test(data)) {
         arm(false);
@@ -177,10 +160,11 @@ export default function TerminalPane({ app, lane, online }: { app: Controller; l
     });
     const stream = terminalStream(app, lane.id, {
       status: report,
+      ready: setReady,
       state(next, reason) {
         setState(next);
         setWhy(reason ?? "");
-        xterm.options.disableStdin = next !== "live";
+        xterm.options.disableStdin = next !== "live" || !!app.store.get().open?.sending;
         if (next !== "live") {
           xterm.blur();
           setKeyboard(false);
@@ -201,7 +185,6 @@ export default function TerminalPane({ app, lane, online }: { app: Controller; l
         xterm.write(text, () => {
           if (disposed) return;
           shown.output();
-          ahead.redrawn();
         });
       },
     });
@@ -220,21 +203,21 @@ export default function TerminalPane({ app, lane, online }: { app: Controller; l
       sized?.disconnect();
       typing.dispose();
       unadopt();
-      host.removeEventListener("touchstart", swipeStart);
-      host.removeEventListener("touchmove", swipe);
-      host.removeEventListener("touchend", swipeEnd);
-      host.removeEventListener("touchcancel", swipeEnd);
-      ahead.stop();
+      ahead.dispose();
       xterm.dispose();
     };
   }, [app, lane.id]);
   useEffect(() => { feed.current?.restart(); }, [app, lane.id, online]);
   const live = state === "live" && online;
+  const writable = live && !submitting;
+  useEffect(() => {
+    if (term.current) term.current.options.disableStdin = !writable;
+  }, [writable]);
   // Some embedded views update activeElement without firing a focus event. Keep this
   // synchronous with the user gesture so iOS can open its software keyboard.
   const keyboardFocus = (show: boolean) => {
     const current = term.current;
-    if (!current || !live) return;
+    if (!current || !writable) return;
     if (show) current.focus();
     else current.blur();
     setKeyboard(document.activeElement === current.textarea);
@@ -250,8 +233,9 @@ export default function TerminalPane({ app, lane, online }: { app: Controller; l
       {state === "live" && !settled && <p class="connecting pad term-opening" role="status"><Spinner />Opening the terminal…</p>}
       {live && notice && <button class="term-status" aria-live="polite" onClick={() => report("")}>{notice}</button>}
       <div class={`term-frame${live ? "" : " dimmed"}${settled ? "" : " settling"}`} ref={frame} onClick={() => keyboardFocus(true)} />
-      <Keys press={(key) => feed.current?.key(key)} disabled={!live} ctrl={held} setCtrl={arm}
-        focused={keyboard} keyboard={keyboardFocus} />
+      <TerminalTools key={JSON.stringify([lane.id, lane.wt, lane.agent])}
+        app={app} lane={lane} stream={() => feed.current} live={writable} ready={ready} ctrl={held} setCtrl={arm}
+        focused={keyboard} keyboard={keyboardFocus} report={report} />
     </div>
   );
 }

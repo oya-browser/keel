@@ -28,6 +28,8 @@ export interface LaneView {
   accepted?: string;
   /** Receipt whose prompt has appeared in this journal. */
   shown?: string;
+  /** Only fresh user blocks from the active runtime can settle a steering request. */
+  steered?: string[];
   running: boolean;
   /** The journal up to now has been read. */
   loaded: boolean;
@@ -72,6 +74,8 @@ const RECORDS: { [event: string]: Apply | undefined } = {
     session: sessionOf(data.frames) ?? view.session,
   }),
   turn: (view, frames: Frame[]) => ({
+    steered: frames.flatMap((f) => f.op === "text" && f.kind === "you" && typeof f.step === "string" &&
+      f.step.startsWith("steer:") && typeof f.append === "string" ? [f.append] : []),
     conv: applyFrames(view.conv, withoutSession(frames)), session: sessionOf(frames) ?? view.session,
     shown: view.running && frames.some((f) => f.op === "open" && f.prompt != null) ? view.accepted : view.shown,
   }),
@@ -95,7 +99,7 @@ export function fold(view: LaneView, event: ServerEvent): LaneView {
   // A journal read from its start replaces whatever was drawn.
   const base = view.cursor === 0 ? { ...view, conv: EMPTY.conv } : view;
   const apply = RECORDS[record.event];
-  return { ...base, ...apply?.(base, record.data as never), cursor: record.seq };
+  return { ...base, steered: undefined, ...apply?.(base, record.data as never), cursor: record.seq };
 }
 
 const lastOpen = (conv: Conversation) => {

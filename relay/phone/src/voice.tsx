@@ -68,7 +68,7 @@ export function Speaking() {
   );
 }
 
-/** Home's "This phone" group: the read-aloud switch, where the phone can speak. */
+/** The "This phone" group in Settings: the read-aloud switch, where the phone can speak. */
 export function ThisPhone() {
   const { on } = useReadAloud();
   if (!canSpeak()) return null;

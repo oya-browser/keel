@@ -33,3 +33,24 @@ test("a terminal submission with an image requires its own file note, even on a 
   sent.transcript(followed(started, { event: "turn", data: JSON.stringify([prompt("second", path)]) }));
   expect(sent.rows).toEqual([]);
 });
+
+test.each(["", "this one"])("a picture with caption '%s' appends to an existing terminal line", (text) => {
+  const sent = new Previews();
+  const path = ".keel/attachments/42-photo.jpg";
+  sent.typing({ id: "send", text, attachments: [{ path, name: "photo.jpg", mime: "image/jpeg" }] }, EMPTY);
+  sent.settle("send", "Unconfirmed");
+  let view = { ...EMPTY, loaded: true };
+  const echo = (turn: string, caption: string, file: string) => {
+    const prompt = "please review " + caption + " Attached files in this checkout (read them): " + file;
+    view = followed(view, { event: "turn", data: JSON.stringify([{ turn, op: "open", prompt }]) });
+    sent.transcript(view);
+  };
+  echo("wrong path", text, path + ".other");
+  expect(sent.rows).toHaveLength(1);
+  if (text) {
+    echo("wrong caption", "other", path);
+    expect(sent.rows).toHaveLength(1);
+  }
+  echo("right", text, path);
+  expect(sent.rows).toEqual([]);
+});

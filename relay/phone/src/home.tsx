@@ -4,7 +4,7 @@ import type { ComponentChildren } from "preact";
 import { useState } from "preact/hooks";
 import { SessionActions } from "./session-picker";
 import { laneLink } from "./sessions";
-import { ago } from "./changes";
+import { ago } from "./ago";
 import { closedBecause, laneState, readOnly, type Controller, type LaneInfo, type Project, type State } from "./controller";
 import { Icon, Mark, OyaMark, Spinner, type IconName } from "./icons";
 
@@ -58,11 +58,10 @@ function LaneRow({ project, lane }: { project: Project; lane: LaneInfo }) {
         <Mark mark={lane.mark} />
         <span class="row-text">
           <span class="row-title">{title}</span>
-          <span class="row-sub">{line(lane, state)}</span>
+          <span class="row-sub">{lane.runs && `${lane.runs} · `}{line(lane, state)}</span>
           {lane.delivery && <span class="lane-delivery">{lane.delivery}</span>}
         </span>
-        {/* A light for what is live; a chevron for a lane at rest, which says it opens. */}
-        {state !== "idle" ? <span class={`pulse ${state}`} aria-hidden="true" /> : <Icon class="chevron" name="forward" size={16} />}
+        <Icon class="chevron" name="forward" size={16} />
       </a>
     </li>
   );
@@ -128,22 +127,27 @@ function nextWaiting(projects: Project[]): string | undefined {
   return undefined;
 }
 
-/** `top` is said under the title (a connection that stopped); `notice` after the lanes (the
- *  app's offer of notifications), where it does not stand between the person and their lanes. */
-export function HomeScreen({ app, state, top, notice, retry }: { app: Controller; state: State; top?: ComponentChildren; notice?: ComponentChildren; retry(): void }) {
+/** Keep the filter and native scroll position while Settings or the plan is in front. */
+export function HomeScreen({ app, state, top, notice, retry, hidden }: {
+  app: Controller; state: State; top?: ComponentChildren; notice?: ComponentChildren; retry(): void; hidden?: boolean;
+}) {
   const { projects, name } = state;
   const away = state.status.kind === "reconnecting";
   const [only, setOnly] = useState(false);
   const waiting = projects ? counts(projects).needs : 0;
   const next = projects && nextWaiting(projects);
   return (
-    <main class={`home${away ? " away" : ""}`}>
+    <main class={`home${away ? " away" : ""}`} hidden={hidden}>
+      <div class="home-nav glass">
+        <p class="brand"><OyaMark size={28} />Oya Factory</p>
+        <a href="#settings" class="settings-link"><Icon name="adjust" size={18} />Settings</a>
+      </div>
       <header class="home-head">
-        <p class="brand"><OyaMark size={22} />Oya Factory</p>
+        {notice}
         {away ? (
           <p class="eyebrow away" role="status"><span class="dot" />Reconnecting… <button class="link" onClick={retry}>Try now</button></p>
         ) : (
-          <p class="eyebrow"><span class="dot" />{name}</p>
+          <p class="eyebrow"><span class="dot" />{name} · {state.status.kind === "online" ? "Connected" : "Offline"}</p>
         )}
         <h1 tabIndex={-1}>{projects && projects.length > 0 ? headline(projects) : "Lanes"}</h1>
         {projects && projects.length > 0 && summary(projects) && <p class="summary">{summary(projects)}</p>}
@@ -160,7 +164,6 @@ export function HomeScreen({ app, state, top, notice, retry }: { app: Controller
         )}
         {only && waiting === 0 && <p class="dim pad">Nothing is waiting on you.</p>}
         {projects && ranked(projects).map((project) => <ProjectGroup app={app} key={project.id} project={project} only={only} />)}
-        {!only && notice}
       </div>
       {projects && projects.length > 0 && (
         <nav class="dock-bar glass" aria-label="Lanes">

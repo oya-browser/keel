@@ -92,3 +92,14 @@ test("a draft with only a lane ID requires explicit recovery into an empty match
   expect(storage.getItem("oya-factory.draft.lane")).toBeNull();
   expect(drafts.legacy(scope)).toBe(false);
 });
+
+test("a version-one client cannot drain a pending steer as a fresh turn", () => {
+  const storage = new PhoneStorage();
+  const disk = new LaneStorage(storage, key(), () => true);
+  const pending = { ...snapshot.queued[0], steerAfter: 0 };
+  expect(disk.write({ ...snapshot, queued: [pending] })).toBe(true);
+  const saved = JSON.parse(storage.getItem(storage.key(0)!)!);
+  expect(saved.version).toBe(1);
+  expect(saved.queued[0]).toMatchObject({ id: "one", failed: true });
+  expect(pending.failed).toBeUndefined();
+});

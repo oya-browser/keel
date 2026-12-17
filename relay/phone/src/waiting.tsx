@@ -6,7 +6,7 @@ import { Icon } from "./icons";
 function label(item: Queued, first: boolean, sending: boolean) {
   if (item.changed) return "Lane changed";
   if (item.failed) return "Unconfirmed";
-  return first ? sending ? "Sending" : "Next" : "Then";
+  return first && sending ? "Sending" : "Queued";
 }
 
 /** Confirm removal in the same row so identical messages and their order stay visible. */
@@ -19,6 +19,8 @@ export function Waiting({ open, app, online, chat }: { open: Open; app: Controll
     <>
       {!chat && open.queued.length > 0 && <p class="failure" role="status">Switch this lane back to Chat on the computer to retry queued messages.</p>}
       {chat && changed && <p class="queue-note" role="status">This lane changed. {reattach ? "Remove the message and attach the pictures again." : "Check the destination before retrying."}</p>}
+      {open.queued[0]?.failed && open.queued[0]?.steerAfter !== undefined &&
+        <p class="queue-note" role="alert">Check the conversation. This message won’t be sent again automatically.</p>}
       <ul class="queued" aria-label="Queued messages">
         {open.previews?.map((m) => (
           <li key={m.id} role="status">
@@ -38,7 +40,7 @@ export function Waiting({ open, app, online, chat }: { open: Open; app: Controll
               </>
             ) : (
               <>
-                {i === 0 && m.failed && chat && !reattach && <button class="link" disabled={!online || !open.canRetry || open.sending} onClick={() => app.retryQueued(m.id)}>Retry</button>}
+                {i === 0 && m.failed && m.steerAfter === undefined && chat && !reattach && <button class="link" disabled={!online || !open.canRetry || open.sending} onClick={() => app.retryQueued(m.id)}>Retry</button>}
                 <button disabled={open.sending} aria-label="Remove from the queue" onClick={() => remove(m.id)}><Icon name="close" size={12} /></button>
               </>
             )}

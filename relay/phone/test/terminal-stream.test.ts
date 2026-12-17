@@ -13,7 +13,7 @@ function setup() {
   const stop = vi.fn();
   const watch = vi.fn<Controller["watch"]>(() => stop);
   const term = vi.fn<Controller["term"]>(async () => true);
-  const screen = { state: vi.fn(), output: vi.fn(), size: vi.fn(), reset: vi.fn() };
+  const screen = { state: vi.fn(), output: vi.fn(), size: vi.fn(), reset: vi.fn(), status: vi.fn(), ready: vi.fn() };
   const stream = terminalStream({ store, watch, term }, "one", screen);
   stream.restart();
   return { stream, store, watch, screen, term, stop };
@@ -88,4 +88,57 @@ test("repeated size then EOF cannot cause an endless reconnect loop", async () =
   expect(watch).toHaveBeenCalledTimes(4);
   stream.restart(true);
   expect(watch).toHaveBeenCalledTimes(5);
+});
+
+test("photo submission requires this lane’s live writer and cannot race a second tap", async () => {
+  const { stream, store, watch } = setup();
+  const send = vi.fn(async () => true);
+  expect(await stream.message(send)).toBe(false);
+  watch.mock.calls[0][1](size);
+  const first = stream.message(send);
+  expect(await stream.message(send)).toBe(false);
+  expect(await first).toBe(true);
+  store.set({ open: { scope: "b" } as State["open"] });
+  expect(await stream.message(send)).toBe(false);
+  stream.close();
+  expect(send).toHaveBeenCalledOnce();
+});
+
+test("the lane lock survives replacing the input writer during submission", async () => {
+  const { store, watch, stream, term } = setup();
+  watch.mock.calls[0][1](size);
+  store.set({ open: { ...store.get().open!, sending: true } });
+  stream.restart();
+  watch.mock.calls[1][1](size);
+  stream.raw("x");
+  stream.key("enter");
+  const submit = vi.fn(async () => true);
+  expect(await stream.message(submit)).toBe(false);
+  expect(submit).not.toHaveBeenCalled();
+  expect(term).not.toHaveBeenCalled();
+  store.set({ open: { ...store.get().open!, sending: false } });
+  stream.key("left");
+  expect(term.mock.calls).toEqual([[{ key: "left" }]]);
+});
+
+test("a delayed key blocks a replacement writer and warns before discarding unsent text", async () => {
+  const { stream, watch, term, screen } = setup();
+  const order: string[] = [];
+  term.mockImplementationOnce(() => new Promise((resolve) => setTimeout(() => {
+    order.push("a");
+    resolve(true);
+  }, 70)));
+  const photo = vi.fn(async () => { order.push("photo"); return true; });
+  watch.mock.calls[0][1](size);
+  stream.raw("a");
+  stream.raw("b");
+  stream.restart();
+  expect(screen.status).toHaveBeenCalledWith(expect.stringContaining("unconfirmed"));
+  expect(screen.ready).toHaveBeenLastCalledWith(false);
+  expect(await stream.message(photo)).toBe(false);
+  await vi.advanceTimersByTimeAsync(70);
+  watch.mock.calls[1][1](size);
+  expect(await stream.message(photo)).toBe(true);
+  expect(order).toEqual(["a", "photo"]);
+  expect(term).toHaveBeenCalledOnce();
 });

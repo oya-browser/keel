@@ -79,3 +79,42 @@ test("a slow Enter acknowledges delivery without ever displaying the raw input",
   expect(status.mock.calls).toEqual([["Sending…"], ["Enter sent"], [""]]);
   expect(queue.sending).toBe(false);
 });
+
+test("a long delayed swipe has one outstanding report and at most one pending batch", async () => {
+  const { type, sent } = setup();
+  for (let n = 0; n < 200; n++) type(WHEEL);
+  await vi.runAllTimersAsync();
+  expect(sent.map((s) => s.data)).toEqual([WHEEL, WHEEL.repeat(2)]);
+});
+
+test("the first reversed step replaces stale scroll motion", async () => {
+  const { type, sent } = setup();
+  for (let n = 0; n < 25; n++) type(WHEEL);
+  const forward = WHEEL.replace("<64", "<65");
+  type(forward);
+  await vi.runAllTimersAsync();
+  expect(sent.map((s) => s.data)).toEqual([WHEEL, forward]);
+});
+
+test("Enter stays a separate keystroke after a buffered burst of typing", async () => {
+  const { type, sent } = setup();
+  for (const c of "text\r") type(c);
+  await vi.runAllTimersAsync();
+  expect(sent.map((s) => s.data)).toEqual(["t", "ext", "\r"]);
+  expect(sent[2].at).toBeGreaterThanOrEqual(sent[1].at + RTT + 80);
+});
+
+test("photo submission cannot pass earlier typing or send twice during the Enter gap", async () => {
+  const { type, queue, sent } = setup();
+  const submit = vi.fn(() => new Promise<boolean>((done) => setTimeout(() => done(true), 80)));
+  type("a");
+  expect(await queue.message(submit)).toBe(false);
+  await vi.advanceTimersByTimeAsync(RTT);
+  const first = queue.message(submit);
+  queue.push({ key: "enter" });
+  expect(await queue.message(submit)).toBe(false);
+  await vi.runAllTimersAsync();
+  expect(await first).toBe(true);
+  expect(submit).toHaveBeenCalledOnce();
+  expect(sent.map((s) => s.data)).toEqual(["a"]);
+});

@@ -23,6 +23,7 @@ interface Options {
   draw(view: LaneView, state: ReadState): void;
   accepted(id: string): void;
   shown(id: string): void;
+  steered?(seq: number, text: string): void;
 }
 
 function journal(lane: LaneInfo, view: LaneView) {
@@ -77,7 +78,9 @@ export function readLane(api: Api, options: Options) {
     else {
       const before = view.accepted;
       const shown = view.shown;
+      const cursor = view.cursor;
       view = fold(view, event);
+      if (view.cursor > cursor) for (const text of view.steered ?? []) options.steered?.(view.cursor, text);
       if (view.accepted && view.accepted !== before) options.accepted(view.accepted);
       if (view.shown && view.shown !== shown) options.shown(view.shown);
     }
@@ -88,7 +91,7 @@ export function readLane(api: Api, options: Options) {
     // The live grid and input use their own watch. Never tail an unassigned session.
     const ready = () => options.draw({ ...view, loaded: true }, "live");
     ready();
-    return { waitingForTranscript: true, restart: ready, dismiss(_id: string) {}, earlier() {}, close() {} };
+    return { get current() { return view; }, waitingForTranscript: true, restart: ready, dismiss(_id: string) {}, earlier() {}, close() {} };
   }
   const reader = follow(api, {
     path, ready, each,
@@ -98,6 +101,8 @@ export function readLane(api: Api, options: Options) {
     },
   });
   return {
+    // A Send can arrive between folding a record and the next paint.
+    get current() { return view; },
     waitingForTranscript: false,
     restart() {
       state = view.loaded ? "reconnecting" : "opening";

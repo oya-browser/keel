@@ -7,7 +7,7 @@ import { promptWords, type Turn } from "../../../desktop/src/reduce";
 export const MAX_VISIBLE = 8;
 
 /** Only a confirmed Chat can be restored. Never restore attachments or execution options. */
-export interface Receipt { id: string; text: string }
+export interface Receipt { id: string; text: string; steerAfter?: number }
 
 /** A terminal preview can be in flight and may have file names in the PTY's echo. */
 export interface Preview extends Receipt { terminal: boolean; sending: boolean; paths?: string[]; unconfirmed?: string }
@@ -21,8 +21,11 @@ function matches(row: Preview, text: string) {
   const words = promptWords(text);
   if (!row.paths?.length) return words === promptWords(row.text);
   const note = "Attached files in this checkout (read them):";
-  const [plain] = text.split(note);
-  return row.paths.every((path) => text.includes(path)) && plain.trim() === row.text.trim();
+  const mark = text.lastIndexOf(note);
+  if (mark < 0 || !text.slice(0, mark).trimEnd().endsWith(row.text.trim())) return false;
+  // Photos append to any existing line. The ordered upload paths uniquely identify this send.
+  const files = text.slice(mark + note.length).trim().split(/\s+/);
+  return files.length === row.paths.length && row.paths.every((path, i) => files[i] === path);
 }
 
 // Both live transcripts carry messages typed mid-turn as individual user blocks.
@@ -44,18 +47,18 @@ export class Previews {
 
   /** Restore receipts without giving them a path into the sender. */
   constructor(saved: Receipt[] = []) {
-    this.rows = saved.map(({ id, text }) => ({ id, text, terminal: false, sending: false }));
+    this.rows = saved.map(({ id, text, steerAfter }) => ({ id, text, steerAfter, terminal: false, sending: false }));
   }
 
   /** Chat receipts and pending sends share an atomic write, with separate lists. */
   receipts() {
-    return this.rows.filter((r) => !r.terminal).map(({ id, text }) => ({ id, text }));
+    return this.rows.filter((r) => !r.terminal).map(({ id, text, steerAfter }) => ({ id, text, steerAfter }));
   }
 
   /** The receipt can arrive via HTTP or the journal, in either order. */
   accepted(item: Queued) {
     if (!item.changed && !this.rows.some((r) => r.id === item.id)) {
-      this.add({ id: item.id, text: item.text || "See the attached picture.", terminal: false, sending: false });
+      this.add({ id: item.id, steerAfter: item.steerAfter, text: item.text || "See the attached picture.", terminal: false, sending: false });
     }
   }
 

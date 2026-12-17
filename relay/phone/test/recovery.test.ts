@@ -19,7 +19,7 @@ function fixture(storage?: Storage, deviceId = "phone", token = "fixture") {
   const posts: Write[] = [];
   const requests: string[] = [];
   const reads: { path: string; signal: AbortSignal }[] = [];
-  const lanes = [{ id: "main", agent: "agent-a", interface: "chat" }, { id: "other", agent: "agent-b", interface: "chat" }];
+  const lanes = [{ id: "main", agent: "codex", interface: "chat" }, { id: "other", agent: "agent-b", interface: "chat" }];
   let journal: ReadableStreamDefaultController<Uint8Array>;
   let events: ReadableStreamDefaultController<Uint8Array>;
   let uuid = 0;
@@ -32,6 +32,9 @@ function fixture(storage?: Storage, deviceId = "phone", token = "fixture") {
     failListing: false,
     stallRead: false,
     stallSend: false,
+    upload: vi.fn<() => Promise<Response>>(),
+    terminal: vi.fn<() => Promise<Response>>(),
+    control: vi.fn<(signal: AbortSignal, body: unknown) => Promise<Response>>(),
     answer: async (_signal: AbortSignal) => Response.json({ ok: true }),
   };
   const ask: typeof fetch = async (input, init) => {
@@ -56,10 +59,13 @@ function fixture(storage?: Storage, deviceId = "phone", token = "fixture") {
     if (path.includes("/approve/open?")) return desk.readCards(signal) ?? Response.json(desk.cards);
     if (path.includes("/approve/open")) return Response.json(desk.cards);
     if (path.endsWith("/answer")) return desk.answer(signal);
+    if (path.includes("/api/attach?")) return desk.upload();
+    if (path.endsWith("/chat/control")) return desk.control(signal, JSON.parse(new TextDecoder().decode(init!.body as Uint8Array)));
     if (path.endsWith("/send")) {
       const sent = JSON.parse(new TextDecoder().decode(init!.body as Uint8Array));
       posts.push(sent);
       if (desk.stallSend) return stalled(signal);
+      if (path.endsWith("/term/send")) return desk.terminal() ?? Response.json({ ok: true });
       return Response.json({ id: sent.id, running: true });
     }
     return Response.json([]);
@@ -812,4 +818,293 @@ test.each(["storage", "wake", "browser", "keys", "answer"])("a second tab changi
   expect(first.requests.length).toBe(before);
   expect(app.checkPairing()).toBe(true);
   tab.close();
+});
+
+const steerEcho = (text: string, id = 1) => [{ turn: null, op: "text", step: "steer:" + id, kind: "you", append: text }];
+
+test.each(["claude", "codex"])("%s receives a live correction once, before HTTP confirms it", async (agent) => {
+  const { open, lanes, desk, record, state, posts } = fixture();
+  lanes[0].agent = agent;
+  desk.control.mockImplementation(stalled);
+  await open(true);
+  const first = app.steer("correct me");
+  expect(await app.steer("correct me")).toBe("blocked");
+  expect(desk.control.mock.calls[0][1]).toEqual({ lane: "main", method: "steer", prompt: "correct me" });
+  record(1, "turn", steerEcho("correct me"));
+  await vi.advanceTimersByTimeAsync(21);
+  expect(await first).toBe("accepted");
+  expect(state().queued).toEqual([]);
+  expect(state().sending).toBe(false);
+  expect(desk.control).toHaveBeenCalledTimes(1);
+  expect(posts).toEqual([]);
+});
+
+test.each([404, 200])("an explicit decline (%s) leaves the fallback send up to the person", async (status) => {
+  const { open, desk, state, posts, record } = fixture();
+  desk.control.mockResolvedValue(Response.json({ ok: false }, { status }));
+  await open(true);
+  expect(await app.steer("no")).toBe("declined");
+  record(1, "idle");
+  await vi.advanceTimersByTimeAsync(21);
+  expect(state().queued).toEqual([]);
+  expect(posts).toEqual([]);
+});
+
+test.each([502, 0])("a missing steering reply (%s) survives restart and idle without ever scheduling Chat", async (status) => {
+  const storage = new PhoneStorage();
+  const one = fixture(storage);
+  one.desk.control.mockImplementation(status ? async () => Response.json({}, { status }) : stalled);
+  await one.open(true);
+  const sent = app.steer("lost");
+  await vi.advanceTimersByTimeAsync(10_001);
+  expect(await sent).toBe("uncertain");
+  app.close();
+  const two = fixture(storage);
+  await two.open();
+  const row = two.state().queued[0];
+  expect(row).toMatchObject({ text: "lost", failed: true });
+  app.retryQueued(row.id);
+  two.record(1, "idle");
+  await vi.advanceTimersByTimeAsync(21);
+  expect(two.posts).toEqual([]);
+  two.record(2, "turn", steerEcho("lost"));
+  await vi.advanceTimersByTimeAsync(21);
+  expect(two.state().queued).toEqual([]);
+  expect(two.desk.control).not.toHaveBeenCalled();
+});
+
+test("one late steering echo matches one identical receipt across a reload", async () => {
+  const storage = new PhoneStorage();
+  const one = fixture(storage);
+  one.desk.control.mockImplementation(async () => Response.json({ ok: true }));
+  await one.open(true);
+  await app.steer("go");
+  await app.steer("go");
+  expect(one.state().previews).toHaveLength(2);
+  one.record(1, "turn", steerEcho("go"));
+  await vi.advanceTimersByTimeAsync(21);
+  expect(one.state().previews).toHaveLength(1);
+  app.close();
+  const two = fixture(storage);
+  await two.open(true);
+  two.record(1, "turn", steerEcho("go"));
+  await vi.advanceTimersByTimeAsync(21);
+  expect(two.state().previews).toHaveLength(1);
+  two.record(2, "turn", steerEcho("go", 2));
+  await vi.advanceTimersByTimeAsync(21);
+  expect(two.state().previews).toEqual([]);
+});
+
+test("a slash command, an idle lane, and a queued predecessor each prohibit steering", async () => {
+  const { open, desk } = fixture();
+  await open();
+  expect(await app.steer("later")).toBe("blocked");
+  await open(true);
+  expect(await app.steer(" /login")).toBe("blocked");
+  expect(app.queue("first")).toBe(true);
+  expect(await app.steer("last")).toBe("blocked");
+  expect(desk.control).not.toHaveBeenCalled();
+});
+
+test("a photo uploaded to the previous checkout is discarded when the lane moves", async () => {
+  const { desk, lanes, open, requests, posts } = fixture();
+  Object.assign(lanes[0], { interface: "terminal", follows: true, wt: "first" });
+  await open();
+  let finish!: (response: Response) => void;
+  desk.upload.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+  const pending = app.attach(new Uint8Array([1]), "photo.jpg");
+  expect(requests.at(-1)).toContain("/api/attach?name=photo.jpg&wt=first");
+  Object.assign(lanes[0], { wt: "second" });
+  await app.refresh();
+  finish(Response.json({ path: ".keel/attachments/1-photo.jpg" }));
+  expect(await pending).toBeUndefined();
+  expect(posts).toEqual([]);
+});
+
+test.each([409, 400, false])("a terminal rejection (%s) keeps the draft retryable without a false receipt", async (result) => {
+  const { desk, lanes, open, state, posts } = fixture();
+  Object.assign(lanes[0], { interface: "terminal", follows: true });
+  await open();
+  desk.terminal.mockResolvedValueOnce(typeof result === "number" ? new Response("Closed", { status: result }) : Response.json({ ok: false }));
+  expect(await app.send("retry")).toBe(false);
+  expect(state().previews).toEqual([]);
+  expect(state().failed).toMatch(/closed/i);
+  expect(posts).toHaveLength(1);
+  expect(await app.send("retry")).toBe(true);
+  expect(state().failed).toBeUndefined();
+});
+
+test("a gateway error leaves a picture submission uncertain and does not replay it", async () => {
+  const { desk, lanes, open, state, posts } = fixture();
+  Object.assign(lanes[0], { interface: "terminal", follows: true });
+  await open();
+  desk.terminal.mockResolvedValueOnce(new Response("Unavailable", { status: 502 }));
+  const item = { name: "photo.jpg", path: ".keel/attachments/p.jpg", mime: "image/jpeg" };
+  expect(await app.send("", [item])).toBe(false);
+  await app.refresh();
+  expect(state().previews).toMatchObject([{ unconfirmed: expect.any(String), paths: [item.path] }]);
+  expect(posts).toHaveLength(1);
+});
+
+test.each(["opencode", "antigravity", "other"])("%s can queue but cannot steer a one-shot runtime", async (agent) => {
+  const { open, lanes, desk, state } = fixture();
+  lanes[0].agent = agent;
+  await open(true);
+  expect(await app.steer("later")).toBe("blocked");
+  expect(desk.control).not.toHaveBeenCalled();
+  expect(app.queue("later")).toBe(true);
+  expect(state().queued[0].text).toBe("later");
+});
+
+test("a steer ignores an identical echo already folded but not yet painted", async () => {
+  const storage = new PhoneStorage();
+  const first = fixture(storage);
+  first.desk.control.mockResolvedValue(new Response("lost", { status: 502 }));
+  await first.open(true);
+  first.record(9, "turn", steerEcho("again"));
+  await vi.advanceTimersByTimeAsync(1);
+  expect(first.state().view.cursor).toBe(0);
+  expect(await app.steer("again")).toBe("uncertain");
+  expect(first.state().queued[0].steerAfter).toBe(9);
+  app.close();
+  const next = fixture(storage);
+  await next.open(true);
+  next.record(9, "turn", steerEcho("again"));
+  await vi.advanceTimersByTimeAsync(20);
+  expect(next.state().queued).toMatchObject([{ failed: true, text: "again" }]);
+  next.record(10, "turn", steerEcho("again", 2));
+  await vi.advanceTimersByTimeAsync(20);
+  expect(next.state().queued).toEqual([]);
+});
+
+test.each(["accepted", "declined", "edited", "uncertain"])("reopening after leaving during an %s steer restores only unsent work", async (outcome) => {
+  const { desk, open, state } = fixture(new PhoneStorage());
+  await open(true);
+  const { scope } = state();
+  app.drafts.write(scope, "follow up");
+  let finish!: (response: Response) => void;
+  desk.control.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+  const sent = app.steer("follow up");
+  app.leave();
+  if (outcome === "edited") app.drafts.write(scope, "different");
+  finish(Response.json({ ok: outcome !== "declined" }, { status: outcome === "uncertain" ? 502 : 200 }));
+  await sent;
+  await open(true);
+  expect(app.drafts.read(scope)).toBe(outcome === "declined" ? "follow up" : outcome === "edited" ? "different" : "");
+  expect(state().queued).toHaveLength(outcome === "uncertain" ? 1 : 0);
+});
+
+test("a reopened terminal cannot type inside a photo’s final Enter gap", async () => {
+  const { desk, lanes, open, state, posts } = fixture();
+  Object.assign(lanes[0], { interface: "terminal", follows: true });
+  await open();
+  let finish!: (response: Response) => void;
+  desk.terminal.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+  const sent = app.send("", [{ name: "photo.jpg", path: ".keel/attachments/1-photo.jpg", mime: "image/jpeg" }]);
+  app.leave();
+  await open();
+  expect(state().sending).toBe(true);
+  expect(await app.term({ raw: "x" })).toBe(false);
+  expect(await app.term({ key: "enter" })).toBe(false);
+  expect(posts).toHaveLength(1);
+  finish(Response.json({ ok: true }));
+  expect(await sent).toBe(true);
+  expect(await app.term({ raw: "y" })).toBe(true);
+  expect(posts).toHaveLength(2);
+});
+
+test("closing mid-steer restores an unconfirmed row without a duplicate draft after replay", async () => {
+  const storage = new PhoneStorage();
+  const first = fixture(storage);
+  await first.open(true);
+  const { scope } = first.state();
+  app.drafts.write(scope, "once");
+  first.desk.control.mockImplementation(stalled);
+  void app.steer("once");
+  expect(app.drafts.read(scope)).toBe("");
+  app.close();
+  const next = fixture(storage);
+  await next.open(true);
+  expect(next.state().queued).toMatchObject([{ text: "once", failed: true }]);
+  next.record(1, "turn", steerEcho("once"));
+  await vi.advanceTimersByTimeAsync(21);
+  expect(next.state().queued).toEqual([]);
+  expect(app.drafts.read(scope)).toBe("");
+  expect(next.posts).toHaveLength(0);
+});
+
+test("a declined message never overwrites a newer draft", async () => {
+  const { desk, state, open } = fixture(new PhoneStorage());
+  await open(true);
+  const { scope } = state();
+  app.drafts.write(scope, "earlier");
+  desk.control.mockResolvedValue(Response.json({ ok: false }));
+  const pending = app.steer("earlier");
+  app.drafts.write(scope, "newer");
+  expect(await pending).toBe("declined");
+  expect(app.drafts.read(scope)).toBe("newer");
+});
+
+test.each(["lanes", "projects"])("a failed %s refresh blocks the photo upload and submission until reverified", async (failed) => {
+  const { desk, open, lanes, posts, requests } = fixture();
+  Object.assign(lanes[0], { interface: "terminal", follows: true, wt: "before" });
+  const picture = { path: ".keel/attachments/1-photo.jpg", name: "photo.jpg", mime: "image/jpeg" };
+  await open();
+  if (failed === "lanes") desk.readLanes.mockImplementation(async () => new Response("stale", { status: 502 }));
+  else desk.failListing = true;
+  await app.refresh();
+  expect(await app.attach(new Uint8Array([1]), picture.name)).toBeUndefined();
+  expect(await app.send("caption", [picture])).toBe(false);
+  expect(requests.filter((p) => p.includes("/api/attach?"))).toEqual([]);
+  expect(posts).toEqual([]);
+  await app.refresh();
+  desk.failListing = false;
+  desk.readLanes.mockReset();
+  desk.upload.mockResolvedValue(Response.json({ path: picture.path }));
+  await app.refresh();
+  expect(await app.attach(new Uint8Array([1]), picture.name)).toEqual(picture);
+  expect(await app.send("caption", [picture])).toBe(true);
+  expect(posts).toHaveLength(1);
+});
+
+test.each(["stay", "reopen", "wake on Home"])("a terminal wake requires checkout verification before photos even after %s", async (path) => {
+  const { desk, open, lanes, caught } = fixture();
+  Object.assign(lanes[0], { interface: "terminal", follows: true });
+  await open();
+  let resume!: (reply: Response) => void;
+  desk.readLanes.mockReturnValueOnce(new Promise((resolve) => { resume = resolve; }));
+  if (path === "wake on Home") app.leave();
+  app.retry();
+  if (path !== "stay") {
+    app.leave();
+    app.open("p", "main");
+  }
+  await caught();
+  expect(await app.attach(new Uint8Array([1]), "photo.jpg")).toBeUndefined();
+  expect(desk.upload).not.toHaveBeenCalled();
+  resume(Response.json(lanes));
+  await app.refresh();
+  desk.upload.mockResolvedValue(Response.json({ path: ".keel/attachments/1-photo.jpg" }));
+  expect(await app.attach(new Uint8Array([1]), "photo.jpg")).toBeDefined();
+});
+
+test("switching tabs cannot send a photo ahead of earlier typing", async () => {
+  const { open, desk, lanes, posts } = fixture();
+  Object.assign(lanes[0], { interface: "terminal", follows: true });
+  await open();
+  let finish!: (reply: Response) => void;
+  desk.terminal.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+  const sent = app.term({ raw: "earlier" });
+  app.leave();
+  await open();
+  expect(app.pendingInput).toBeDefined();
+  const photo = { name: "photo.jpg", path: ".keel/attachments/1-photo.jpg", mime: "image/jpeg" };
+  expect(await app.send("", [photo])).toBe(false);
+  expect(await app.term({ key: "enter" })).toBe(false);
+  expect(posts).toHaveLength(1);
+  finish(Response.json({ ok: true }));
+  await sent;
+  expect(app.pendingInput).toBeUndefined();
+  expect(await app.send("", [photo])).toBe(true);
+  expect(posts).toHaveLength(2);
 });

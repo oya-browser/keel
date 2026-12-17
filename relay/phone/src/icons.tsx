@@ -3,6 +3,7 @@
 // picks and never line up; these do. Decorative by default: the control carries the label.
 
 const PATHS = {
+  adjust: "M3 7h4m5 0h9M3 17h9m5 0h4M7 7a2.5 2.5 0 105 0 2.5 2.5 0 10-5 0m5 10a2.5 2.5 0 105 0 2.5 2.5 0 10-5 0",
   back: "M15 5l-7 7 7 7",
   forward: "M9 5l7 7-7 7",
   up: "M12 19V6M6 11.5L12 5.5l6 6",
