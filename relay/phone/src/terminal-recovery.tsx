@@ -6,10 +6,11 @@ import type { TerminalState } from "./terminal-stream";
 
 const OLD_DESKTOP = [404, 405];
 const UNAVAILABLE = "Open this lane on your computer, then reconnect.";
+const UPDATE_DESKTOP = "Update Oya Factory on your computer to 0.4.155 or later to open terminals from your phone. Or open this lane on your computer, then tap Reconnect.";
 
 /** The phone cannot choose a replacement agent or turn an external session into its own. */
 export function canOpen(lane: LaneInfo) {
-  return !!lane.can_open_terminal && !!lane.session &&
+  return lane.can_open_terminal === true && !!lane.session &&
     !lane.running && !lane.elsewhere && lane.interface === "terminal" && (!lane.isolated || !!lane.wt);
 }
 
@@ -54,8 +55,7 @@ export function TerminalRecovery({ lane, state, online, previous, why, pending, 
   const missing = online && (state === "missing" || state === "ended");
   const available = missing && canOpen(lane);
   const title = loading ? "Opening terminal…" : missing ? "Terminal closed" : "Terminal disconnected";
-  const help = available ? (lane.known ? "Your computer will resume this session." : "Your computer will start this session.")
-    : missing ? UNAVAILABLE : why || "Reconnect to see the latest output.";
+  const help = missing ? closedHelp(lane, available) : why || "Reconnect to see the latest output.";
   return (
     <section class={`term-recovery${previous ? " compact" : ""}`} aria-label="Terminal connection">
       <div class="recovery-copy" role="status">
@@ -71,4 +71,10 @@ export function TerminalRecovery({ lane, state, online, previous, why, pending, 
       </div>}
     </section>
   );
+}
+
+/** An omitted capability identifies an older desktop. An explicit refusal is specific to the lane. */
+function closedHelp(lane: LaneInfo, available: boolean) {
+  if (available) return lane.known ? "Your computer will resume this session." : "Your computer will start this session.";
+  return lane.can_open_terminal === undefined ? UPDATE_DESKTOP : UNAVAILABLE;
 }
