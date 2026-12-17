@@ -1339,6 +1339,7 @@ pub async fn chat(
             }
         };
 
+        let mut activity = crate::activity::Run::start();
         // Written from the side and closed: a prompt past the pipe's buffer must not hold up the
         // reads below, and OpenCode starts once its stdin ends.
         if let Some(mut stdin) = child.child.stdin.take() {
@@ -1462,6 +1463,7 @@ pub async fn chat(
                     }
                     crate::lines::Next::Done => break,
                 };
+                activity.line(&line);
                 // OpenCode's models for the composer's list, asked for once the run is talking:
                 // side by side on a fresh install, the two raced to create OpenCode's database
                 // and the turn died of "database is locked" (measured).
@@ -1704,6 +1706,7 @@ pub async fn chat(
         // Before the turn closes: a subagent's end read after that would open a turn of its own.
         drop(subagents);
         let status = wait_for_agent(&mut child, &tx).await;
+        drop(activity);
         // What a stopped agent left running: the shells of its tools lead process groups of
         // their own (OpenCode's survive its interrupt, measured), so its group does not reach
         // them. Taken by Stop while the agent was alive to be walked from; ended now it is gone.

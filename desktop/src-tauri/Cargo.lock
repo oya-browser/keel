@@ -2214,9 +2214,10 @@ dependencies = [
 
 [[package]]
 name = "keel-desktop"
-version = "0.4.155"
+version = "0.4.156"
 dependencies = [
  "block2",
+ "chrono",
  "ed25519-dalek",
  "getrandom 0.3.4",
  "gtk",
@@ -2226,6 +2227,7 @@ dependencies = [
  "objc2-foundation",
  "objc2-web-kit",
  "reqwest 0.13.5",
+ "ring",
  "sentry",
  "serde",
  "serde_json",
@@ -2238,6 +2240,7 @@ dependencies = [
  "tauri-plugin-updater",
  "tempfile",
  "tokio",
+ "uuid",
 ]
 
 [[package]]

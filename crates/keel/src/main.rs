@@ -4,6 +4,7 @@
 //! useful with nothing connected, so it ships and is trusted before Keel is ever handed a cloud
 //! credential.
 
+mod activity;
 mod agent;
 mod agent_profiles;
 mod agents;
@@ -647,16 +648,14 @@ fn watch_parent(stdin: bool) {
     };
     if stdin {
         std::thread::spawn(move || {
-            use std::io::{BufRead, Read};
-            let mut sink = [0u8; 256];
+            use std::io::BufRead;
             let mut input = std::io::stdin().lock();
             let mut token = String::new();
             if matches!(input.read_line(&mut token), Ok(0) | Err(_)) {
                 gone();
             }
             pair::set_app_token(&token);
-            // Whatever the app writes is ignored; only the end of it means anything.
-            while matches!(input.read(&mut sink), Ok(n) if n > 0) {}
+            activity::controls(input);
             gone();
         });
         return;

@@ -30,6 +30,8 @@
     "process:allow-restart",
     "allow-open-project",
     "allow-telemetry-status",
+    "allow-activity-status",
+    "allow-activity-set",
     "allow-telemetry-set",
     "allow-telemetry-report",
     "allow-telemetry-track",

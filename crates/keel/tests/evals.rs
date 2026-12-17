@@ -28,6 +28,8 @@
 use std::io::Write;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
+#[path = "evals/activity.rs"]
+mod activity;
 #[path = "evals/delivery.rs"]
 mod delivery;
 #[path = "evals/terminal.rs"]
@@ -452,6 +454,11 @@ fn chmod_x(path: &std::path::Path) {
 
 /// A project whose daemon runs the stub agent instead of the real one.
 fn stubbed_project() -> (tempfile::TempDir, u16, Child, std::path::PathBuf) {
+    stubbed_project_output(Stdio::null())
+}
+
+/// The reporting fixture also observes the daemon's private aggregate pipe.
+fn stubbed_project_output(output: Stdio) -> (tempfile::TempDir, u16, Child, std::path::PathBuf) {
     // Exercise the same argument boundaries on CI as in a checkout under “My Projects”.
     let repo = tempfile::Builder::new()
         .prefix("keel eval ")
@@ -484,7 +491,7 @@ fn stubbed_project() -> (tempfile::TempDir, u16, Child, std::path::PathBuf) {
     }
     let (shell, argv) = stub_agent(dir);
     let port = free_port();
-    let daemon = with_window_token(
+    let daemon = with_window_output(
         Command::new(env!("CARGO_BIN_EXE_keel"))
             .current_dir(dir)
             .arg("serve")
@@ -492,6 +499,7 @@ fn stubbed_project() -> (tempfile::TempDir, u16, Child, std::path::PathBuf) {
             .args(["--port", &port.to_string(), "--no-open"])
             .env("SHELL", &shell)
             .env("KEEL_PERMISSIONS_DIR", permission_test_storage()),
+        output,
     );
     wait_for_daemon(port);
     (repo, port, daemon, argv)
@@ -1252,13 +1260,18 @@ const EVAL_ACCOUNT_URL: &str = "http://127.0.0.1:1";
 
 /// Starts the daemon the way the app does: the token first, and the pipe held open for its life.
 fn with_window_token(command: &mut Command) -> Child {
+    with_window_output(command, Stdio::null())
+}
+
+/// The output pipe is opt-in for fixtures. All tests use the same isolated account adapter.
+fn with_window_output(command: &mut Command, output: Stdio) -> Child {
     let mut child = command
         // Simulated PRs must never read the real Keychain or attest with an inherited account.
         .env_remove("KEEL_ACCOUNT_KEY")
         .env("KEEL_OYA_URL", EVAL_ACCOUNT_URL)
         .arg("--exit-on-stdin-eof")
         .stdin(Stdio::piped())
-        .stdout(Stdio::null())
+        .stdout(output)
         .stderr(Stdio::null())
         .spawn()
         .expect("could not start the daemon");

@@ -696,6 +696,7 @@ async fn run(state: Arc<AppState>, q: ChatQuery, tx: &Tx) -> Result<(), String> 
         "mode":q.mode, "model":q.model, "effort":crate::agent::effort_arg(q.effort.as_deref()), "attachments":q.attachments, "settings":settings, "port":state.port(),
         "executable":crate::permissions::program(provider).to_string_lossy(),
     }})).await?;
+    let mut activity = crate::activity::Run::start();
     let mut session = q.session.clone();
     let mut usage = None;
     let mut code = -1;
@@ -704,6 +705,7 @@ async fn run(state: Arc<AppState>, q: ChatQuery, tx: &Tx) -> Result<(), String> 
     while let Some(record) = records.recv().await {
         let data = record["data"].clone();
         let name = record["event"].as_str().unwrap_or("");
+        activity.observe(name, &data);
         if name == "initialize" {
             supplied_guidance = initialization::respond(&state, &r, &q, &cwd, token, &data).await?;
             continue;
@@ -857,6 +859,7 @@ async fn run(state: Arc<AppState>, q: ChatQuery, tx: &Tx) -> Result<(), String> 
             _ => {}
         }
     }
+    drop(activity);
     *r.output.locked() = None;
     // A runtime that ended took its questions with it, whether or not it said each one ended.
     crate::approve::unshare(lane, None);

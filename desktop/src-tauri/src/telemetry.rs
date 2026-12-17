@@ -6,9 +6,11 @@
 //! only while crash reports are on. The page carries no SDK, so the launch bundle pays nothing.
 //!
 //! Keys are build inputs (`KEEL_SENTRY_DSN`, `KEEL_POSTHOG_KEY`, `KEEL_POSTHOG_HOST`), read with
-//! `option_env!`: a build without them — every developer's — reports nothing. Never a prompt, a
+//! `option_env!`. Desktop activity has its own default-off consent and delivery in `activity`.
+//! Never a prompt, a
 //! path or a repository name: events are verbs and counts, and every message goes through `redact`.
 
+pub(crate) mod activity;
 mod location;
 
 use std::path::PathBuf;

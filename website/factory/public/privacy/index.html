@@ -23,11 +23,12 @@
   <main class="page wrap">
     <h1>Privacy.</h1>
     <p class="lede">Oya Factory runs on your computer. Your code, your prompts and your agents' work stay there unless you send them somewhere yourself. This page says what does leave, and when.</p>
-    <p>Last updated 6 December 2026. Oya Factory is operated by Oya AI Corp. Questions and requests: <a href="mailto:support@oyafactory.com">support@oyafactory.com</a>.</p>
+    <p>Last updated 17 December 2026. Oya Factory is operated by Oya AI Corp. Send questions and requests to <a href="mailto:support@oyafactory.com">support@oyafactory.com</a>.</p>
     <section aria-labelledby="desktop"><h2 id="desktop">The desktop app</h2>
       <ul>
         <li><b>Your code and conversations.</b> Oya Factory drives the coding agents installed on your computer (Claude Code, Codex, Antigravity, OpenCode). What an agent sends to its provider is sent under your own account with that provider and their terms. Oya has no server in between and receives none of it.</li>
-        <li><b>Crash reports and usage events.</b> Released builds report crashes to Sentry and usage events to PostHog. Both are on by default and each has its own switch in Settings › Privacy. Events are operation names, counts and outcomes with the app version and operating system, under a random installation id. Error messages have paths, addresses and names removed before they are sent. They are not meant to carry prompts, source files or repository names.</li>
+        <li><b>Desktop activity sharing.</b> This is off by default, including after upgrades. If you turn on “Share desktop activity with Oya” in Settings › Preferences › Privacy, Oya receives a random installation ID, app version and operating system on startup and about daily. Starting the next full UTC day, daily reports include counts of agent tool requests (including declined requests), supervised runtime including approval waits, and project IDs unique to this installation. No prompts, code, paths or account details are included. Oya can receive connection information such as your IP address. The desktop keeps up to 90 completed days of unsent reports locally. Turning sharing off stops reporting immediately and clears unsent reports, the ID and its private project key. Reports already delivered remain with Oya. Turning it back on creates a fresh ID and key.</li>
+        <li><b>Crash reports and product analytics.</b> Where configured, the app reports crashes to Sentry and product events to PostHog. Each is on by default with its own switch in Settings › Privacy. Events are operation names, counts and outcomes with the app version and operating system, under a random installation ID. Error messages have paths, addresses and names removed before they are sent.</li>
         <li><b>Updates.</b> The app checks a public release feed on GitHub for a new version.</li>
         <li><b>What stays on your computer.</b> Preferences, pairing records and permissions live under <code>~/.keel</code>. Connections you make to GitHub or Cloudflare keep their credentials in the system keychain.</li>
       </ul>
@@ -55,7 +56,7 @@
       <ul>
         <li>Turn crash and usage reporting off in Settings › Privacy.</li>
         <li>Turn notifications off in the phone's Settings, or remove the phone under Settings › Devices.</li>
-        <li>Ask what we hold about you, or ask us to delete it, at <a href="mailto:support@oyafactory.com">support@oyafactory.com</a>. Reports are kept under a random installation id, so tell us that id (Settings › Privacy) if you want its reports found.</li>
+        <li>Ask what we hold about you, or ask us to delete it, at <a href="mailto:support@oyafactory.com">support@oyafactory.com</a>. The random IDs in activity reports are independent of your account, which can limit our ability to locate a report.</li>
       </ul>
       <p>Oya Factory is not directed at children under 13 and we do not knowingly collect data from them. If this policy changes, the date above changes with it.</p>
     </section>
