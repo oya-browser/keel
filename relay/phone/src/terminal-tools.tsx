@@ -123,7 +123,7 @@ export function TerminalTools({ app, lane, stream, live, ready, ctrl, setCtrl, f
           e.currentTarget.value = "";
           void add(files);
         }} />
-      {!open ? <Keys press={(key) => stream()?.key(key)} disabled={!live} ctrl={ctrl} setCtrl={setCtrl}
+      {!open ? live && <Keys press={(key) => stream()?.key(key)} disabled={!live} ctrl={ctrl} setCtrl={setCtrl}
         focused={focused} keyboard={keyboard} more={more} expand={expand} photo={choose} /> :
         <div class="term-photos" role="group" aria-label="Send pictures to terminal">
           <div class="photo-top">

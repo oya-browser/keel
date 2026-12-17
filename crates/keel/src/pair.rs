@@ -886,6 +886,7 @@ mod tests {
             // Typing into a lane's terminal and watching it: the agent on loopback must not
             // read another lane's screen or press keys in it.
             "/api/term/send",
+            "/api/term/open",
             "/api/term/watch",
             // Watching a lane's browser and driving it: the agent must not see another lane's
             // page, take the browser from itself, or type into it.

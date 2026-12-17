@@ -10,7 +10,9 @@
 //! has open. Names and identifiers only, never what was said in one (non-negotiable 7).
 
 mod open;
+mod terminal;
 pub use open::open;
+pub use terminal::open as open_terminal;
 
 use crate::lock::Locked;
 use crate::serve::AppState;
@@ -86,6 +88,8 @@ pub struct Listed {
     lane: Lane,
     /// A turn holds this lane, or its terminal session is busy.
     running: bool,
+    /// The desktop supports restoring this terminal from a paired phone.
+    can_open_terminal: bool,
     /// The lane's agent has a browser, so there may be a page to watch (`/api/browser/watch`).
     browser: bool,
     /// When the lane's conversation was last written, in seconds since the epoch: a list says
@@ -186,12 +190,26 @@ pub async fn list(State(state): State<Arc<AppState>>) -> Json<Vec<Listed>> {
     let lanes = published().locked().clone();
     // A `stat` per lane, and a walk of session folders the first time one is seen.
     crate::serve::in_blocking(move || {
-        Json(lanes.into_iter().map(|lane| listed(&state, lane)).collect())
+        let registrations =
+            std::cell::LazyCell::new(|| crate::tasks::registered_lanes(&state.repo()));
+        Json(
+            lanes
+                .into_iter()
+                .map(|lane| {
+                    let can_open = terminal::supported(&lane)
+                        && (lane.known
+                            || registrations
+                                .as_ref()
+                                .is_ok_and(|ids| !ids.contains(&lane.id)));
+                    listed(&state, lane, can_open)
+                })
+                .collect(),
+        )
     })
     .await
 }
 
-fn listed(state: &AppState, lane: Lane) -> Listed {
+fn listed(state: &AppState, lane: Lane, can_open_terminal: bool) -> Listed {
     let at = state
         .checkout(lane.wt.as_deref())
         .ok()
@@ -202,6 +220,7 @@ fn listed(state: &AppState, lane: Lane) -> Listed {
         .is_some_and(|session| state.has_turn(&format!("term:{session}")));
     Listed {
         running: state.has_turn(&lane.id) || terminal,
+        can_open_terminal,
         browser: crate::browser::drive::has_browser(&lane.id),
         at,
         lane,
@@ -231,6 +250,7 @@ mod tests {
         let wire = serde_json::to_value(&first[0]).unwrap();
         assert_eq!(wire["agent"], "codex");
         assert_eq!(wire["running"], false);
+        assert_eq!(wire["can_open_terminal"], false);
         let _ = publish(Json(Vec::new())).await;
         assert!(
             list(State(state)).await.0.is_empty(),

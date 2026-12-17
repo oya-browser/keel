@@ -26,6 +26,7 @@ import { carried } from "./branch-off";
 import { createReferenceActions } from "./reference-actions";
 import { createQuestionActions } from "./question-actions";
 import { phoneLane } from "./phone-lane";
+import { phoneTerminal, type PhoneTerminal } from "./phone-terminal";
 import { createLanePublisher } from "./lane-publisher";
 import { createTrustController, type TrustRequest } from "./project-trust";
 import { acknowledgeQuestion, resolvedQuestion, type QuestionDrafts } from "./question-drafts";
@@ -166,6 +167,8 @@ function isComposerSubmission(lane: Lane, prompt: string, attachments: Attachmen
 }
 
 export interface Lane {
+  /** Consumed by the terminal on mount or restart. Never part of the saved layout. */
+  phoneOpen?: PhoneTerminal;
   /** Authoritative terminal child evidence is scoped to the current parent and checkout. */
   subagents?: import("./subagents").ChildState;
   browserRevision?: number;
@@ -629,6 +632,16 @@ export const useStore = create<State>()((set, getState, api) => {
       if (d) set((s) => ({ setupRun: { ...s.setupRun, [path]: d } }));
       // A run that ended may have installed plugins or skills: every count of what is missing reads again.
       if (d && (d.phase === "done" || d.phase === "failed")) window.dispatchEvent(new Event(SKILLS_CHANGED));
+    },
+    "terminal.open": (path, ep, event) => {
+      const state = getState();
+      if (state.projects[path]?.endpoint !== ep) return;
+      const request = phoneTerminal(path, ep, state.lanes, event);
+      if (!request) return;
+      const lid = request.target.lane;
+      if (!state.projects[path].lanes.includes(lid)) return;
+      lane(lid, { phoneOpen: request });
+      if (!state.opened.includes(lid)) state.load(lid);
     },
     "lane.open": (path, ep, event) => {
       const state = getState();
