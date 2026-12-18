@@ -5,8 +5,8 @@
 import { mcpDisplay } from "./mcp-display";
 import type { Prepared } from "./git";
 
-/** Rows drawn before the rest is cut, the same ceiling the Turns view uses for its diffs. */
-export const DIFF_ROWS = 400;
+import { textEdit } from "./edit-preview";
+export { DIFF_ROWS } from "./edit-lines";
 
 export type ToolView =
   | { kind: "diff"; path: string; rows: Prepared["rows"]; adds: number; dels: number }
@@ -15,50 +15,13 @@ export type ToolView =
   | { kind: "raw" };
 
 const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
-const lines = (text: string) => (text === "" ? [] : text.replace(/\n$/, "").split("\n"));
-/** At most the rows that will ever be drawn: a 2 MB `Write` is one call, and splitting and walking
- *  all of it on every mount of its row is the work CLAUDE.md says to do once or not at all. */
-const firstRows = (text: string) => { let at = -1; for (let n = 0; n <= DIFF_ROWS; n++) { at = text.indexOf("\n", at + 1); if (at < 0) return text; } return text.slice(0, at); };
-const count = (text: string) => (text === "" ? 0 : text.replace(/\n$/, "").split("\n").length);
-
-/** One replacement as rows: shared head and tail as context, the middle as removed then added. */
-function replacement(before: string, after: string): Prepared["rows"] {
-  const a = lines(firstRows(before)), b = lines(firstRows(after));
-  let head = 0;
-  while (head < a.length && head < b.length && a[head] === b[head]) head++;
-  let tail = 0;
-  while (tail < a.length - head && tail < b.length - head && a[a.length - 1 - tail] === b[b.length - 1 - tail]) tail++;
-  const ctx = (text: string) => ({ kind: "ctx", old: null, new: null, text });
-  return [
-    ...a.slice(0, head).map(ctx),
-    ...a.slice(head, a.length - tail).map((text) => ({ kind: "del", old: null, new: null, text })),
-    ...b.slice(head, b.length - tail).map((text) => ({ kind: "add", old: null, new: null, text })),
-    ...a.slice(a.length - tail).map(ctx),
-  ];
-}
-
-function diff(path: string, pairs: [string, string][]): ToolView {
-  const rows: Prepared["rows"] = [];
-  for (const [before, after] of pairs) {
-    if (rows.length) rows.push({ kind: "hunk", text: "…" });
-    rows.push(...replacement(before, after));
-  }
-  return { kind: "diff", path, rows, adds: rows.filter((r) => r.kind === "add").length, dels: rows.filter((r) => r.kind === "del").length };
-}
 
 /** How to draw a call, or `raw` for the JSON when its input is not the shape this knows. */
 export function toolView(tool: string, input: Record<string, unknown> | undefined): ToolView {
   if (!input) return { kind: "raw" };
   const path = str(input.file_path) ?? str(input.path) ?? str(input.TargetFile) ?? "";
-  if (tool === "Edit" && str(input.old_string) !== undefined && str(input.new_string) !== undefined) return diff(path, [[input.old_string as string, input.new_string as string]]);
-  if (tool === "MultiEdit" && Array.isArray(input.edits)) {
-    const pairs = (input.edits as Record<string, unknown>[]).filter((e) => str(e.old_string) !== undefined && str(e.new_string) !== undefined).map((e) => [e.old_string, e.new_string] as [string, string]);
-    if (pairs.length) return diff(path, pairs);
-  }
-  if (tool === "Write" && str(input.content) !== undefined) {
-    const content = input.content as string;
-    return { ...diff(path, [["", firstRows(content)]]), adds: count(content) } as ToolView;
-  }
+  const edit = textEdit(tool, input);
+  if (edit) return { kind: "diff", path, ...edit };
   if (tool === "TodoWrite" && Array.isArray(input.todos)) {
     return { kind: "todos", todos: (input.todos as Record<string, unknown>[]).map((t) => ({ text: str(t.content) ?? str(t.activeForm) ?? "", status: str(t.status) ?? "pending" })) };
   }

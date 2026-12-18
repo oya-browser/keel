@@ -62,8 +62,10 @@ export interface Turn {
   /// The opener's uuid once known; facts and ops are filed under it.
   key: string | null;
   prompt: string | null;
-  /// Steps in order: `b:<step>` for prose and reasoning, `c:<call id>` for a call.
+  /// Steps in order: `b:` for prose and reasoning, `c:` for calls, `w:` for legacy paths.
   steps: string[];
+  /** Older Codex transcripts recorded paths without call IDs, outcomes or patches. */
+  written?: Record<string, string[]>;
   blocks: Record<string, Block>;
   calls: Record<string, Call>;
   /// A subagent's calls, under the call that started it.
@@ -218,11 +220,7 @@ function op(t: Turn, f: Frame): Turn {
           t.steps = [...t.steps, `c:${id}`];
         }
       }
-      if (call.writes.length) {
-        const add = call.writes.filter((w) => !t.files.includes(w));
-        if (add.length) t.files = [...t.files, ...add];
-      }
-      return t;
+      return confirmedWrites(t, call);
     }
     case "result": {
       const id = f.id as string;
@@ -232,13 +230,9 @@ function op(t: Turn, f: Frame): Turn {
         ...t.calls,
         [id]: { ...had, state: f.state as CallState, output: f.output as string, cut: f.cut as number | undefined },
       };
-      return t;
+      return confirmedWrites(t, t.calls[id]);
     }
-    case "wrote": {
-      const add = (f.paths as string[]).filter((p) => !t.files.includes(p));
-      if (add.length) t.files = [...t.files, ...add];
-      return t;
-    }
+    case "wrote": return recordedPaths(t, f.paths);
     case "usage":
       t.usage = f as unknown as Usage;
       return t;
@@ -258,6 +252,25 @@ function op(t: Turn, f: Frame): Turn {
     default:
       return t;
   }
+}
+
+/** An edit's arguments describe a proposal. Only success can add those paths to the change
+ * summary. Arguments may arrive again after the result during a journal replay. */
+function confirmedWrites(turn: Turn, call: Call): Turn {
+  if (call.state === "ok" && call.writes.length) turn.files = [...new Set([...turn.files, ...call.writes])];
+  return turn;
+}
+
+/** Keep old filename-only records in sequence without synthesising a successful tool call. */
+function recordedPaths(t: Turn, input: unknown): Turn {
+  const paths = Array.isArray(input) ? input.filter((p): p is string => typeof p === "string" && !!p) : [];
+  if (!paths.length) return t;
+  const id = String(t.steps.length);
+  t.written = { ...t.written, [id]: paths };
+  t.steps = [...t.steps, `w:${id}`];
+  const add = paths.filter((p) => !t.files.includes(p));
+  if (add.length) t.files = [...t.files, ...add];
+  return t;
 }
 
 function notice(turn: Turn, text: string): Turn {
@@ -381,7 +394,9 @@ const keelOnly = (t: Turn) => t.closed === "failed" && t.steps.length === 0;
 /// failed turn ended on, and the cost.
 function merged(old: Turn, turn: Turn): Turn {
   const cost = turn.usage?.cost ?? old.usage?.cost;
-  return { ...turn, id: old.id, prompt: old.prompt, closed: ending(old, turn), files: old.files, gate: old.gate, commit: old.commit, shared: old.shared,
+  // The last successful result may only be in the transcript if the live stream broke.
+  const files = [...new Set([...old.files, ...turn.files])];
+  return { ...turn, id: old.id, prompt: old.prompt, closed: ending(old, turn), files, gate: old.gate, commit: old.commit, shared: old.shared,
     snapshot: old.snapshot, startedAt: old.startedAt, ms: old.ms, ended: old.ended,
     failures: turn.failures.length ? turn.failures : old.failures,
     ...(turn.usage || old.usage ? { usage: { ...(old.usage ?? turn.usage)!, ...turn.usage, cost } } : {}) };

@@ -231,3 +231,48 @@ it("an idle journal leaves a closed turn intact and can recover a missing check 
   expect(chatIdle(late)).toBe(late);
   expect(late.turns[0].gate?.status).toBe("failed");
 });
+
+describe("confirmed files", () => {
+  const proposed = applyFrames(empty, [
+    f("open", { prompt: "change it" }, "t"),
+    f("call", { id: "a", tool: "Edit", writes: ["a.ts"], input: { changes: [{ path: "a.ts" }] } }, "t"),
+  ]);
+
+  it.each(["failed", "interrupted"])("does not count a proposal marked %s as an undoable change", (state) => {
+    const result = applyFrames(proposed, [f("result", { id: "a", state }, "t")]);
+    const confirmed = applyFact(result, { turn: "t", kind: "turn.files", files: [] });
+    expect(confirmed.turns[0].files).toEqual([]);
+    expect(confirmed.turns[0].calls.a.input?.changes).toEqual([{ path: "a.ts" }]);
+  });
+
+  it("does not count an unfinished patch when the connection closes", () => {
+    expect(proposed.turns[0].files).toEqual([]);
+    const stopped = applyFrames(proposed, [f("close", { reason: "interrupted" }, "t")]);
+    expect(stopped.turns[0].files).toEqual([]);
+  });
+
+  it("merges successful writes once with confirmed file facts", () => {
+    const result = f("result", { id: "a", state: "ok" }, "t");
+    const done = applyFrames(proposed, [result, result]);
+    expect(done.turns[0].files).toEqual(["a.ts"]);
+    expect(applyFact(done, { turn: "t", kind: "turn.files", files: ["a.ts", "b.ts"] }).turns[0].files).toEqual(["a.ts", "b.ts"]);
+  });
+});
+
+it.each([["restoring", restoreTranscript], ["appending", appendTranscript]] as const)(
+  "recovers confirmed writes when %s a transcript after interruption", (_, replay) => {
+    const open = f("open", { prompt: "edit" }, "t");
+    const patch = f("call", { tool: "Edit", id: "patch", writes: ["a.rs", "b.rs"] }, "t");
+    const stopped = interrupt(applyFrames(empty, [open, patch]));
+    const previous = applyFact(stopped, { turn: "t", kind: "turn.files", files: ["other.rs", "a.rs"] });
+    const recovered = replay(previous, [
+      open, patch, f("result", { id: "patch", state: "ok" }, "t"),
+      f("call", { tool: "Write", id: "rejected", writes: ["unwritten.rs"] }, "t"),
+      f("result", { id: "rejected", state: "failed" }, "t"),
+      f("close", { reason: "done" }, "t"),
+    ]);
+    expect(recovered.turns).toHaveLength(1);
+    expect(recovered.turns[0].files).toEqual(["other.rs", "a.rs", "b.rs"]);
+    expect(recovered.turns[0].calls.patch.state).toBe("ok");
+  },
+);

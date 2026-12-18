@@ -1,3 +1,4 @@
+// Select a registered language for a recorded path and keep source text safe to render.
 import hljs from "highlight.js/lib/core";
 import javascript from "highlight.js/lib/languages/javascript";
 import typescript from "highlight.js/lib/languages/typescript";
@@ -30,12 +31,17 @@ const EXTENSIONS: Record<string, string> = {
   sql: "sql", md: "markdown", mdx: "markdown", c: "cpp", h: "cpp", cc: "cpp", cpp: "cpp", hpp: "cpp",
   java: "java", cs: "csharp", rb: "ruby", php: "php",
 };
+
+/** Only explicit extensions can select a grammar. A filename can also name an inherited key. */
 export function languageForPath(path: string): string {
   const name = path.replace(/\\/g, "/").split("/").at(-1)?.toLowerCase() ?? "";
   if (name === "dockerfile" || name.startsWith("dockerfile.")) return "dockerfile";
   if ([".bashrc", ".zshrc", ".bash_profile", ".profile"].includes(name)) return "bash";
-  return EXTENSIONS[name.split(".").at(-1) ?? ""] ?? "";
+  const extension = name.split(".").at(-1) ?? "";
+  return Object.hasOwn(EXTENSIONS, extension) ? EXTENSIONS[extension] : "";
 }
+
+/** Escape plain text too, since the same view inserts either result as highlighted HTML. */
 export function highlight(text: string, language: string): string {
   return hljs.getLanguage(language) ? hljs.highlight(text, { language, ignoreIllegals: true }).value : text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }

@@ -37,3 +37,13 @@ it("keeps an MCP identifier available without repeating the action in the live p
   expect(runSummary(["a", "memory"], turn.calls).target).toBe("Keel Memory");
   expect(turn.calls.memory.tool).toBe("mcp__keel__task_memory");
 });
+
+it("splits runs at top-level edits before arguments arrive and keeps nested changes with the parent", () => {
+  const [turn] = applyFrames({ turns: [] }, [start, call("1"), call("2"), { ...call("3", "2"), tool: "Write" },
+    { ...call("4"), tool: "Edit" }, call("5"), call("6"), { op: "wrote", turn: "t", paths: ["old.rs"] },
+  ]).turns;
+  expect(toolRuns(visibleSteps(turn))).toEqual([["1", "2"], "e:4", ["5", "6"], "w:5"]);
+  expect(turn.written?.["5"]).toEqual(["old.rs"]);
+  expect(turn.files).toEqual(["old.rs"]);
+  expect(turn.children["2"]).toEqual(["3"]);
+});

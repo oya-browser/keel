@@ -5,6 +5,8 @@ All notable changes to Keel are recorded here. Format follows Keep a Changelog.
 ## [Unreleased]
 
 ### Changed
+- Chat shows edits between tool groups on desktop and mobile. Preview changed lines from Codex, Claude Code and Antigravity, then open Show details for the recorded patch and call information.
+- Chat replies now use the full conversation width on desktop and mobile. Paragraphs and lists wrap at the same right edge as tool activity.
 - Grouped consecutive tool calls in desktop and phone Chat so long runs stay compact. Kept running, failed and stopped counts visible and made every command and result available on expansion.
 - Fixed Codex asking again in trusted projects when it split one command across several quoted fragments. Kept existing approval rules and sandbox settings.
 - Fixed desktop lanes showing stale background command counts after a disconnect or session change. Shared jobs stay in Jobs without marking every lane busy.

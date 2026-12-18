@@ -276,6 +276,8 @@ button.group-row { background: none; border-radius: 0; }
   white-space: pre-wrap;
 }
 .prose { min-width: 0; max-width: 65ch; grid-template-columns: minmax(0, 1fr); display: grid; gap: 10px; }
+/* Replies follow the activity rows. Approval plans keep the shared reading width. */
+.turn > .prose { max-width: none; }
 .prose p { white-space: pre-wrap; overflow-wrap: anywhere; }
 .prose .h { font: var(--headline); letter-spacing: -0.015em; margin-top: 6px; }
 .prose .h1 { font-size: 1.375rem; line-height: 1.25; }
@@ -951,3 +953,10 @@ a.lane-row:active { transform: scale(0.985); background: var(--e2); }
 @media (prefers-reduced-motion: reduce) {
   button:active, a:active { transform: none !important; }
 }
+
+/* Patches scroll inside their file. Paths and the disclosure always fit the conversation. */
+.edit .edit-name { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 8px 12px; font: 0.8125rem/1.4 var(--mono); overflow-wrap: anywhere; }
+.edit-name > span:last-child:not(.counts) { margin-left: auto; font: var(--subhead); color: var(--accent); }
+.edit-scroll { overflow: auto; max-height: 50vh; }
+.edit .diff-lines { font-size: 0.8125rem; }
+.edit .call-detail { padding: 12px; }

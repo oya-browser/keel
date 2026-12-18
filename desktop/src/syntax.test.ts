@@ -1,5 +1,11 @@
+// Keep file previews readable and inert for both recognized and arbitrary recorded paths.
 import { expect, it } from "vitest";
 import { highlight, languageForPath } from "./syntax";
+
+it.each(["example.constructor", "folder/file.__proto__", "unknown.xyz"])("renders %s as plain text", (path) => {
+  expect(highlight("<line> &", languageForPath(path))).toBe("&lt;line&gt; &amp;");
+  expect(languageForPath(path)).toBe("");
+});
 
 it("identifies source files and common extensionless configuration files", () => {
   for (const [path, language] of Object.entries({
