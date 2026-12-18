@@ -1,6 +1,7 @@
-// One turn, as the phone draws it: what was asked, what the agent said, one row per tool call.
+// One turn on the phone, with expandable runs of work between messages.
 import { useMemo, useState } from "preact/hooks";
-import type { ComponentChildren } from "preact";
+import { mcpDisplay } from "../../../desktop/src/mcp-display";
+import { previewText, runSummary, toolRuns, visibleSteps } from "../../../desktop/src/tool-runs";
 import type { Call, Turn } from "../../../desktop/src/reduce";
 import { Icon, Spinner, type IconName } from "./icons";
 import { Markdown } from "./markdown";
@@ -11,8 +12,6 @@ const MS_PER_SECOND = 1000;
 const SECONDS_PER_MINUTE = 60;
 /** The path segments kept when a long path is shown by its end. */
 const TAIL_PARTS = 2;
-/** A quiet run longer than this is folded to one line. */
-const FOLD_AFTER = 3;
 const GLYPH: Record<Exclude<Call["state"], "running">, IconName> = { ok: "check", failed: "close", interrupted: "pause" };
 const STATE_WORD: Record<Call["state"], string> = { running: "Running", ok: "Done", failed: "Failed", interrupted: "Stopped" };
 
@@ -92,48 +91,63 @@ function Asked({ input }: { input: Record<string, unknown> }) {
   return <Clipped text={rest.map(([key, value]) => `${key}: ${typeof value === "object" ? JSON.stringify(value) : String(value)}`).join("\n")} />;
 }
 
-function CallRow({ call, inside = [] }: { call: Call; inside?: Call[] }) {
+function Glyph({ state }: { state: Call["state"] }) {
+  return <span class={`glyph ${state}`} aria-hidden="true">{state === "running" ? <span class="pulse" /> : <Icon name={GLYPH[state]} size={12} />}</span>;
+}
+
+function CallRow({ turn, call, onSingle }: { turn: Turn; call: Call; onSingle?(open: boolean): void }) {
   // A failure opens itself: the error is the thing to read.
   const [open, setOpen] = useState(call.state === "failed");
+  const inside = turn.children[call.id] ?? [];
+  const mcp = mcpDisplay(call.tool, call.subject);
+  const subject = mcp?.target ?? call.subject;
   return (
     <div class={`call ${call.state}`}>
-      <button class="call-row" aria-expanded={open} onClick={() => setOpen(!open)}>
-        <span class={`glyph ${call.state}`} aria-hidden="true">{call.state === "running" ? <span class="pulse" /> : <Icon name={GLYPH[call.state]} size={12} />}</span>
+      <button class="call-row" aria-expanded={open} onClick={() => { setOpen(!open); onSingle?.(!open); }}>
+        <Glyph state={call.state} />
         <span class="sr">{STATE_WORD[call.state]}: </span>
-        <span class="call-tool">{call.tool}</span>
-        <span class="call-subject">{call.state === "interrupted" ? "Stopped" : tail(call.subject ?? "")}</span>
+        <span class="call-tool">{mcp?.label ?? call.tool}</span>
+        <span class="call-subject">{call.state === "interrupted" ? "Stopped" : previewText(tail(subject))}</span>
         {/* Work handed to another agent says how much it did, before it is opened. */}
         {inside.length > 0 && <span class="call-count">{inside.length} {inside.length === 1 ? "step" : "steps"}</span>}
         <Icon name="forward" size={14} class={`chevron${open ? " open" : ""}`} />
       </button>
       {open && (
         <div class="call-detail">
+          {mcp && <code>{call.tool}</code>}
+          {call.reason && <p>{call.reason}</p>}
+          {!call.input?.command && !call.input?.cmd && subject && <Clipped text={subject} />}
           {call.input && <Asked input={call.input as Record<string, unknown>} />}
-          {inside.length > 0 && <div class="calls inside">{inside.map((child) => <CallRow key={child.id} call={child} />)}</div>}
+          {inside.length > 0 && <div class="calls inside">{inside.map((id) => turn.calls[id] && <CallRow key={id} turn={turn} call={turn.calls[id]} />)}</div>}
           {call.output ? <Clipped text={call.output} /> : !inside.length && <p class="dim small">{call.state === "running" ? "Still running." : "No output."}</p>}
+          {!!call.cut && <p class="dim small">Output truncated by the agent stream ({call.cut} characters omitted).</p>}
         </div>
       )}
     </div>
   );
 }
 
-/** A run of consecutive calls. A long quiet one is one line, "6 steps", until it is opened: a
- *  turn's forty reads and greps are not forty rows to scroll past. Anything running or failed
- *  keeps the run open, since that is the part worth seeing. */
-function Run({ run, inside }: { run: Call[]; inside(call: Call): Call[] }) {
-  const quiet = run.every((call) => call.state === "ok");
+/** A single call can already be open when a second call arrives. Keep that reader's place. */
+function Run({ turn, ids }: { turn: Turn; ids: string[] }) {
   const [open, setOpen] = useState(false);
-  const rows = () => run.map((call) => <CallRow key={call.id} call={call} inside={inside(call)} />);
-  if (run.length <= FOLD_AFTER || !quiet) return <div class="calls">{rows()}</div>;
+  const single = ids.length === 1;
+  const { counts, state, target } = runSummary(ids, turn.calls);
   return (
     <div class="calls">
-      <button class="call-row fold" aria-expanded={open} onClick={() => setOpen(!open)}>
-        <span class="glyph ok" aria-hidden="true"><Icon name="check" size={12} /></span>
-        <span class="call-tool">{run.length} steps</span>
-        <span class="call-subject">{[...new Set(run.map((call) => call.tool))].join(" · ")}</span>
+      {!single && <button class="call-row fold" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <Glyph state={state} />
+        <span class="run-info">
+          <span class="run-counts">
+            <strong>{ids.length} tool calls</strong>
+            {counts.running > 0 && <span> · {counts.running} running</span>}
+            {counts.failed > 0 && <span class="failed"> · {counts.failed} failed</span>}
+            {counts.interrupted > 0 && <span> · {counts.interrupted} stopped</span>}
+          </span>
+          {target && <span class="call-subject">{target}</span>}
+        </span>
         <Icon name="forward" size={14} class={`chevron${open ? " open" : ""}`} />
-      </button>
-      {open && rows()}
+      </button>}
+      {(single || open) && ids.map((id) => <CallRow key={id} call={turn.calls[id]} turn={turn} onSingle={single ? setOpen : undefined} />)}
     </div>
   );
 }
@@ -144,29 +158,12 @@ function took(ms: number): string {
 }
 
 /** The turn's steps in order, with each run of consecutive tool calls drawn as one group. */
-function steps(turn: Turn): ComponentChildren[] {
-  const out: ComponentChildren[] = [];
-  let run: Call[] = [];
-  // What a call handed to another agent did: the calls that name it as their parent.
-  const inside = (call: Call) => (turn.children[call.id] ?? []).map((id) => turn.calls[id]);
-  const flush = () => {
-    if (run.length) out.push(<Run key={`g${out.length}`} run={run} inside={inside} />);
-    run = [];
-  };
-  for (const step of turn.steps) {
-    const id = step.slice(2);
-    if (step.startsWith("c:")) {
-      const call = turn.calls[id];
-      if (call && !call.parent) run.push(call);
-      continue;
-    }
-    const block = turn.blocks[id];
-    if (!block?.text.trim()) continue;
-    flush();
-    out.push(block.kind === "you" ? <Prompt key={step} text={block.text} /> : <Markdown key={step} text={block.text} cls={block.kind === "say" ? "" : "dim"} />);
-  }
-  flush();
-  return out;
+function steps(turn: Turn) {
+  return toolRuns(visibleSteps(turn)).map((step) => {
+    if (Array.isArray(step)) return <Run key={`g:${step[0]}`} ids={step} turn={turn} />;
+    const block = turn.blocks[step.slice(2)];
+    return block.kind === "you" ? <Prompt key={step} text={block.text} /> : <Markdown key={step} text={block.text} cls={block.kind === "say" ? "" : "dim"} />;
+  });
 }
 
 /** One turn. Drawn again only when that turn changed: the reducer keeps every other turn's

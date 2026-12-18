@@ -20,15 +20,16 @@ const BUDGET = 60 * 1024;
  *  tab is opened, so it is never on the way to approving something. */
 const LATER_BUDGET = 160 * 1024;
 /** What of the desktop app this page is built from, and nothing else of it. */
-const SHARED = [/^\.\.\/desktop\/src\/chat-constants\.ts$/, /^\.\.\/desktop\/src\/reduce\.ts$/, /^\.\.\/desktop\/src\/delivery\/model\.ts$/, /^\.\.\/desktop\/src\/voice\/dictation\.ts$/, /^\.\.\/desktop\/src\/design\/tokens\.css$/, /^\.\.\/desktop\/src\/fonts\/[^/]+\.woff2$/];
+const SHARED = [/^\.\.\/desktop\/src\/chat-(?:constants|follow)\.ts$/, /^\.\.\/desktop\/src\/(?:reduce|tool-runs|mcp-display)\.ts$/, /^\.\.\/desktop\/src\/delivery\/model\.ts$/, /^\.\.\/desktop\/src\/voice\/dictation\.ts$/, /^\.\.\/desktop\/src\/design\/tokens\.css$/, /^\.\.\/desktop\/src\/fonts\/[^/]+\.woff2$/];
 
 // The relay's `public/app/` is the app's signed page (`publish-app.mjs`), and wrangler runs this
 // before every deploy: only what this writes is cleared.
 rmSync(app ? out : join(out, "assets"), { recursive: true, force: true });
 mkdirSync(out, { recursive: true });
+const entries = { app: app ? "phone/src/app.tsx" : "phone/src/main.tsx", style: "phone/src/app.css" };
 const result = await build({
   absWorkingDir: join(here, ".."),
-  entryPoints: { app: app ? "phone/src/app.tsx" : "phone/src/main.tsx", style: "phone/src/app.css" },
+  entryPoints: entries,
   bundle: true,
   // A tab opened later is its own file: a dynamic `import()` is a chunk, not launch weight.
   splitting: true,
@@ -47,8 +48,13 @@ const result = await build({
 });
 
 const outputs = Object.keys(result.metafile.outputs);
-/** The output built from an entry point, by what it is: with chunks, a suffix names several files. */
-const entry = (suffix) => outputs.find((file) => file.endsWith(suffix) && result.metafile.outputs[file].entryPoint);
+/** Dynamic imports also have entry points. Only the requested entry can boot the phone page. */
+const entry = (suffix) => {
+  const source = suffix === ".js" ? entries.app : entries.style;
+  const file = outputs.find((path) => path.endsWith(suffix) && result.metafile.outputs[path].entryPoint === source);
+  if (!file) throw new Error(`No phone bundle for ${source}`);
+  return file;
+};
 const named = (suffix) => "/" + relative(out, join(here, "..", entry(suffix))).replaceAll("\\", "/");
 /** A file and everything it imports statically: what must arrive before the page runs. */
 function atLaunch(file, seen = new Set()) {
