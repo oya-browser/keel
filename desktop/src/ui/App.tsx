@@ -1,6 +1,7 @@
 // The main workspace composes lanes and shared waiting indicators without taking terminal input.
 import { quickCommands, runQuickCommand } from "../quick-commands";
 import { UpdateButton } from "./UpdateButton";
+import { FinishNotice } from "./FinishNotice";
 import { waiting as waitingForYou } from "../activity";
 import { restoreZoom, zoom } from "../zoom";
 import { useCallback, useEffect, useState, type ReactNode, type Dispatch, type SetStateAction } from "react";
@@ -130,6 +131,17 @@ function useWorkspacePanel() {
   return { panel, setPanel, expanded, setExpanded, togglePanel, closePanel };
 }
 
+/** Keep workspace feedback mounted while an individual lane closes or changes. */
+function WorkspaceOverlays() {
+  const warning = useStore((s) => s.finishWarnings?.[0]);
+  const dismiss = useStore((s) => s.dismissFinishWarning);
+  return <>
+    <Drop />
+    <FinishNotice warning={warning} dismiss={dismiss} />
+    <FileReferenceDrag />
+  </>;
+}
+
 export function App() {
   const ide = useIde((s) => s.layout === "ide");
   const active = useStore((s) => s.active);
@@ -247,8 +259,7 @@ export function App() {
       <Handle name={ideActive ? "--coding-sidebar-w" : "--sidebar-w"} min={240} max={ideActive ? 480 : 360} fallback={ideActive ? 320 : 240} from="left" />
       <WorkspaceMain lane={lane} overlay={overlay} showPanel={showPanel} expanded={expanded} ideActive={ideActive} shell={shell} setShell={setShell} closePanel={closePanel} workspace={workspace} conversation={conversation} setConversation={setConversation} showGit={showGit} />
       <StatusBar attention={!sidebar && <><AttentionButton open={attention.show} /><TasksButton open={() => setTasksOpen(true)} /></>} layout={lane ? <LayoutSwitch /> : undefined} openTab={showTab} panel={showPanel} togglePanel={togglePanel} sidebar={sidebar} toggleSidebar={toggleSidebar} />
-      <Drop />
-      <FileReferenceDrag />
+      <WorkspaceOverlays />
       {palette && <PaletteHost lane={lane} close={() => setPalette(false)} actions={{ showAttention: attention.show, showTab, togglePanel, toggleSidebar, focusTerminal, setShell, setAsking }} />}
       {attention.open && <AttentionDialog close={attention.close} activate={attention.activate} openRecurring={(project) => { setTasksInitial({ project, recurring: true }); setTasksOpen(true); }} openProject={async () => { await pickProject(); if (useStore.getState().order.length) attention.close(); }} />}
       {tasksOpen && <TasksDialog initial={tasksInitial} close={() => { setTasksOpen(false); setTasksInitial(undefined); }} />}

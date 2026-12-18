@@ -553,6 +553,27 @@ button.link {
   font-size: var(--t-small);
 }
 
+/* Cleanup warnings outlive their lane. Keep Dismiss reachable when a branch name wraps. */
+.finish-notice {
+  position: fixed;
+  z-index: 20;
+  bottom: calc(var(--statusbar-h, 32px) + 12px);
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(34rem, calc(100% - 24px));
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 12px 16px;
+  color: var(--text);
+  background: var(--raised);
+  border: 1px solid var(--warn);
+  border-radius: 12px;
+  box-shadow: var(--shadow);
+}
+.finish-notice span { flex: 1; max-height: 35vh; overflow-y: auto; overflow-wrap: anywhere; }
+.finish-notice button { flex: none; }
+
 /* Approval strip: docked under the terminal, pushing it up. */
 .strip {
   flex: none;

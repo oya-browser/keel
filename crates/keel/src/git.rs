@@ -140,7 +140,7 @@ pub fn output_before(
     deadline: Instant,
     stop: &std::sync::atomic::AtomicBool,
 ) -> std::io::Result<Output> {
-    collect_until(command, deadline, stop, None, None)
+    collect_until(command, deadline, stop, None, None, Stdio::null())
 }
 
 /// Bound captured subprocess output before allocation; oversized remote data kills and reaps its tree.
@@ -150,7 +150,7 @@ pub(crate) fn bounded_before(
     limit: usize,
 ) -> std::io::Result<Output> {
     static NEVER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    collect_until(command, deadline, &NEVER, None, Some(limit))
+    collect_until(command, deadline, &NEVER, None, Some(limit), Stdio::null())
 }
 
 /// Stream under the same deadline as preparation, without retaining provider file contents.
@@ -160,7 +160,38 @@ pub fn stream_before(
     stop: &std::sync::atomic::AtomicBool,
     consume: impl FnMut(&[u8]) + Send + 'static,
 ) -> std::io::Result<Output> {
-    collect_until(command, deadline, stop, Some(Box::new(consume)), None)
+    collect_until(
+        command,
+        deadline,
+        stop,
+        Some(Box::new(consume)),
+        None,
+        Stdio::null(),
+    )
+}
+
+/// Supply a complete reference transaction at EOF while retaining the normal deadline,
+/// process group and pipe draining. No writer can block waiting for Git to start reading.
+pub(crate) fn update_refs(root: &Utf8Path, transaction: &[u8]) -> Result<(), String> {
+    use std::io::{Seek, Write};
+    static NEVER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let args = ["update-ref", "--no-deref", "--stdin", "-z"];
+    let mut cmd = command(root);
+    cmd.args(args);
+    let mut input = tempfile::tempfile().map_err(|e| e.to_string())?;
+    input
+        .write_all(transaction)
+        .and_then(|()| input.rewind())
+        .map_err(|e| e.to_string())?;
+    let output = collect_until(
+        cmd,
+        Instant::now() + CEILING,
+        &NEVER,
+        None,
+        None,
+        input.into(),
+    );
+    finish(output, &args, true).map(|_| ())
 }
 
 type Consumer = Box<dyn FnMut(&[u8]) + Send>;
@@ -172,6 +203,7 @@ fn collect_until(
     stop: &std::sync::atomic::AtomicBool,
     mut consume: Option<Consumer>,
     limit: Option<usize>,
+    stdin: Stdio,
 ) -> std::io::Result<Output> {
     use crate::signals::Leads;
     check_deadline(deadline, stop)?;
@@ -179,7 +211,7 @@ fn collect_until(
     // credential helper that forks and hangs left its children reparented to init.
     command.lead_group();
     let mut child = command
-        .stdin(Stdio::null())
+        .stdin(stdin)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
