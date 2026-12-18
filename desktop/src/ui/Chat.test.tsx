@@ -8,7 +8,17 @@ import type { Lane } from "../store";
 import { Chat } from "./Chat";
 import { Composer } from "./Composer";
 
-const fixture = vi.hoisted(() => ({ lanes: {} as Record<string, Lane>, projects: {} }));
+const fixture = vi.hoisted(() => ({ lanes: {} as Record<string, Lane>, projects: {}, inspect: false }));
+// Drive the same disclosure action as the button during server rendering, without a DOM.
+vi.mock("./chat-rows", async (load) => {
+  const actual = await load<typeof import("./chat-rows")>();
+  return { ...actual, useChatRows(...args: Parameters<typeof actual.useChatRows>) {
+    const view = actual.useChatRows(...args);
+    const closed = view.rows.find((row) => row.run && !row.run.open);
+    if (fixture.inspect && closed) view.disclose(closed.key, true);
+    return view;
+  } };
+});
 vi.mock("../store", () => ({
   AGENT_NAME: { codex: "Codex" }, rememberedCommands: () => [], oneShot: () => false,
   useStore: (select: (state: typeof fixture) => unknown) => select(fixture),
@@ -21,6 +31,7 @@ vi.mock("react-virtuoso", () => ({
 }));
 
 beforeEach(() => {
+  fixture.inspect = false;
   fixture.lanes = {};
   const conv = applyFrames({ turns: [] }, [
     { op: "open", turn: "t", prompt: "Review this" },
@@ -33,6 +44,37 @@ beforeEach(() => {
 });
 
 const renderChat = () => renderToStaticMarkup(<Chat lane="chat" />);
+
+it.each(["codex", "claude", "antigravity"] as const)("keeps a mixed %s run in one disclosure live and on replay", (agent) => {
+  const lane = fixture.lanes.chat;
+  lane.agent = agent;
+  const calls = Array.from({ length: 19 }, (_, i) => [
+    { op: "call", turn: "t", id: `c${i}`, tool: "Bash", input: { command: `step-${i}` } },
+    ...(i === 18 ? [] : [{ op: "result", turn: "t", id: `c${i}`, state: i < 3 ? "failed" : "ok" }]),
+  ]).flat();
+  const frames = [{ op: "open", turn: "t", prompt: "Check" }, ...calls];
+  lane.conv = applyFrames(lane.conv, frames);
+  const live = renderChat();
+  expect(live).toMatch(/aria-expanded="false".*19 tool calls.*1 running.*3 failed.*step-18/);
+  expect(live).not.toMatch(/<details|step-0|Succeeded/);
+  lane.conv = applyFrames(lane.conv, [...frames, { op: "close", turn: "t", reason: "interrupted" }]);
+  expect(renderChat()).toMatch(/19 tool calls.*3 failed.*1 stopped/);
+  fixture.inspect = true;
+  const open = renderChat();
+  expect(open).toMatch(/aria-expanded="true".*step-0.*Failed.*step-17.*Succeeded.*step-18.*Stopped/);
+  expect(open.match(/<details>/g)).toHaveLength(19);
+});
+
+it("shows success only after every call succeeded", () => {
+  const lane = fixture.lanes.chat;
+  lane.conv = applyFrames(lane.conv, [
+    { op: "call", turn: "t", id: "other", tool: "Read", subject: "README.md" },
+    { op: "result", turn: "t", id: "cmd", state: "ok" },
+  ]);
+  expect(renderChat()).not.toContain("Succeeded");
+  lane.conv = applyFrames(lane.conv, [{ op: "result", turn: "t", id: "other", state: "ok" }]);
+  expect(renderChat()).toMatch(/2 tool calls.*Succeeded/);
+});
 
 function endTurn(reason = "done") {
   const lane = fixture.lanes.chat;
@@ -64,7 +106,10 @@ it("limits command and child previews while keeping the full command available",
     { op: "call", turn: "t", id: "long", tool: "Bash", input: { command } },
     { op: "call", turn: "t", id: "child", tool: "Bash", parent: "cmd", input: { command } },
   ]);
-  expect(renderChat().match(/x+…/g)).toEqual(Array(2).fill("x".repeat(MAX_ACTIVITY_PREVIEW - 1) + "…"));
+  const preview = "x".repeat(MAX_ACTIVITY_PREVIEW - 1) + "…";
+  expect(renderChat().match(/x+…/g)).toEqual([preview]);
+  fixture.inspect = true;
+  expect(renderChat().match(/x+…/g)).toEqual([preview, preview, preview]);
   expect(lane.conv.turns[0].calls.long.input?.command).toBe(command);
 });
 
@@ -153,6 +198,8 @@ it("names nested and running MCP tools once and retains distinct subjects", () =
     { op: "call", turn: "t", id: "kid", tool: "mcp__team_docs__findFiles", parent: "mem", subject: "README.md" },
     { op: "call", turn: "t", id: "issue", tool: "mcp__github__create_issue", subject: "Fix login" },
   ]);
+  expect(renderChat()).toMatch(/3 tool calls.*3 running.*GitHub · Create issue Fix login/);
+  fixture.inspect = true;
   const chat = renderChat();
   expect(chat).toMatch(/>Keel Memory<.*1 step · Team Docs · Find files README.md/);
   expect(chat).not.toContain(">task_memory<");

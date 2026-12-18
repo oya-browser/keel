@@ -2,6 +2,7 @@
 // types into the computer's terminal; a lane running outside Oya Factory says to type there.
 import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { inspectActivity } from "../../../desktop/src/chat-follow";
 import { Card } from "./cards";
 import { Pictures, type Picture } from "./pictures";
 import { canSteer } from "./steer";
@@ -258,7 +259,17 @@ function useFollow(view: LaneView, tab: Tab, limit: number, cards: number) {
     setBehind(false);
     pin();
   };
-  return { scroller, scrolled, behind, toBottom, hold };
+  // Keep the disclosure under the reader's finger when the next message arrives.
+  const afterCollapse = useRef(0);
+  useEffect(() => () => cancelAnimationFrame(afterCollapse.current), []);
+  const inspect = (event: MouseEvent) => {
+    const button = event.target instanceof Element && event.target.closest(".call-row");
+    if (!button) return;
+    cancelAnimationFrame(afterCollapse.current);
+    const opening = button.matches('[aria-expanded="false"]');
+    afterCollapse.current = inspectActivity(opening, () => { atBottom.current = false; }, scrolled);
+  };
+  return { scroller, scrolled, behind, toBottom, hold, inspect };
 }
 
 type Tab = "chat" | "terminal" | "browser" | "changes";
@@ -353,7 +364,7 @@ export function LaneScreen({ state, app, stopped }: { state: State; app: Control
   const [selected, show] = useState<Tab>(open.terminal ? "terminal" : "chat");
   const available = !!info && open.readState !== "unavailable";
   const tab = !available || (selected === "terminal" && !typed(info)) || (selected === "browser" && !info.browser) ? "chat" : selected;
-  const { scroller, scrolled, behind, toBottom, hold } = useFollow(open.view, tab, limit, cards.length);
+  const { scroller, scrolled, behind, toBottom, hold, inspect } = useFollow(open.view, tab, limit, cards.length);
   const now = laneState(undefined, undefined, open);
   const terminal = !!info && typed(info);
   const watched = !!info && readOnly(info) && !terminal;
@@ -418,7 +429,7 @@ export function LaneScreen({ state, app, stopped }: { state: State; app: Control
       {tab === "terminal" && info && <LiveTerminal app={app} lane={info} online={!away} view={() => setTab("chat")} />}
       {tab === "browser" && info && <LiveBrowser app={app} lane={info} online={!away && state.status.kind === "online"} ask={(words) => (setSeed({ words, n: Date.now() }), setTab("chat"))} />}
       {tab === "changes" && info && <Changes app={app} lane={info} counted={setChanged} onBack={(close) => (inner.current = close)} />}
-      <div class="turns" ref={scroller} onScroll={scrolled} hidden={tab !== "chat"}>
+      <div class="turns" ref={scroller} onScroll={scrolled} onClickCapture={inspect} hidden={tab !== "chat"}>
         {online && emptyChat(open) && <p class="dim pad">{watched ? "Nothing here yet. Start it on the computer." : "Nothing here yet. Send a message to start."}</p>}
         {turns.length > limit && <button class="link" onClick={() => (hold(), setLimit(limit + RECENT_TURNS))}>Show earlier</button>}
         {online && open.view.cut && turns.length <= limit && <button class="link" onClick={() => (hold(), setLimit(limit + RECENT_TURNS), app.earlier())}>Show earlier</button>}

@@ -5,7 +5,7 @@
   "scripts": {
     "dev": "wrangler dev --port 8787 --var PLAN_CHECK:off",
     "check": "tsc --noEmit && tsc --noEmit -p phone",
-    "test": "node phone/build.mjs && vitest run",
+    "test": "node phone/build.mjs && node phone/build.mjs --app && vitest run",
     "deploy:dev": "wrangler deploy --env dev",
     "deploy:prod": "node phone/publish-app.mjs && wrangler deploy --env prod",
     "build": "node phone/build.mjs"

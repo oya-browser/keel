@@ -308,7 +308,7 @@ button.group-row { background: none; border-radius: 0; }
   white-space: pre;
   overflow-wrap: normal;
 }
-/* Consecutive tool calls read as one inset group, a row each. */
+/* Consecutive calls share one disclosure, even while running or after a failure. */
 .calls { background: var(--surface); border-radius: 12px; overflow: hidden; }
 .call { position: relative; }
 .call + .call::before { content: ""; position: absolute; top: 0; left: 40px; right: 0; height: 0.5px; background: var(--separator); }
@@ -327,7 +327,7 @@ button.group-row { background: none; border-radius: 0; }
 .glyph.running { background: none; color: var(--dim); }
 .call-tool { font-weight: 600; flex-shrink: 0; }
 .call-subject { color: var(--dim); font: 0.8125rem/1.3 var(--mono); min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.call-detail { padding: 0 12px 12px 40px; display: grid; gap: 8px; }
+.call-detail { padding: 0 12px 12px clamp(12px, 10%, 40px); display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; overflow-wrap: anywhere; }
 .call-detail .code { background: var(--bg); }
 .call-row .chevron { flex: none; margin-left: auto; color: var(--faint); transition: transform 0.18s ease; }
 .call-row .chevron.open { transform: rotate(90deg); }
@@ -754,7 +754,14 @@ a.lane-row:active { transform: scale(0.985); background: var(--e2); }
 /* Tool calls: one mono line each, like a log; a long quiet run folds to a single line. */
 .calls { border-radius: 14px; overflow: hidden; }
 .call-row { min-height: 44px; padding: 0 12px; gap: 10px; font: 0.8125rem/1.3 var(--mono); }
-.call-tool { font-weight: 600; color: var(--text); flex: none; }
+.call-tool { font-weight: 600; color: var(--text); flex: 0 1 auto; min-width: 0; max-width: 65%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.call-row.fold { padding-block: 8px; font-family: inherit; }
+.run-info { min-width: 0; display: grid; gap: 3px; }
+.run-counts { display: flex; flex-wrap: wrap; column-gap: 4px; color: var(--dim); }
+.run-counts > * { white-space: nowrap; }
+.run-counts strong { color: var(--text); font-weight: 600; }
+.run-counts .failed { color: var(--del); }
+.call-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .call-subject { color: var(--dim); min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .call-count { flex: none; font: 600 0.75rem/1 var(--mono); padding: 3px 7px; border-radius: 99px; background: var(--e2); color: var(--dim); }
 .call + .call, .fold + .call { box-shadow: inset 0 0.5px 0 var(--separator); }

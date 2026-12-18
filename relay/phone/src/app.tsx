@@ -15,13 +15,12 @@ import { App, deviceName, Replace } from "./shell";
 import { addPluginListener, invoke } from "@tauri-apps/api/core";
 import { useStore } from "./store";
 import { useOnSale } from "./sale";
-import { checkPermissions, Format, openAppSettings, requestPermissions, scan } from "@tauri-apps/plugin-barcode-scanner";
 
-/** Start the controller for `pairing`, telling the app where the computer is first. */
 /** The address of the sample computer in `demo.ts`: a pairing that carries it reaches no network. */
 const DEMO_ADDRESS = "demo";
 const isDemo = (pairing: Pairing | undefined) => pairing?.address === DEMO_ADDRESS;
 
+/** Start the controller for `pairing`, telling the app where the computer is first. */
 async function begin(pairing: Pairing): Promise<Controller> {
   // Loaded only when asked for: the sample lanes are not part of what every launch pays for.
   const demo = isDemo(pairing) ? (await import("./demo")).demoFetch : undefined;
@@ -37,92 +36,8 @@ async function begin(pairing: Pairing): Promise<Controller> {
   });
 }
 
-/** What the first screen says, by what just happened. */
-const SAID = {
-  start: { title: "Pair this phone with your computer", body: "", alert: false },
-  notOurs: { title: "This isn’t an Oya Factory code.", body: "Scan the one under Pair a phone on your computer.", alert: true },
-  notALink: { title: "The copied text isn’t a pairing link.", body: "On your computer, choose Pair a phone, then Copy link.", alert: true },
-  failed: { title: "Couldn’t reach your computer.", body: "Check that this phone is on the same network, or scan a new code.", alert: true },
-  noCamera: { title: "Camera access is off.", body: "Turn on Camera for Oya Factory in Settings, or choose Copy link on your computer and paste it here.", alert: true },
-} as const;
-
-/** The camera, asked for the first time if need be. False when the person said no. */
-async function camera(): Promise<boolean> {
-  const now = await checkPermissions();
-  if (now === "granted") return true;
-  return (await requestPermissions()) === "granted";
-}
-
-/** Nothing paired yet: the person scans the code on the computer, or pastes its link. */
-function Unpaired({ use, said: first = "start" }: { use(pairing: Pairing): void; said?: keyof typeof SAID }) {
-  const [said, setSaid] = useState<keyof typeof SAID>(first);
-  const [scanning, setScanning] = useState(false);
-  const scanCode = async () => {
-    setScanning(true);
-    try {
-      if (!(await camera().catch(() => false))) return setSaid("noCamera");
-      const scanned = await scan({ windowed: false, formats: [Format.QRCode] }).catch(() => undefined);
-      if (!scanned) return;
-      const pairing = parseLink(scanned.content);
-      if (pairing) use(pairing);
-      else setSaid("notOurs");
-    } finally {
-      setScanning(false);
-    }
-  };
-  // A field to paste into, not a clipboard read: iOS asks before a page reads the clipboard,
-  // and in the app's web view that read never answered. Pasting into a field needs no asking.
-  const [pasting, setPasting] = useState(false);
-  const typed = (text: string) => {
-    if (!text.trim()) return;
-    const pairing = parseLink(text);
-    if (pairing) use(pairing);
-    else setSaid("notALink");
-  };
-  const { title, body, alert } = SAID[said];
-  return (
-    <main class="pair">
-      <AppTile />
-      <div class="pair-body" role={alert ? "alert" : "status"}>
-        <h1 tabIndex={-1}>{title}</h1>
-        {body && <p class="dim">{body}</p>}
-        {said === "start" && (
-          <ol class="steps">
-            <li><span class="badge"><Icon name="laptop" size={22} /></span><span><b>Open Oya Factory</b><span class="dim">On the computer your lanes run on.</span></span></li>
-            <li><span class="badge"><Icon name="link" size={22} /></span><span><b>Choose Pair a phone</b><span class="dim">It shows a code for this phone.</span></span></li>
-            <li><span class="badge"><Icon name="scan" size={22} /></span><span><b>Scan the code</b><span class="dim">Then confirm on the computer.</span></span></li>
-          </ol>
-        )}
-      </div>
-      <div class="pair-actions">
-        {said === "noCamera" ? (
-          <button class="wide primary" onClick={() => void openAppSettings()}>Open Settings</button>
-        ) : (
-          <button class="wide primary" disabled={scanning} onClick={() => void scanCode()}>{scanning ? "Opening Camera…" : <><Icon name="scan" size={20} />Scan Code</>}</button>
-        )}
-        {pasting ? (
-          <>
-            <input
-              class="field"
-              aria-label="Pairing link"
-              placeholder="Paste the link here"
-              autoFocus
-              autoCapitalize="off"
-              autoCorrect="off"
-              spellcheck={false}
-              onInput={(e) => typed((e.target as HTMLInputElement).value)}
-            />
-            <button class="link" onClick={() => setPasting(false)}>Cancel</button>
-          </>
-        ) : (
-          <button class="link" onClick={() => setPasting(true)}>Paste a Link Instead</button>
-        )}
-        {/* The app before a computer is paired: sample lanes, so there is something to look at. */}
-        {!pasting && <button class="link" onClick={() => void import("./demo").then(({ DEMO }) => use(DEMO))}>See a Demo</button>}
-      </div>
-    </main>
-  );
-}
+// The signed app page includes this screen locally, off the launch path for paired phones.
+const Unpaired = deferred("pairing", () => import("./unpaired").then((m) => m.Unpaired));
 
 /** Between a scan and the first screen: never blank, and never for good. */
 function Connecting() {
@@ -146,6 +61,17 @@ function Notifications({ app }: { app: Controller }) {
   const [now, setNow] = useState(() => phoneStorage()?.getItem(ASKED) ?? null);
   const keep = (value: string) => (phoneStorage()?.setItem(ASKED, value), setNow(value));
   const [failed, setFailed] = useState<string>();
+  const [settingsFailed, setSettingsFailed] = useState(false);
+  // Paired launches need the scanner plugin only if the person opens system settings.
+  const openAppSettings = async () => {
+    setSettingsFailed(false);
+    try {
+      const scanner = await import("@tauri-apps/plugin-barcode-scanner");
+      await scanner.openAppSettings();
+    } catch {
+      setSettingsFailed(true);
+    }
+  };
   const [busy, setBusy] = useState(false);
   const attempt = useRef(0);
   const register = async () => {
@@ -183,6 +109,7 @@ function Notifications({ app }: { app: Controller }) {
     return () => { attempt.current++; };
   }, [paired]);
   if (!paired) return <p class="denied">Reconnect to manage notifications.</p>;
+  if (settingsFailed) return <p class="denied" role="alert">Couldn’t open Settings. Open Settings on your phone and choose Oya Factory. <button class="link" onClick={openAppSettings}>Try Again</button></p>;
   if (failed && now === "on") return <p class="denied" role="alert">Notifications aren’t set up. {failed} <button class="link" onClick={turnOn}>Try Again</button></p>;
   if (now === null)
     return (
@@ -294,7 +221,12 @@ function AppRoot() {
         if (!project) return;
         stop();
         location.hash = `#lane/${project.id}/${encodeURIComponent(lane)}`;
-        void invoke<string | null>("debug_say").then((words) => words && ((underTest = true), say(words))).catch(() => undefined);
+        void invoke<string | null>("debug_say").then(async (words) => {
+          if (!words) return;
+          const { say } = await import("./debug-say");
+          underTest = true;
+          say(words);
+        }).catch(() => undefined);
       });
     }).catch(() => undefined);
   }
@@ -302,94 +234,13 @@ function AppRoot() {
   if (app) return <App app={app} demo={inDemo && <LeaveDemo />}
     extras={<>{!inDemo && <Notifications app={app} />}<PlanRow /></>}
     plan={(close) => <PlanScreen app={app} name={inDemo ? "your computer" : (kept?.name ?? "your computer")} demo={inDemo} close={close} />} />;
-  return starting ? <Connecting /> : <Unpaired use={use} said={failed ? "failed" : "start"} />;
+  return starting ? <Connecting /> : <Unpaired parseLink={parseLink} use={use} said={failed ? "failed" : "start"} />;
 }
 
 /** Set once a development build was launched with `--say`: only then is its link taken for a
  *  protected one, so a simulator on plain Wi-Fi can exercise what needs one. A release build
  *  has no `--say` and never sets it. */
 let underTest = false;
-
-/** A development build's `--say`: types into the lane's own field and presses its own Send,
- *  once the lane has drawn them, so the path under test is the one a thumb takes. Words that
- *  begin `!pic ` first put a drawn picture through the lane's own file input, and `!tap` presses
- *  what a selector names. */
-function say(words: string, tries = 40) {
-  // Taps need no lane open, so a screen can be photographed with no keyboard ever raised.
-  if (words.startsWith("!tap ")) return void steps(words.slice(5).split(" >> "));
-  const field = document.querySelector<HTMLTextAreaElement>(".compose textarea");
-  if (!field || field.disabled) return void (tries && setTimeout(() => say(words, tries - 1), 250));
-  // `!tap <selector>` presses every element matching it instead: a row, Stop, a card's button.
-  // `!tap <selector>` presses what it names instead; `a >> b` presses each in turn, waiting for
-  // it to exist, and a last step of `type:words` types into the terminal's field and sends.
-  const pictured = words.startsWith("!pic ");
-  if (pictured) void picture();
-  field.value = pictured ? words.slice(5) : words;
-  field.dispatchEvent(new Event("input", { bubbles: true }));
-  const press = (left = 60) => {
-    const go = document.querySelector<HTMLButtonElement>(".message-row .message-action");
-    // With a picture, Send waits for its thumbnail: the upload has finished.
-    if (go && !go.disabled && (!pictured || document.querySelector(".pictures canvas"))) return go.click();
-    if (left) setTimeout(() => press(left - 1), 250);
-  };
-  setTimeout(press, 300);
-}
-
-/** A development build's chained presses; see `say`. */
-function steps(left: string[], tries = 60) {
-  const [step, ...rest] = left;
-  if (!step) return;
-  const again = () => void (tries && setTimeout(() => steps(left, tries - 1), 250));
-  if (step.startsWith("type:")) {
-    // Into the live terminal as a keyboard would: its own hidden field takes the text.
-    const field = document.querySelector<HTMLTextAreaElement>(".xterm-helper-textarea");
-    if (!field) return again();
-    field.focus();
-    document.execCommand("insertText", false, step.slice(5));
-    return void setTimeout(() => steps(rest), 600);
-  }
-  if (step.startsWith("at:")) {
-    // A tap on the browser's picture, at a fraction of it: `at:0.5,0.2`.
-    const shot = document.querySelector<HTMLCanvasElement>(".browser-shot canvas");
-    const box = shot?.getBoundingClientRect();
-    if (!shot || !box?.width || !document.querySelector(".browser-frame.zoomed")) return again();
-    const [x, y] = step.slice(3).split(",").map(Number);
-    shot.dispatchEvent(new MouseEvent("click", { bubbles: true, clientX: box.left + box.width * x, clientY: box.top + box.height * y }));
-    return void setTimeout(() => steps(rest), 2500);
-  }
-  if (step.startsWith("page:")) {
-    // Into the browser tab's own field, then its Send.
-    const field = document.querySelector<HTMLInputElement>(".browser-foot .term-field");
-    if (!field || field.disabled) return again();
-    field.value = step.slice(5);
-    field.dispatchEvent(new Event("input", { bubbles: true }));
-    return void setTimeout(() => (document.querySelector<HTMLButtonElement>(".browser-foot .go.send")?.click(), setTimeout(() => steps(rest), 4000)), 400);
-  }
-  const found = [...document.querySelectorAll<HTMLElement>(step)].filter((el) => !(el as HTMLButtonElement).disabled);
-  if (!found.length) return again();
-  found.forEach((el) => el.click());
-  setTimeout(() => steps(rest), 600);
-}
-
-/** A picture with words an agent can read back, given to the file input as a chosen photo is. */
-async function picture() {
-  const canvas = document.createElement("canvas");
-  canvas.width = 2400;
-  canvas.height = 1600;
-  const pen = canvas.getContext("2d")!;
-  pen.fillStyle = "#1c1c1e";
-  pen.fillRect(0, 0, canvas.width, canvas.height);
-  pen.fillStyle = "#cdee1f";
-  pen.font = "bold 220px sans-serif";
-  pen.fillText("PURPLE OTTER 47", 160, 860);
-  const blob = await new Promise<Blob | null>((done) => canvas.toBlob(done, "image/png"));
-  const input = document.querySelector<HTMLInputElement>(".compose-row input[type=file]");
-  if (!blob || !input) return;
-  const chosen = new DataTransfer();
-  chosen.items.add(new File([blob], "drawn.png", { type: "image/png" }));
-  input.files = chosen.files;
-  input.dispatchEvent(new Event("change", { bubbles: true }));
-}
 
 openFromNotifications();
 render(<AppRoot />, document.getElementById("app")!);

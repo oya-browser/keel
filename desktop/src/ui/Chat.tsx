@@ -1,9 +1,11 @@
 // The virtual conversation follows streaming output without taking control of manual scrolling.
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { mcpDisplay } from "../mcp-display";
-import { CHAT_BOTTOM_TOLERANCE, MAX_ACTIVITY_PREVIEW } from "../chat-constants";
-import { returnedToBottom } from "../chat-follow";
-import { Virtuoso, type VirtuosoHandle, type StateSnapshot } from "react-virtuoso";
+import { CHAT_BOTTOM_TOLERANCE } from "../chat-constants";
+import { previewText, runSummary } from "../tool-runs";
+import { useChatRows, type Row } from "./chat-rows";
+import { atChatBottom, inspectActivity, returnedToBottom } from "../chat-follow";
+import { Virtuoso, type VirtuosoHandle } from "react-virtuoso";
 import { AGENT_NAME, useStore } from "../store";
 import { Markdown, Copy } from "./Markdown";
 import { Icon } from "./icons";
@@ -22,26 +24,9 @@ import { distinct, signedOut, signIn, signInCommand } from "../sign-in";
 /** Lines of an edit shown before it is opened. */
 const GLANCE_ROWS = 12;
 
-type Row = { turn: number; step: string; key: string };
-const scrolls = new Map<string, StateSnapshot>();
+type Disclose = (key: string, open: boolean) => void;
 const expanded = new Set<string>();
 const following = new Map<string, boolean>();
-const TURN = "\u0002";
-const STEP = "\u0001";
-const shapes = new WeakMap<Turn, string>();
-/** A turn's id and the steps that draw a row; empty reasoning draws nothing. */
-function shapeOf(t: Turn): string {
-  let shape = shapes.get(t);
-  if (shape === undefined) {
-    const steps = t.steps.filter((step) => {
-      const block = step.startsWith("b:") ? t.blocks[step.slice(2)] : undefined;
-      return block?.kind !== "think" || !!block.text.trim();
-    });
-    shape = [t.id, ...steps].join(STEP);
-    shapes.set(t, shape);
-  }
-  return shape;
-}
 
 /** Virtualize by step so new output can follow the turn without moving someone reading history. */
 export function Chat({ lane }: { lane: string }) {
@@ -50,11 +35,7 @@ export function Chat({ lane }: { lane: string }) {
   // by identity, so a token re-reads one turn rather than serialising all of them — which this
   // used to do on every store update from any lane.
   const turns = useStore((s) => s.lanes[lane]?.conv.turns);
-  const shape = useMemo(() => (turns ?? []).map(shapeOf).join(TURN), [turns]);
-  const rows = useMemo(() => (shape ? shape.split(TURN) : []).flatMap((one, turn) => {
-    const [id, ...steps] = one.split(STEP);
-    return [{ turn, step: "prompt", key: `${id}:prompt` }, ...steps.map((step) => ({ turn, step, key: `${id}:${step}` })), { turn, step: "end", key: `${id}:end` }];
-  }), [shape]);
+  const { rows, disclose, remember: savePosition, snapshot } = useChatRows(lane, turns);
   const loaded = useStore((s) => s.lanes[lane]?.loaded);
   const running = useStore((s) => s.lanes[lane]?.running);
   const agent = useStore((s) => s.lanes[lane]?.agent);
@@ -63,7 +44,6 @@ export function Chat({ lane }: { lane: string }) {
   // scrolls back into view, and an old turn rising again on every scroll is noise, not life.
   const born = useRef(rows.length);
   const [bottom, setBottom] = useState(true);
-  const saved = useRef(scrolls.get(lane));
   const follow = useRef(following.get(lane) ?? true);
   const frame = useRef(0);
   const [scroller, setScroller] = useState<HTMLElement | null>(null);
@@ -79,57 +59,91 @@ export function Chat({ lane }: { lane: string }) {
     // Content growth is not a user scroll. Only user input can detach the tail;
     // reaching the bottom (or Jump to latest) attaches it again.
     let previousTop = scroller.scrollTop;
-    const pause = () => { previousTop = scroller.scrollTop; follow.current = false; following.set(lane, false); };
+    let afterCollapse = 0;
+    const pause = () => {
+      cancelAnimationFrame(afterCollapse);
+      previousTop = scroller.scrollTop; follow.current = false; following.set(lane, false);
+    };
+    const resume = () => { follow.current = true; following.set(lane, true); };
     const wheel = (e: WheelEvent) => { if (e.deltaY < 0) pause(); };
     const key = (e: KeyboardEvent) => { if (["ArrowUp", "PageUp", "Home"].includes(e.key)) pause(); };
     const pointer = (e: PointerEvent) => { if (e.target === scroller) pause(); };
+    // A click also covers keyboard activation. Pause before Virtuoso measures the new rows.
+    const inspect = (e: MouseEvent) => {
+      const button = e.target instanceof Element && e.target.closest(".tool-run, .chat-activity summary");
+      if (!button) return;
+      const opening = button.matches('.tool-run[aria-expanded="false"], details:not([open]) > summary');
+      cancelAnimationFrame(afterCollapse);
+      afterCollapse = inspectActivity(opening, pause, () => { if (atChatBottom(scroller)) resume(); });
+    };
     const scroll = () => {
-      if (!follow.current && returnedToBottom(previousTop, scroller)) {
-        follow.current = true; following.set(lane, true);
-      }
+      if (!follow.current && returnedToBottom(previousTop, scroller)) resume();
       previousTop = scroller.scrollTop;
     };
     scroller.addEventListener("wheel", wheel, { passive: true });
     scroller.addEventListener("touchmove", pause, { passive: true });
     scroller.addEventListener("keydown", key);
     scroller.addEventListener("pointerdown", pointer);
+    scroller.addEventListener("click", inspect, true);
     scroller.addEventListener("scroll", scroll, { passive: true });
     const resize = new ResizeObserver(stick);
     resize.observe(scroller);
     stick();
     return () => {
-      resize.disconnect(); cancelAnimationFrame(frame.current);
+      resize.disconnect(); cancelAnimationFrame(frame.current); cancelAnimationFrame(afterCollapse);
       scroller.removeEventListener("wheel", wheel);
       scroller.removeEventListener("touchmove", pause);
       scroller.removeEventListener("keydown", key);
       scroller.removeEventListener("pointerdown", pointer);
+      scroller.removeEventListener("click", inspect, true);
       scroller.removeEventListener("scroll", scroll);
     };
   }, [lane, scroller, stick]);
-  const remember = () => list.current?.getState((state) => scrolls.set(lane, state));
+  const remember = () => list.current?.getState(savePosition);
   if (!rows.length) return <div className="chat-empty" data-reference-target={lane}><div className="chat-empty-mark">{running ? <Working /> : <Icon name="chat" size={24} />}</div>
     <h2>{!loaded ? "Opening your conversation…" : running ? "Starting your agent…" : "What are we building?"}</h2>
     <p>{loaded && !running ? `Work with ${AGENT_NAME[agent ?? "claude"]} in this lane. Ask a question, attach context, or start a task.` : "Your conversation and workspace stay together."}</p>
     {loaded && !running && <span className="small faint">@ for files · / for commands · Shift+Enter for a new line</span>}</div>;
   return <div className="chat-transcript" aria-label="Conversation" data-reference-target={lane}>
     <Virtuoso ref={list} scrollerRef={scrollerRef} data={rows} computeItemKey={(_, row) => row.key}
-      {...(saved.current ? { restoreStateFrom: saved.current } : { initialTopMostItemIndex: rows.length - 1 })}
+      {...(snapshot ? { restoreStateFrom: snapshot } : { initialTopMostItemIndex: rows.length - 1 })}
       rangeChanged={remember} isScrolling={(scrolling) => { if (!scrolling) remember(); }}
       followOutput={() => follow.current ? "auto" : false} totalListHeightChanged={stick} atBottomStateChange={setBottom} atBottomThreshold={CHAT_BOTTOM_TOLERANCE}
-      increaseViewportBy={300} itemContent={(i, row) => <ChatRow lane={lane} row={row} fresh={i >= born.current} streaming={!!running && i === rows.length - 2} />} />
+      increaseViewportBy={300} itemContent={(i, row) => <ChatRow lane={lane} row={row} disclose={disclose} fresh={i >= born.current} streaming={!!running && i === rows.length - 2} />} />
     {!bottom && <button className="chat-jump" onClick={() => { follow.current = true; following.set(lane, true); stick(); }}>Jump to latest ↓</button>}
   </div>;
 }
 
-const ChatRow = memo(function ChatRow({ lane, row, fresh, streaming }: { lane: string; row: Row; fresh: boolean; streaming: boolean }) {
-  return <div className={`chat-item${fresh ? " is-fresh" : ""}${streaming ? " is-streaming" : ""}`}>{rowContent(lane, row)}</div>;
+const ChatRow = memo(function ChatRow({ lane, row, fresh, streaming, disclose }: { lane: string; row: Row; fresh: boolean; streaming: boolean; disclose: Disclose }) {
+  return <div className={`chat-item${fresh ? " is-fresh" : ""}${streaming ? " is-streaming" : ""}`}>{rowContent(lane, row, disclose)}</div>;
 });
 
-function rowContent(lane: string, row: Row) {
+function rowContent(lane: string, row: Row, disclose: Disclose) {
   if (row.step === "prompt") return <Prompt lane={lane} index={row.turn} />;
   if (row.step === "end") return <End lane={lane} index={row.turn} />;
   if (row.step.startsWith("b:")) return <Block lane={lane} index={row.turn} step={row.step.slice(2)} />;
-  return <Activity lane={lane} index={row.turn} id={row.step.slice(2)} />;
+  if (row.run) return <ToolRun lane={lane} index={row.turn} {...row.run} toggle={() => disclose(row.key, !row.run?.open)} />;
+  return <Activity lane={lane} index={row.turn} id={row.step.slice(2)} single={row.single} disclose={disclose} />;
+}
+
+/** Results update this summary independently of the virtual row list and conversation text. */
+function ToolRun({ lane, index, ids, open, toggle }: { lane: string; index: number; ids: string[]; open: boolean; toggle(): void }) {
+  const calls = useStore((s) => s.lanes[lane]?.conv.turns[index]?.calls);
+  if (!calls) return null;
+  const { counts, target } = runSummary(ids, calls);
+  return <div className="chat-row chat-activity">
+    <button type="button" className="tool-run" aria-expanded={open} onClick={toggle}>
+      <Icon name={open ? "chevron-down" : "chevron-right"} />
+      <span className="tool-counts">
+        <strong>{ids.length} tool calls</strong>
+        {counts.running > 0 && <span className="running"> · {counts.running} running</span>}
+        {counts.failed > 0 && <span className="failed"> · {counts.failed} failed</span>}
+        {counts.interrupted > 0 && <span> · {counts.interrupted} stopped</span>}
+      </span>
+      {target && <span className="activity-subject">{target}</span>}
+      {counts.ok === ids.length && <ActivityState state="ok" />}
+    </button>
+  </div>;
 }
 
 function Prompt({ lane, index }: { lane: string; index: number }) {
@@ -156,11 +170,6 @@ function Block({ lane, index, step }: { lane: string; index: number; step: strin
   return <div className="chat-row">{first && <div className="assistant-speaker"><span><BrandMark size={18} /></span>{AGENT_NAME[agent ?? "claude"]}</div>}{block.kind === "think" ? <details className="chat-thinking" open={open} onToggle={(e) => { setOpen(e.currentTarget.open); if (e.currentTarget.open) expanded.add(key); else expanded.delete(key); }}><summary>Reasoning</summary><Markdown text={block.text} /></details> : <Markdown text={block.text} />}</div>;
 }
 
-function previewText(text: string) {
-  if (text.length <= MAX_ACTIVITY_PREVIEW) return text;
-  return text.slice(0, MAX_ACTIVITY_PREVIEW).replace(/[\uD800-\uDBFF]$/, "") + "…";
-}
-
 function preview({ tool, subject, input }: Call) {
   const { verb, object } = describe(tool, subject, input);
   return { verb: previewText(verb), object: previewText(object) };
@@ -172,15 +181,21 @@ function ActivityState({ state }: { state: Call["state"] }) {
   </span>;
 }
 
-function Activity({ lane, index, id }: { lane: string; index: number; id: string }) {
+function Activity({ lane, index, id, single, disclose }: { lane: string; index: number; id: string; single?: string; disclose?: Disclose }) {
   const call = useStore((s) => s.lanes[lane]?.conv.turns[index]?.calls[id]);
   const children = useStore((s) => s.lanes[lane]?.conv.turns[index]?.children[id]);
-  const key = `${lane}:${index}:${id}`;
+  const turn = useStore((s) => s.lanes[lane]?.conv.turns[index]?.id);
+  const key = JSON.stringify([lane, turn, id]);
   const [open, setOpen] = useState(expanded.has(key));
   const view = useMemo(() => toolView(call?.tool ?? "", call?.input), [call?.tool, call?.input]);
   const said = useMemo(() => call && preview(call), [call]);
   if (!call || !said) return null;
-  return <div className="chat-row chat-activity"><details open={open} onToggle={(e) => { setOpen(e.currentTarget.open); if (e.currentTarget.open) expanded.add(key); else expanded.delete(key); }}>
+  return <div className="chat-row chat-activity"><details open={open} onToggle={(e) => {
+    const next = e.currentTarget.open;
+    setOpen(next);
+    if (next) expanded.add(key); else expanded.delete(key);
+    if (single) disclose?.(single, next);
+  }}>
     <summary>
       <Icon name={open ? "chevron-down" : "chevron-right"} />
       <span className="activity-verb" title={call.tool}>{said.verb}</span>
