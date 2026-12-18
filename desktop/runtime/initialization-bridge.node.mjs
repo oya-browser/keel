@@ -12,6 +12,12 @@ import { build } from 'esbuild';
 
 const SDK_STUB = `
 import {appendFileSync} from 'node:fs';
+// Both adapters use this offline daemon. Record the payload, never execute it.
+globalThis.fetch = async (url, { body }) => {
+  if (!url.endsWith('/api/approve/ask')) throw new Error('Unexpected endpoint');
+  appendFileSync('policy', body + '\\n');
+  return { ok: true, json: async () => ({ decision: 'allow' }) };
+};
 export function query({prompt, options}) {
   appendFileSync('provider-launches','claude\\n');
   let model = options.model, mode = options.permissionMode;
@@ -23,6 +29,10 @@ export function query({prompt, options}) {
       yield {type:'system',subtype:'init',session_id:'fixture'};
       for await (const input of prompt) {
         if(input.message.content[0].text==='fail') throw new Error('offline provider failure');
+        if(mode==='acceptEdits') {
+          const answer = await options.canUseTool('Bash', { command: 'git status' }, { toolUseID: model });
+          if(answer.behavior !== 'allow') throw new Error('Trusted command refused');
+        }
         yield {type:'assistant',fixture:{model,mode,system:options.systemPrompt.append,mcp:options.mcpServers.keel.url}};
         yield {type:'result',is_error:false};
       }
@@ -38,6 +48,10 @@ const emit=(value)=>console.log(JSON.stringify(value));
 let system;
 createInterface({input:process.stdin}).on('line',(line)=>{
  const q=JSON.parse(line); if(!q.id) return;
+ if(q.id==='approval') {
+  if(q.result?.decision!=='accept') throw new Error('Trusted command refused');
+  emit({method:'turn/completed',params:{threadId:'fixture',turn:{id:'turn',status:'completed'}}});return;
+ }
  let result={};
  if(q.method==='thread/start'||q.method==='thread/resume') {system=q.params.developerInstructions;result={thread:{id:'fixture'},model:q.params.model};}
  if(q.method==='skills/list')result={data:[]};
@@ -47,6 +61,9 @@ createInterface({input:process.stdin}).on('line',(line)=>{
   result={turn:{id:'turn'}};
   emit({id:q.id,result});
   emit({method:'item/completed',params:{threadId:'fixture',item:{id:'reply',type:'agentMessage',text:JSON.stringify({system,model:q.params.model,sandbox:q.params.sandboxPolicy,argv:process.argv.slice(2)})}}});
+  if(q.params.sandboxPolicy.type==='workspaceWrite') {
+    emit({id:'approval',method:'item/commandExecution/requestApproval',params:{itemId:q.params.model,threadId:'fixture',command:'/bin/zsh -lc "git ""status"'}});return;
+  }
   emit({method:'turn/completed',params:{threadId:'fixture',turn:{id:'turn',status:'completed'}}});return;
  }
  emit({id:q.id,result});
@@ -77,9 +94,9 @@ for (const provider of ['claude', 'codex']) test(`${provider} prepares launch on
       const check = () => { const end = events.slice(from).find((e) => e.event === 'end'); if (end) { clearTimeout(timer); waiters.delete(check); resolve(end); } };
       waiters.add(check); check();
     });
-    const turn = async (prompt, mode = 'plan') => {
+    const turn = async (prompt, mode = 'plan', session) => {
       const from = events.length;
-      send({ method: 'start', query: { provider, prompt, mode, model: `model-${prompt}`, cwd: scratch, repo: scratch, executable: process.execPath, lane: 'fixture' } });
+      send({ method: 'start', query: { provider, prompt, mode, session, port: 7777, model: `model-${prompt}`, cwd: scratch, repo: scratch, executable: process.execPath, lane: 'fixture' } });
       const end = await waitEnd(from);
       return { events: events.slice(from), code: end.data.code };
     };
@@ -99,10 +116,16 @@ for (const provider of ['claude', 'codex']) test(`${provider} prepares launch on
       assert.equal(record.sandbox.type, 'workspaceWrite'); assert.ok(record.argv.includes('--keel-browser-restricted'));
     }
     assert.equal((await turn('fail')).code, 1); assert.equal(launches, first);
-    const replacement = await turn('replacement');
+    const replacement = await turn('replacement', 'acceptEdits', 'fixture');
     assert.equal(replacement.code, 0, JSON.stringify(replacement.events)); assert.equal(launches, first + 1, 'replacement did not refresh restrictions');
     if (provider === 'claude') assert.equal(replacement.events.find((e) => e.data?.fixture)?.data.fixture.mcp, `http://127.0.0.1/mcp?binding=fresh-${first + 1}`);
     assert.equal((await readFile(join(scratch, 'provider-launches'), 'utf8')).trim().split('\n').length, 2);
+    const checks = (await readFile(join(scratch, 'policy'), 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
+    assert.deepEqual(checks, ['model-warm', 'model-replacement'].map((id) => ({
+      tool_name: 'Bash', tool_input: { command: 'git status' }, tool_use_id: id,
+      lane: 'fixture', cwd: scratch, session_id: 'fixture', provider: provider === 'codex' ? provider : 'claude-sdk',
+    })));
+    assert.equal(events.some((event) => event.event === 'request'), false);
   } finally {
     if (child) { const exited = once(child, 'exit'); child.stdin.end(); await exited; }
     await rm(scratch, { recursive: true, force: true });
