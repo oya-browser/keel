@@ -2214,7 +2214,7 @@ dependencies = [
 
 [[package]]
 name = "keel-desktop"
-version = "0.4.156"
+version = "0.4.157"
 dependencies = [
  "block2",
  "chrono",
