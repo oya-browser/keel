@@ -1,6 +1,6 @@
 //! Exercise phone recovery over HTTP, desktop events and a real PTY with offline CLI fixtures.
 use super::*;
-use futures_util::StreamExt;
+use futures_util::{SinkExt, StreamExt};
 use reqwest::{Client, Response, StatusCode};
 use serde_json::{Value, json};
 use tokio::time::timeout;
@@ -17,8 +17,21 @@ mode=fresh
 for arg in "$@"; do
   case "$arg" in --resume|resume) mode=resumed ;; esac
 done
+if test -f stop-reading; then
+  stty raw -echo
+  trap '' INT
+  printf 'blocked-%s\n' "$$"
+  exec sleep 30
+fi
+stty -echo
 printf 'fixture-ready-%s-%s\n' "${0##*/}" "$mode"
-while read -r line; do printf 'received-%s\n' "$line"; done
+while read -r line; do
+  if test "$line" = repaint; then
+    printf '%131072s\n' repaint
+  else
+    printf 'received-%s\n' "$line"
+  fi
+done
 "#;
 
 struct Desktop(Child);
@@ -174,7 +187,31 @@ async fn exercise(provider: &str, known: bool) {
     }
     assert!(output.contains(&ready));
     assert!(!output.contains("received-"));
+    // Only the fixture can emit this line. A PTY echo or a successful HTTP response
+    // alone does not mean that Enter reached the end of the paste.
+    let sent = post("term/send")
+        .json(&json!({"lane":"one","text":"run the tests"}))
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(sent["ok"], true);
+    let mut received = String::new();
+    while !received.contains('\n') {
+        let frame = socket.next().await.unwrap().unwrap();
+        if frame.is_binary() {
+            received.push_str(&String::from_utf8_lossy(&frame.into_data()));
+        }
+    }
+    assert_eq!(received.trim(), "received-\x1b[200~run the tests\x1b[201~");
+    // Close during a redraw bigger than a PTY frame. The peer must still get its
+    // acknowledgment even if another output frame has already been selected.
+    socket.send("repaint\r".into()).await.unwrap();
+    while !socket.next().await.unwrap().unwrap().is_binary() {}
     socket.close(None).await.unwrap();
+    while !socket.next().await.unwrap().unwrap().is_close() {}
     // A fresh CLI registered its task but produced no history. Do not offer to start over.
     let after = client
         .get(format!("{base}/lanes"))
@@ -197,4 +234,73 @@ async fn an_explicit_phone_request_restores_the_published_agent_without_typing()
                 .unwrap_or_else(|_| panic!("{agent} terminal did not open, known={known}"));
         }
     }
+}
+
+/// A stuck PTY can fill its kernel buffer. Its owner still has to stop and reap it on close.
+#[tokio::test]
+async fn closing_a_terminal_reaps_a_child_that_stopped_reading_a_phone_paste() {
+    const FULL_PASTE: usize = 64 * 1024;
+    const CLOSE_LIMIT: Duration = Duration::from_secs(6);
+    let home = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    std::fs::write(repo.path().join("stop-reading"), "").unwrap();
+    let port = free_port();
+    let _desktop = desktop(repo.path(), home.path(), port);
+    let mut url =
+        format!("ws://127.0.0.1:{port}/api/term/ws?lane=blocked&agent=codex&session={SESSION}")
+            .into_client_request()
+            .unwrap();
+    url.headers_mut().insert(
+        "authorization",
+        format!("Bearer {WINDOW_TOKEN}").parse().unwrap(),
+    );
+    let (mut socket, _) = connect_async(url).await.unwrap();
+    let pid = timeout(LIMIT, async {
+        let mut bytes = String::new();
+        while !bytes.contains('\n') {
+            let frame = socket.next().await.unwrap().unwrap();
+            if frame.is_binary() {
+                bytes.push_str(&String::from_utf8_lossy(&frame.into_data()));
+            }
+        }
+        bytes
+            .trim()
+            .strip_prefix("blocked-")
+            .unwrap()
+            .parse::<i32>()
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    let reply = Client::builder()
+        .no_proxy()
+        .timeout(LIMIT)
+        .build()
+        .unwrap()
+        .post(format!("http://127.0.0.1:{port}/api/term/send"))
+        .bearer_auth(WINDOW_TOKEN)
+        .json(&json!({"lane":"blocked","text":"x".repeat(FULL_PASTE)}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(reply["ok"], false);
+    socket.close(None).await.unwrap();
+    let closed = timeout(CLOSE_LIMIT, socket.next()).await.unwrap();
+    assert!(
+        matches!(closed, Some(Ok(frame)) if frame.is_close()),
+        "the desktop did not acknowledge the terminal closing"
+    );
+    timeout(CLOSE_LIMIT, async {
+        // Safety: signal zero checks whether the test process still exists without signalling it.
+        while unsafe { libc::kill(pid, 0) } == 0 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("nonreading child was left behind after terminal close");
 }

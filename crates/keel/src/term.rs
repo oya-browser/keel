@@ -12,6 +12,9 @@ use axum::response::{IntoResponse, Response};
 use portable_pty::{CommandBuilder, NativePtySystem, PtySize, PtySystem};
 use std::sync::Arc;
 
+mod process;
+mod submit;
+
 /// The shell to run. Honour the user's own, since their prompt, aliases and PATH live there.
 #[cfg(unix)]
 fn shell() -> String {
@@ -196,6 +199,7 @@ pub async fn ws(
 /// What the browser can ask the pty to do.
 enum Cmd {
     Input(Vec<u8>),
+    Submit(submit::Submission),
     Resize(u16, u16),
 }
 
@@ -213,6 +217,8 @@ const COALESCE: std::time::Duration = std::time::Duration::from_millis(16);
 /// to take a keystroke's echo whole, short enough that typing does not feel late. The 50 ms
 /// above was paid on every key, and a person typing felt each one.
 const ECHO: std::time::Duration = std::time::Duration::from_millis(4);
+/// A peer that no longer reads the socket must not hold the terminal open.
+const CLOSE_ACK_LIMIT: std::time::Duration = std::time::Duration::from_millis(200);
 
 /// What a lane's terminal has written lately, for a second screen to watch.
 ///
@@ -470,9 +476,6 @@ impl Drop for Typist {
 
 /// The most a message typed from a phone may be: a prompt, not a file.
 const MAX_TYPED: usize = 64 * 1024;
-/// Between the words and the Enter. A TUI that reads both in one chunk can take the Enter as
-/// part of the paste (a newline in the box) rather than as "send".
-const SUBMIT_GAP: std::time::Duration = std::time::Duration::from_millis(80);
 
 #[derive(serde::Deserialize)]
 pub struct Typed {
@@ -636,9 +639,7 @@ impl Drop for Unfit {
 const NO_TERMINAL: &str =
     "This lane's terminal isn't open on the computer. Open it there, then send again.";
 
-/// The words with their uploaded files named after them. On one line when the words are: a
-/// message with a newline goes as a paste, which an agent's TUI may wrap in its own markers, and
-/// a picture is no reason to turn a one-line message into one.
+/// Preserve the single-line transcript format that identifies a phone photo by its paths.
 fn with_files(text: &str, attachments: &[crate::agent::Attachment]) -> String {
     let named = typeable(&crate::agent::with_attachments(
         text.to_string(),
@@ -663,16 +664,6 @@ fn typeable(text: &str) -> String {
     text.chars()
         .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
         .collect()
-}
-
-/// The bytes a message is typed as. Several lines go as one bracketed paste, which every agent's
-/// TUI reads as text in the box: typed raw, each newline would be an Enter and send a fragment.
-fn keystrokes(text: &str) -> Vec<u8> {
-    if text.contains('\n') {
-        format!("\x1b[200~{text}\x1b[201~").into_bytes()
-    } else {
-        text.as_bytes().to_vec()
-    }
 }
 
 /// `POST /api/term/send`: type `text` into the lane's agent terminal and press Enter.
@@ -731,20 +722,17 @@ pub async fn send(axum::Json(typed): axum::Json<Typed>) -> Response {
         )
             .into_response();
     }
-    let input = phone_input(&typed.lane);
-    let Some(input) = input else {
-        return (StatusCode::CONFLICT, NO_TERMINAL).into_response();
-    };
-    if interrupt {
-        let sent = input.send(Cmd::Input(key.unwrap_or_default())).is_ok();
+    if let Some(key) = key {
+        let Some(input) = phone_input(&typed.lane) else {
+            return (StatusCode::CONFLICT, NO_TERMINAL).into_response();
+        };
+        let sent = input.send(Cmd::Input(key)).is_ok();
         return axum::Json(serde_json::json!({ "ok": sent })).into_response();
     }
-    if input.send(Cmd::Input(keystrokes(text))).is_err() {
-        return (StatusCode::CONFLICT, "This lane's terminal just closed.").into_response();
+    match submit::send(&typed.lane, text).await {
+        Some(sent) => axum::Json(serde_json::json!({ "ok": sent })).into_response(),
+        None => (StatusCode::CONFLICT, NO_TERMINAL).into_response(),
     }
-    tokio::time::sleep(SUBMIT_GAP).await;
-    let _ = input.send(Cmd::Input(b"\r".to_vec()));
-    axum::Json(serde_json::json!({ "ok": true })).into_response()
 }
 
 /// The least time between two wheel steps a phone sends. Claude Code scrolls one line a step
@@ -842,10 +830,23 @@ async fn session(
 
     // The pty master is Send but not Sync, so it cannot live in an async task that awaits. One
     // owning thread holds it, reads from it, and applies commands; the async side only moves bytes.
-    let spawned = std::thread::spawn(move || pty_thread(&cwd, launch, size, out_tx, cmd_rx));
+    let process = Arc::new(process::Process::default());
+    let owner = process.clone();
+    let spawned = std::thread::spawn(move || pty_thread(&cwd, launch, size, out_tx, cmd_rx, owner));
 
+    let (acknowledge, mut closing) = tokio::sync::oneshot::channel();
     let mut pump = tokio::spawn(async move {
-        while let Some(msg) = out_rx.recv().await {
+        loop {
+            let msg = tokio::select! {
+                biased;
+                _ = &mut closing => break,
+                msg = out_rx.recv() => msg,
+            };
+            let Some(msg) = msg else {
+                // The program exited. Tell the desktop that its terminal has ended.
+                let _ = sender.send(Message::Close(None)).await;
+                break;
+            };
             let frame = match msg {
                 Out::Started => {
                     if let Some(screen) = &mirrored {
@@ -863,13 +864,12 @@ async fn session(
                 Out::Title(name) => Message::Text(name.into()),
             };
             if sender.send(frame).await.is_err() {
-                return;
+                break;
             }
         }
-        // The program ended — or never started — and its output is all sent. Closing the socket
-        // is what tells the page so: without it a terminal whose agent had exited sat there
-        // taking keystrokes into nothing, with no "exited" and no way to start it again.
-        let _ = sender.send(Message::Close(None)).await;
+        // Reading Close queues its acknowledgment. Even a concurrent output frame that
+        // lost the race and failed to send must leave the peer with the queued reply.
+        let _ = tokio::time::timeout(CLOSE_ACK_LIMIT, sender.flush()).await;
     });
 
     loop {
@@ -908,7 +908,11 @@ async fn session(
                     None => Cmd::Input(t.as_bytes().to_vec()),
                 }
             }
-            Message::Close(_) => break,
+            Message::Close(_) => {
+                let _ = acknowledge.send(());
+                let _ = tokio::time::timeout(CLOSE_ACK_LIMIT, &mut pump).await;
+                break;
+            }
             _ => continue,
         };
         if cmd_tx.send(cmd).is_err() {
@@ -922,7 +926,14 @@ async fn session(
     drop(typist);
     drop(cmd_tx);
     pump.abort();
-    let _ = spawned.join();
+    drop(receiver);
+    // Closing the owning socket has to reach the child independently of the input queue.
+    // A full PTY can block write_all until its slave exits. Never join on the async executor.
+    let _ = tokio::task::spawn_blocking(move || {
+        process.close();
+        let _ = spawned.join();
+    })
+    .await;
 }
 
 /// Conversations a Keel terminal is running right now, for the agents with no pid file of their
@@ -1049,6 +1060,7 @@ fn pty_thread(
     (cols, rows): (u16, u16),
     out: tokio::sync::mpsc::Sender<Out>,
     cmds: std::sync::mpsc::Receiver<Cmd>,
+    process: Arc<process::Process>,
 ) {
     let pty = NativePtySystem::default();
     let Ok(pair) = pty.openpty(PtySize {
@@ -1252,7 +1264,7 @@ fn pty_thread(
     // Tell the shell what it is talking to, so colour and line editing behave.
     cmd.env("TERM", "xterm-256color");
 
-    let Ok(mut child) = pair.slave.spawn_command(cmd) else {
+    let Ok(child) = pair.slave.spawn_command(cmd) else {
         let _ = out.blocking_send(Out::Bytes(
             b"could not start it: is it installed and on PATH?\r\n".to_vec(),
         ));
@@ -1262,6 +1274,11 @@ fn pty_thread(
     let browser_generation = task_owner
         .as_ref()
         .and_then(|(_, lane)| crate::browser::binding_id(lane));
+    let release_browser = || {
+        if let Some((_, lane)) = &task_owner {
+            crate::browser::release(lane, browser_generation.as_deref());
+        }
+    };
     let leader = child.process_id();
     _live = _live.map(|l| l.led(leader));
     let _task_process = task_owner.as_ref().and_then(|(_, lane)| {
@@ -1273,7 +1290,13 @@ fn pty_thread(
     });
     drop(pair.slave);
 
+    if !process.start(child) {
+        release_browser();
+        return;
+    }
     let Ok(mut reader) = pair.master.try_clone_reader() else {
+        process.close();
+        release_browser();
         return;
     };
     let titles = out.clone();
@@ -1297,6 +1320,9 @@ fn pty_thread(
                         }
                     }
                     if out.blocking_send(Out::Bytes(buf[..n].to_vec())).is_err() {
+                        // On macOS the slave can wait for its final screen repaint to drain
+                        // before exiting. Keep reading without forwarding or storing it.
+                        let _ = std::io::copy(&mut reader, &mut std::io::sink());
                         break;
                     }
                 }
@@ -1335,6 +1361,11 @@ fn pty_thread(
 
     loop {
         match cmds.recv_timeout(std::time::Duration::from_millis(700)) {
+            Ok(Cmd::Submit(message)) => {
+                if let Some(w) = writer.as_mut() {
+                    message.write(w);
+                }
+            }
             Ok(Cmd::Input(bytes)) => {
                 if let Some(w) = writer.as_mut() {
                     let _ = std::io::Write::write_all(w, &bytes);
@@ -1353,10 +1384,7 @@ fn pty_thread(
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
         }
         // It exited on its own — `/exit`, ⌃C twice, a crash. Say so, and end the session.
-        if let Ok(Some(status)) = child.try_wait() {
-            let _ = titles.blocking_send(Out::Bytes(
-                format!("\r\n[exited {}]\r\n", status.exit_code()).into_bytes(),
-            ));
+        if !process.running(&titles) {
             break;
         }
         if !announce(pair.master.as_ref(), &mut showing) {
@@ -1385,42 +1413,8 @@ fn pty_thread(
     if let Some(owner) = attention {
         owner.close();
     }
-    // The agent's whole tree, not its top: `claude` with a `cargo test` under it is the ordinary
-    // shape, and killing the leader alone leaves the rest running.
-    // Everything under the agent, taken while it is still alive to be walked from: its tool
-    // shells lead process groups of their own, and its group alone does not reach them.
-    #[cfg(unix)]
-    let stragglers = leader.map(crate::signals::descendants).unwrap_or_default();
-    if matches!(child.try_wait(), Ok(None)) {
-        if let Some(pid) = child.process_id() {
-            // Asked first, briefly: an interrupted `claude` flushes its transcript and removes
-            // its own pid file. Killed outright it leaves that file saying "busy", and a
-            // session that reads as live is refused a resume and holds its tree.
-            crate::signals::group(pid, crate::signals::INTERRUPT);
-            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1500);
-            while std::time::Instant::now() < deadline && matches!(child.try_wait(), Ok(None)) {
-                std::thread::sleep(std::time::Duration::from_millis(50));
-            }
-            crate::signals::end_tree(pid);
-        }
-        let _ = child.kill();
-    }
-    // Whatever the agent left in its group, however it ended. An agent that exits on its own —
-    // `/exit`, a crash — can leave a `sleep &` or a `cargo test` behind in its process group,
-    // reparented to init and running with nothing left that could stop it. The group outlives
-    // its leader while anything in it is alive, so it is ended either way.
-    if let Some(pid) = leader {
-        #[cfg(unix)]
-        crate::signals::end_all(pid, &stragglers);
-        #[cfg(not(unix))]
-        crate::signals::end_tree(pid);
-    }
-    if let Some((_, lane)) = &task_owner {
-        crate::browser::release(lane, browser_generation.as_deref());
-    }
-    // Reaped, always: a zombie answers `kill(pid, 0)`, so an unreaped agent read as a live
-    // session for the rest of the daemon's life. Bounded — it has been sent SIGKILL.
-    let _ = child.wait();
+    process.close();
+    release_browser();
 }
 
 #[cfg(test)]
@@ -1442,6 +1436,7 @@ mod tests {
         rx.try_iter()
             .filter_map(|c| match c {
                 Cmd::Input(b) => Some(b),
+                Cmd::Submit(_) => panic!("unexpected submission in raw input"),
                 Cmd::Resize(..) => None,
             })
             .collect()
@@ -1473,28 +1468,29 @@ mod tests {
         assert_eq!(held.screen.after(None).0.bytes, b"prompt");
     }
 
-    /// The words reach the lane's PTY and then an Enter, as the person would type them; several
-    /// lines go as one paste, so a newline is never an Enter that sends half a message.
+    async fn submitted(request: axum::Json<Typed>, rx: &std::sync::mpsc::Receiver<Cmd>) -> Vec<u8> {
+        let mut data = Vec::new();
+        let (response, ()) = tokio::join!(biased; send(request), async {
+            let Cmd::Submit(message) = rx.try_recv().unwrap() else { panic!("missing submission") };
+            message.write_with_gap(&mut data, || {});
+        });
+        assert!(response.status().is_success());
+        assert!(rx.try_recv().is_err());
+        data
+    }
+
+    /// An unmarked single-line burst makes Codex insert a newline instead of submitting.
     #[tokio::test]
-    async fn a_typed_message_is_its_words_then_enter() {
+    async fn one_line_and_many_lines_both_end_the_paste_before_one_enter() {
         let (tx, rx) = std::sync::mpsc::channel();
         let _held = Typist::hold("typed-lane".into(), tx);
-        assert!(
-            send(typed("typed-lane", "run the tests"))
-                .await
-                .status()
-                .is_success()
-        );
-        assert_eq!(bytes(&rx), vec![b"run the tests".to_vec(), b"\r".to_vec()]);
-        assert!(
-            send(typed("typed-lane", "one\ntwo"))
-                .await
-                .status()
-                .is_success()
+        assert_eq!(
+            submitted(typed("typed-lane", "run the tests"), &rx).await,
+            b"\x1b[200~run the tests\x1b[201~\r"
         );
         assert_eq!(
-            bytes(&rx),
-            vec![b"\x1b[200~one\ntwo\x1b[201~".to_vec(), b"\r".to_vec()]
+            submitted(typed("typed-lane", "one\ntwo"), &rx).await,
+            b"\x1b[200~one\ntwo\x1b[201~\r"
         );
         assert_eq!(
             send(typed("typed-lane", "  ")).await.status(),
@@ -1530,11 +1526,9 @@ mod tests {
             raw: None,
             resize: None,
         });
-        assert!(send(with).await.status().is_success());
-        let typed = String::from_utf8(bytes(&rx)[0].clone()).unwrap();
-        // One line, so it is typed rather than pasted.
+        let typed = String::from_utf8(submitted(with, &rx).await).unwrap();
         assert!(typed.contains(".keel/attachments/1-shot.jpg") && !typed.contains('\n'));
-        assert!(!typed.starts_with("\x1b[200~"));
+        assert!(typed.starts_with("\x1b[200~") && typed.ends_with("\x1b[201~\r"));
     }
 
     /// A second screen that arrives late is sent what the terminal last wrote, then what follows.
@@ -1686,13 +1680,10 @@ mod tests {
         let old = Typist::hold("retaken-lane".into(), old_tx);
         let _new = Typist::hold("retaken-lane".into(), new_tx);
         drop(old);
-        assert!(
-            send(typed("retaken-lane", "still here"))
-                .await
-                .status()
-                .is_success()
+        assert_eq!(
+            submitted(typed("retaken-lane", "still here"), &new_rx).await,
+            b"\x1b[200~still here\x1b[201~\r"
         );
-        assert_eq!(bytes(&new_rx).len(), 2);
     }
 
     /// A shell starts at the size the page measured, so its first prompt is drawn for the panel

@@ -552,7 +552,8 @@ button.row:active { background: var(--fill); }
 
 /* Messages waiting for the running turn: above the field, in the order they will go. */
 .queued { overflow-y: auto; max-height: min(9rem, 20dvh); list-style: none; margin: 0; padding: 0 4px; display: grid; gap: 6px; }
-.queued li { display: flex; align-items: center; gap: 8px; padding: 6px 6px 6px 12px; background: var(--surface); border-radius: 12px; }
+/* A long single-line receipt must not push Dismiss off the next row on a narrow phone. */
+.queued li { display: flex; min-width: 0; align-items: center; gap: 8px; padding: 6px 6px 6px 12px; background: var(--surface); border-radius: 12px; }
 .queued-text { flex: 1; min-width: 0; font: var(--subhead); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .queued-text.uncertain { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 .queued-text b { font: 600 0.75rem/1 var(--font); color: var(--dim); margin-right: 8px; text-transform: uppercase; letter-spacing: 0.04em; }

@@ -110,10 +110,9 @@ export function TerminalTools({ app, lane, stream, live, ready, ctrl, setCtrl, f
   };
   const awaiting = app.store.get().open?.previews?.some((p) => p.id === uncertain);
   useEffect(() => {
-    if (uncertain && !awaiting && current()) {
-      clear();
-      report("Sent to terminal");
-    }
+    // A transcript match and a manual dismissal both retire this preview.
+    // Neither should generate a new success notice from a disappearing row.
+    if (uncertain && !awaiting && current()) clear();
   }, [awaiting, uncertain]);
   return (
     <>

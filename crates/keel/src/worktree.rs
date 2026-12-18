@@ -5,7 +5,7 @@
 //! them is also bug-reported for how: `.env` missing from the new tree, a branch deleted with the
 //! commits still on it, edits landing in the wrong checkout. So the rules here are the complaints
 //! inverted: files the project lists in `.worktreeinclude` (Claude Code's own convention) are
-//! copied in, a branch is only ever deleted with `-d`, and a discard says how many commits it
+//! copied in, Finish only removes a verified merged tip, and a discard says how many commits it
 //! would lose before it loses them.
 //!
 //! Worktrees live in `.keel/worktrees/<name>` inside the project, ignored by a `.gitignore` written
@@ -18,6 +18,8 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
 use crate::serve::AppState;
+
+mod finished;
 
 /// Where a lane's checkout lives, relative to the project.
 pub const DIR: &str = ".keel/worktrees";
@@ -53,8 +55,8 @@ fn branch_of(name: &str) -> String {
 /// Where the lane started, remembered so that finishing it knows where to put it back.
 ///
 /// In git's own per-branch config section. Git owns `branch.<name>.*`: it moves the section on
-/// `branch -m` and removes it on `branch -d`, so this needs no cleanup of its own and cannot
-/// outlive the branch it describes. It also survives what the app cannot — a daemon restart, a
+/// branch rename and removes it on normal deletion. Finish clears it after the conditional
+/// ref deletion succeeds. It also survives what the app cannot — a daemon restart, a
 /// project switch, a quit — which is why the base is not kept in the window that chose it.
 fn base_key(name: &str) -> String {
     format!("branch.{}.keelbase", branch_of(name))
@@ -776,11 +778,13 @@ fn commit_one(
 ///
 /// Refuses rather than guesses: uncommitted work in the project would be mixed into the merge,
 /// and a conflict is a decision for a person. On either, the lane is left exactly as it was.
-pub fn finish(root: &Utf8Path, name: &str, message: &str) -> Result<(), String> {
+pub fn finish(root: &Utf8Path, name: &str, message: &str) -> Result<Option<String>, String> {
     let path = path_of(root, name)?;
     if !path.exists() {
         return Err(format!("no lane {name}"));
     }
+    let _project = crate::checkout_activity::hold(root, true)?;
+    let _lane = crate::checkout_activity::hold(&path, true)?;
     // Into the branch the lane came from, and only while the project is standing on it.
     //
     // The merge runs in the project root against whatever HEAD is, which for a lane cut from
@@ -827,9 +831,21 @@ pub fn finish(root: &Utf8Path, name: &str, message: &str) -> Result<(), String> 
              so a conflict while merging can't lose them."
         ));
     }
-    commit_all(&path, message)?;
     let branch = branch_of(name);
-    if let Err(why) = git(root, &["merge", "--no-ff", "-q", "-m", message, &branch]) {
+    let merged = finished::Lane::capture(root, &path, &base, &branch, message)?;
+    if let Err(why) = git(
+        root,
+        // Finish promises a commit even when branch.<base>.mergeOptions sets --no-commit.
+        &[
+            "merge",
+            "--no-ff",
+            "--commit",
+            "-q",
+            "-m",
+            message,
+            &merged.tip,
+        ],
+    ) {
         let _ = git(root, &["merge", "--abort"]);
         return Err(format!(
             "Could not merge {branch}: {}. Nothing was merged — the lane's changes are \
@@ -837,7 +853,7 @@ pub fn finish(root: &Utf8Path, name: &str, message: &str) -> Result<(), String> 
             why.trim_end_matches('.')
         ));
     }
-    remove(root, name)
+    Ok(merged.cleanup(root, &path))
 }
 
 /// How many commits a discard would lose.
@@ -954,12 +970,6 @@ fn discard_without_checkout(root: &Utf8Path, name: &str, force: bool) -> Result<
     git(root, &["branch", "-D", &branch]).map(|_| ())
 }
 
-fn remove(root: &Utf8Path, name: &str) -> Result<(), String> {
-    let path = path_of(root, name)?;
-    git(root, &["worktree", "remove", "--force", path.as_str()])?;
-    git(root, &["branch", "-d", &branch_of(name)]).map(|_| ())
-}
-
 // ── handlers ─────────────────────────────────────────────────────────────────
 
 #[derive(Deserialize)]
@@ -1055,11 +1065,13 @@ pub struct Owner {
     pub lane: Option<String>,
 }
 
+/// Preserve the ordinary success response. A completed merge with pending cleanup needs a
+/// separate warning so closing the merged lane cannot erase the recovery instructions.
 pub async fn api_finish(
     State(state): State<Arc<AppState>>,
     axum::extract::Query(owner): axum::extract::Query<Owner>,
     Json(body): Json<FinishBody>,
-) -> Result<Json<bool>, (StatusCode, String)> {
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
     let root = state.repo();
     // The lane's checkout is committed and the project is merged into: neither while an agent is
     // writing either. Finish committed a half-written file mid-turn as "Finish …".
@@ -1070,9 +1082,11 @@ pub async fn api_finish(
         crate::serve::not_mid_turn(&state, &lane)?;
     }
     crate::serve::not_mid_turn(&state, &root)?;
-    off_thread(move || finish(&root, &body.name, &body.message))
-        .await
-        .map(|()| Json(true))
+    let warning = off_thread(move || finish(&root, &body.name, &body.message)).await?;
+    Ok(Json(match warning {
+        Some(message) => serde_json::json!({ "merged": true, "warning": message }),
+        None => serde_json::json!(true),
+    }))
 }
 
 pub async fn api_discard(
@@ -1374,7 +1388,8 @@ mod tests {
         );
     }
 
-    fn repo() -> (tempfile::TempDir, Utf8PathBuf) {
+    /// A real repository shared by Finish and checkout tests, isolated from the active project.
+    pub(super) fn repo() -> (tempfile::TempDir, Utf8PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
         for args in [
@@ -1701,6 +1716,29 @@ link
             create(&root, "feature").is_err(),
             "no second lane of the same name"
         );
+    }
+
+    /// A remote-tracking ref is not the destination of a local Finish.
+    #[test]
+    fn finish_cleans_a_local_branch_even_when_its_upstream_is_behind() {
+        let (_d, root) = repo();
+        let wt = create(&root, "feature").unwrap();
+        git(&root, &["remote", "add", "origin", "."]).unwrap();
+        let remote = "refs/remotes/origin/keel/feature";
+        git(&root, &["update-ref", remote, "HEAD"]).unwrap();
+        git(
+            &root,
+            &["branch", "-u", "origin/keel/feature", "keel/feature"],
+        )
+        .unwrap();
+        let before = git(&root, &["rev-parse", remote]).unwrap();
+        std::fs::write(Utf8Path::new(&wt.path).join("extra.txt"), "sent").unwrap();
+        assert_eq!(finish(&root, "feature", "Finish feature").unwrap(), None);
+        assert!(root.join("extra.txt").is_file());
+        assert!(!Utf8Path::new(&wt.path).exists());
+        assert!(!is_branch(&root, "keel/feature"));
+        assert_eq!(git(&root, &["rev-parse", remote]).unwrap(), before);
+        assert!(git(&root, &["config", "--get", &base_key("feature")]).is_err());
     }
 
     /// Finish merges the lane's work and removes it; the project must be clean first.

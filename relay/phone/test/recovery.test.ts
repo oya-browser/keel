@@ -921,11 +921,11 @@ test("a photo uploaded to the previous checkout is discarded when the lane moves
   expect(posts).toEqual([]);
 });
 
-test.each([409, 400, false])("a terminal rejection (%s) keeps the draft retryable without a false receipt", async (result) => {
+test.each([409, 400])("a terminal rejection (%s) keeps the draft retryable without a false receipt", async (result) => {
   const { desk, lanes, open, state, posts } = fixture();
   Object.assign(lanes[0], { interface: "terminal", follows: true });
   await open();
-  desk.terminal.mockResolvedValueOnce(typeof result === "number" ? new Response("Closed", { status: result }) : Response.json({ ok: false }));
+  desk.terminal.mockResolvedValueOnce(new Response("Closed", { status: result }));
   expect(await app.send("retry")).toBe(false);
   expect(state().previews).toEqual([]);
   expect(state().failed).toMatch(/closed/i);
@@ -934,11 +934,40 @@ test.each([409, 400, false])("a terminal rejection (%s) keeps the draft retryabl
   expect(state().failed).toBeUndefined();
 });
 
-test("a gateway error leaves a picture submission uncertain and does not replay it", async () => {
+test("a failed terminal write keeps the message unconfirmed without retrying Enter", async () => {
   const { desk, lanes, open, state, posts } = fixture();
   Object.assign(lanes[0], { interface: "terminal", follows: true });
   await open();
-  desk.terminal.mockResolvedValueOnce(new Response("Unavailable", { status: 502 }));
+  desk.terminal.mockResolvedValueOnce(Response.json({ ok: false }));
+  expect(await app.send("check once")).toBe(false);
+  expect(state().failed).toBeUndefined();
+  expect(state().previews).toMatchObject([{ text: "check once", sending: false, unconfirmed: expect.stringContaining("Check the terminal") }]);
+  app.dismissPreview(state().previews![0].id);
+  await app.refresh();
+  expect(state().previews).toEqual([]);
+  expect(posts).toHaveLength(1);
+});
+
+test("dismissing an uncertain terminal send preserves the previous long receipt", async () => {
+  const { desk, lanes, open, state, posts } = fixture();
+  Object.assign(lanes[0], { interface: "terminal", follows: true });
+  await open();
+  const first = "Check 'branch with spaces' 🌟";
+  expect(await app.send(first)).toBe(true);
+  desk.terminal.mockResolvedValueOnce(Response.json({ ok: false }));
+  expect(await app.send("Check status exactly once")).toBe(false);
+  const receipts = state().previews!;
+  expect(receipts).toMatchObject([{ text: first }, { unconfirmed: expect.any(String) }]);
+  app.dismissPreview(receipts[1].id);
+  expect(state().previews).toEqual([receipts[0]]);
+  expect(posts).toHaveLength(2);
+});
+
+test.each([502, 200])("a failed picture submission (%s) stays uncertain without replay", async (status) => {
+  const { desk, lanes, open, state, posts } = fixture();
+  Object.assign(lanes[0], { interface: "terminal", follows: true });
+  await open();
+  desk.terminal.mockResolvedValueOnce(status === 502 ? new Response("Unavailable", { status }) : Response.json({ ok: false }));
   const item = { name: "photo.jpg", path: ".keel/attachments/p.jpg", mime: "image/jpeg" };
   expect(await app.send("", [item])).toBe(false);
   await app.refresh();

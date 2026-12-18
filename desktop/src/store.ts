@@ -346,6 +346,9 @@ interface State {
   dismissShip(lane: string, key: string): void;
   openDiff(lane: string, path?: string, staged?: boolean): Promise<void>;
   merge(lane: string): Promise<void>;
+  /** A merge can close its lane while local cleanup still needs attention. */
+  finishWarnings?: string[];
+  dismissFinishWarning(): void;
   refreshJobs(lane: string): Promise<void>;
   stopJob(lane: string, id: string): Promise<void>;
   refreshDev(lane: string): Promise<void>;
@@ -1699,6 +1702,10 @@ export const useStore = create<State>()((set, getState, api) => {
       }
     },
 
+    dismissFinishWarning() {
+      set((s) => ({ finishWarnings: s.finishWarnings?.slice(1) }));
+    },
+
     async merge(lid) {
       const l = getState().lanes[lid];
       const ep = l && getState().projects[l.project]?.endpoint;
@@ -1707,7 +1714,11 @@ export const useStore = create<State>()((set, getState, api) => {
       try {
         // `--no-ff` into the branch the lane was cut from; a dirty project or a conflict refuses
         // and leaves the lane as it was.
-        await post(ep, "/api/worktree/finish", { name: l.wt, message: l.title }, { lane: lid });
+        const result = await post<true | { merged: true; warning: string }>(ep, "/api/worktree/finish", { name: l.wt, message: l.title }, { lane: lid });
+        if (result !== true && result?.merged && result.warning) {
+          const warning = result.warning;
+          set((s) => ({ finishWarnings: [...(s.finishWarnings ?? []), warning] }));
+        }
         await getState().closeLane(lid);
       } catch (e) {
         const why = e instanceof Error ? e.message : String(e);
