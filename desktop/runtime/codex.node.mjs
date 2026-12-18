@@ -1,3 +1,4 @@
+// Exercise the Codex adapter without launching a provider or executing the commands it reports.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Codex, appServerArgs, historyFrames, script } from './codex.mjs';
@@ -141,6 +142,69 @@ test('a command is asked about without the shell Codex wraps it in', () => {
   assert.equal(script(['./tools/zsh', '-lc', 'git status']), undefined);
   assert.equal(script("/tmp/x/zsh -lc 'git status'"), undefined);
   assert.equal(script("zsh -lc 'git status'"), undefined);
+});
+
+const PROCESS_CHECK = "ps -axo pid,ppid,etime,comm | grep -E 'npm |test-server|node --test|^ *4586(7|8)' | head -21";
+const WRAPPED_CHECK = `/bin/zsh -lc "ps -axo pid,ppid,etime,comm | grep -E 'npm |test-server|node --test|"'^ *4586(7|8)'"' | head -21"`;
+const APPROVE = 'item/commandExecution/requestApproval';
+
+test('one script split across adjacent quotes reaches policy exactly as it does in argv', () => {
+  const expected = script(['/bin/zsh', '-lc', PROCESS_CHECK]);
+  assert.equal(expected, PROCESS_CHECK);
+  assert.equal(script(WRAPPED_CHECK), expected);
+  for (const apostrophe of [`'"'"'`, "'\\''"]) {
+    assert.equal(script(`/bin/bash -c '${PROCESS_CHECK.replaceAll("'", apostrophe)}'`), expected);
+  }
+  assert.equal(script(String.raw`/bin/zsh -lc "rg -n \"one|two\" src"`), 'rg -n "one|two" src');
+  assert.equal(script(`/bin/sh -c "echo "'$HOME'`), 'echo $HOME');
+});
+
+test('dynamic or incomplete shell words and extra arguments still require a provider decision', () => {
+  for (const body of [`'echo '"$HOME"`, '"echo `pwd`"', '"echo $(pwd)"', '"echo \\q"', "'ls' extra",
+    "'ls'\n'pwd'", "'ls' && pwd", "'ls'\\", "'ls'\"", "''\"\"", "'a\0b'", "''".repeat(20000) + '"']) {
+    assert.equal(script('/bin/zsh -lc ' + body), undefined, body.slice(0, 80));
+  }
+});
+
+test('each repeated approval checks current policy and a later denial is final', async () => {
+  const sent = [], checks = [];
+  const c = new Codex(() => {}, assert.fail, async (...args) => {
+    checks.push(args);
+    return checks.length <= 2 ? 'allow' : { reason: 'Denied by rule' };
+  });
+  c.thread = 'resumed'; c.mode = 'acceptEdits';
+  c.write = ({ result }) => sent.push(result.decision);
+  for (const id of [1, 2, 3]) {
+    await c.message({ id, method: APPROVE, params: { command: WRAPPED_CHECK, approvalId: String(id) } });
+    assert.deepEqual(checks.at(-1), ['Bash', { command: PROCESS_CHECK }, String(id), 'codex', c.thread]);
+  }
+  assert.deepEqual(sent, ['accept', 'accept', 'decline']);
+});
+
+test('unavailable decisions, uncertain scripts and protected request types retain provider choices', async () => {
+  const amendment = { acceptWithExecpolicyAmendment: { execpolicy_amendment: ['ps'] } };
+  const availableDecisions = ['accept', amendment, 'cancel'];
+  for (const [mode, method, extra, expected] of [
+    ['acceptEdits', APPROVE, {}, 1],
+    ['acceptEdits', APPROVE, { command: WRAPPED_CHECK + ' extra' }, 0],
+    ['acceptEdits', APPROVE, { kind: 'writeStdin' }, 0],
+    ['acceptEdits', 'item/fileChange/requestApproval', {}, 0],
+    ['plan', APPROVE, {}, 0],
+  ]) {
+    let checked = 0, sent;
+    const params = { command: WRAPPED_CHECK, availableDecisions, reason: 'Check processes', ...extra };
+    const c = new Codex(() => {}, async (_tool, shown, input, choices) => {
+      assert.equal(input, params);
+      if (extra.command) assert.equal(shown, extra.command);
+      assert.deepEqual(choices.map(({ value }) => value), availableDecisions);
+      return { decision: 'cancel' };
+    }, async () => { checked++; });
+    c.mode = mode;
+    c.write = (message) => { sent = message; };
+    await c.message({ id: 1, method, params });
+    assert.equal(checked, expected);
+    assert.deepEqual(sent, { id: 1, result: { decision: 'cancel' } });
+  }
 });
 
 test('a sandboxed command is asked of Keel first, unwrapped, and its answer is final', async () => {

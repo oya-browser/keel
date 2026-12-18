@@ -5,6 +5,7 @@ All notable changes to Keel are recorded here. Format follows Keep a Changelog.
 ## [Unreleased]
 
 ### Changed
+- Fixed Codex asking again in trusted projects when it split one command across several quoted fragments. Kept existing approval rules and sandbox settings.
 - Fixed desktop lanes showing stale background command counts after a disconnect or session change. Shared jobs stay in Jobs without marking every lane busy.
 - Widened desktop Chat to use the available pane. Tightened spacing, shortened command previews and kept your place when scrolling up with the keyboard. Made the turn outcome, file count, See changes and Undo easier to spot.
 - Chat now names automatic project checks, shows their command and elapsed time when known, and explains why messages wait. Fixed queued messages getting stuck or reordered as a turn ends.

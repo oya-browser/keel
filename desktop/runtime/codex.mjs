@@ -215,11 +215,31 @@ export class Codex {
 /// The App Server's arguments: Keel's `-c` overrides first, as global options, then the subcommand.
 export const appServerArgs = (q) => [...(q.codexArgs ?? []), 'app-server', '--stdio'];
 
-/// The command Codex will run, without the shell it wraps every command in. Codex sends
-/// `/bin/zsh -lc 'git status'` (or its argv); read whole, the program is `zsh`, no saved rule ever
-/// matches, and "always" would save `Bash(zsh *)` — every command there is. Anything that does not
-/// unwrap cleanly is undefined, so Codex's own card asks instead.
 const SHELLS = new Set(['/bin/sh', '/bin/bash', '/bin/zsh', '/usr/bin/bash', '/usr/bin/zsh']);
+
+/** Codex can quote different parts of one argument differently. Decode only literal fragments,
+ *  leaving every character of the inner script for the daemon's own permission checks. */
+function quotedArgument(body) {
+  if (body.includes('\0')) return undefined;
+  let quote = '', word = '';
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i];
+    if (ch === quote) { quote = ''; continue; }
+    if (!quote && (ch === "'" || ch === '"')) { quote = ch; continue; }
+    if (quote === "'") { word += ch; continue; }
+    if (ch === '\\') {
+      const escaped = body[++i];
+      if (quote ? !['"', '\\', '$', '`'].includes(escaped) : escaped !== "'") return undefined;
+      word += escaped;
+    } else {
+      if (!quote || ch === '$' || ch === '`') return undefined;
+      word += ch;
+    }
+  }
+  return quote ? undefined : word || undefined;
+}
+
+/** Match the exact inner command. Saving a rule for the wrapping shell would allow every script. */
 export function script(command) {
   const plain = /^[A-Za-z0-9_\-./:@,+%=]+$/;
   // The system's shells, by exact path. A pattern let `./tools/zsh -lc 'git status'` — a binary
@@ -235,10 +255,8 @@ export function script(command) {
   // Shaped like a wrapper around a shell this cannot vouch for: Codex's card.
   if (!shell.test(wrapped[1])) return undefined;
   const body = wrapped[3];
-  if (/^'[^']*'$/.test(body)) return body.slice(1, -1) || undefined;
-  if (/^"[^"$`\\]*"$/.test(body)) return body.slice(1, -1) || undefined;
   // Unquoted, `-c` takes one word and the rest become `$0`, `$1`: one word or nothing.
-  return plain.test(body) ? body : undefined;
+  return plain.test(body) ? body : quotedArgument(body);
 }
 
 /** A thread's turns as Keel's frames. Only tests use it now — it drives the decoder's replay of

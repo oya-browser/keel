@@ -174,17 +174,22 @@ fn take_approved(call: &Call) -> bool {
 /// read by another turned that other's `allow` into a card on CI.
 fn person_asks(lane: &str) -> Vec<String> {
     #[cfg(test)]
-    return tests::ASKS
-        .locked()
-        .iter()
-        .filter(|(l, _)| l == lane)
-        .map(|(_, rule)| rule.clone())
-        .collect();
+    return tests::for_lane(&tests::ASKS, lane);
     #[cfg(not(test))]
     let _ = lane;
     #[cfg(not(test))]
     keel_workspace::claude_home()
         .map(|h| crate::denies::read_ask(&h))
+        .unwrap_or_default()
+}
+
+/// Like ask rules, denies in a test belong to its fixture, never the developer's home.
+fn person_denies(_lane: &str) -> Vec<String> {
+    #[cfg(test)]
+    return tests::for_lane(&tests::DENIES, _lane);
+    #[cfg(not(test))]
+    keel_workspace::claude_home()
+        .map(|h| crate::denies::read(&h))
         .unwrap_or_default()
 }
 
@@ -817,9 +822,7 @@ async fn decide(
                     // For agy, Codex and Keel's own MCP gate: Claude Code reads its own deny
                     // rules after a `defer`, and nothing reads them after Keel for these.
                     if reads_denies {
-                        keel_workspace::claude_home()
-                            .map(|h| crate::denies::read(&h))
-                            .unwrap_or_default()
+                        person_denies(&lane)
                     } else {
                         Vec::new()
                     },
@@ -2923,8 +2926,110 @@ pub(crate) mod tests {
         LOCK.lock().await
     }
 
-    /// The person's `ask` rules for a test, by the lane that test asks from.
+    /// Isolated personal permission rules, by the lane that test asks from.
     pub(super) static ASKS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+    pub(super) static DENIES: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+    /// Never leak a rule from a parallel test into a decision.
+    pub(super) fn for_lane(rules: &Mutex<Vec<(String, String)>>, lane: &str) -> Vec<String> {
+        rules
+            .locked()
+            .iter()
+            .filter(|(l, _)| l == lane)
+            .map(|(_, rule)| rule.clone())
+            .collect()
+    }
+
+    /// Report a queued card without answering it or leaving a waiter for the next call.
+    async fn chat_command(
+        state: &Arc<AppState>,
+        provider: &str,
+        id: &str,
+        command: &str,
+    ) -> String {
+        let hook = HookInput {
+            asked: false,
+            tool_name: "Bash".into(),
+            tool_input: serde_json::json!({"command": command}),
+            tool_use_id: format!("{provider}-{id}"),
+            session_id: "same-chat".into(),
+            lane: "chat-policy".into(),
+            cwd: state.repo().to_string(),
+            provider: provider.into(),
+        };
+        let request = hook.tool_use_id.clone();
+        let call = tokio::spawn(ask(State(state.clone()), Json(hook)));
+        settled(&call, |p| p.id == request).await;
+        if call.is_finished() {
+            return call.await.unwrap().unwrap().0.decision;
+        }
+        let queued = queue().locked().iter().any(|p| p.id == request);
+        call.abort();
+        let _ = call.await;
+        assert!(queued, "an unresolved decision must have a card");
+        "ask".into()
+    }
+
+    /// The phone and desktop both send commands through the project's current chat runtime.
+    #[tokio::test]
+    async fn chat_commands_follow_current_trust_in_only_the_selected_project() {
+        let _guard = lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let project = |name: &str| {
+            let root = camino::Utf8Path::from_path(dir.path()).unwrap().join(name);
+            std::fs::create_dir_all(root.join(".git")).unwrap();
+            Arc::new(AppState::new(root))
+        };
+        let here = project("here");
+        let other = project("other");
+        let script = "ps -axo pid,ppid,etime,comm | grep -E 'npm |test-server|node --test|^ *4586(7|8)' | head -21";
+        for (provider, permitted) in [(CODEX, "allow"), (SDK, "allow"), ("antigravity", "defer")] {
+            crate::permissions::set_trusted(&here.repo(), true).unwrap();
+            for id in ["first", "again"] {
+                assert_eq!(chat_command(&here, provider, id, script).await, permitted);
+            }
+            assert_eq!(chat_command(&other, provider, "other", script).await, "ask");
+            crate::permissions::set_trusted(&here.repo(), false).unwrap();
+            assert_eq!(
+                chat_command(&here, provider, "revoked", script).await,
+                "ask"
+            );
+        }
+    }
+
+    /// Claude checks its own denies. For the other providers the daemon is the last check.
+    #[tokio::test]
+    async fn chat_commands_keep_explicit_and_uncertain_restrictions_under_trust() {
+        let _guard = lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let root = camino::Utf8Path::from_path(dir.path()).unwrap();
+        std::fs::create_dir(root.join(".git")).unwrap();
+        crate::permissions::set_trusted(root, true).unwrap();
+        let state = Arc::new(AppState::new(root.to_owned()));
+        ASKS.locked()
+            .push(("chat-policy".into(), "Bash(git push *)".into()));
+        for provider in [CODEX, SDK, "antigravity"] {
+            assert_eq!(
+                chat_command(&state, provider, "ask", "git push origin").await,
+                "ask"
+            );
+        }
+        ASKS.locked().retain(|(lane, _)| lane != "chat-policy");
+        DENIES
+            .locked()
+            .push(("chat-policy".into(), "Bash(git push *)".into()));
+        for provider in [CODEX, "antigravity"] {
+            assert_eq!(
+                chat_command(&state, provider, "deny", "git push origin").await,
+                "deny"
+            );
+            assert_eq!(
+                chat_command(&state, provider, "unsure", "ps | grep 'test'").await,
+                "ask"
+            );
+        }
+        DENIES.locked().retain(|(lane, _)| lane != "chat-policy");
+    }
 
     /// A person's `ask` rule is a card whatever else would allow the call — trust, a broader
     /// saved rule — and once they approve it at the hook, the gate asking again gets that answer.
