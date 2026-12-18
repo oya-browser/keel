@@ -6,7 +6,7 @@ import { useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { DOWNLOAD_PAGE, installWhenIdle, offers, restart, skipped, skipVersion, stopWaiting, useUpdate } from "../update";
 import { useStore } from "../store";
-import { working } from "../activity";
+import { workingCount } from "../activity";
 import { Dialog } from "./kit";
 
 let dismissedThisLaunch = false;
@@ -44,7 +44,7 @@ export function UpdateButton() {
 }
 
 /** How many lanes a relaunch would interrupt right now. */
-const busyLanes = () => Object.values(useStore.getState().lanes).filter(working).length;
+const busyLanes = () => workingCount(Object.values(useStore.getState().lanes));
 
 /** Older manifests contain only a placeholder. Keep their link pinned to the downloaded
  *  version, and treat all text from the feed as plain text. */
@@ -66,7 +66,7 @@ function ReleaseNotes({ version, notes }: { version: string; notes?: string }) {
 /// The dialog itself: what is new, what a relaunch would stop, and the answers. With a lane
 /// working, the first answer waits for it: an update is never a reason to lose a turn.
 function UpdatePrompt({ version, notes, waiting, onLater, onSkip }: { version: string; notes?: string; waiting: boolean; onLater: () => void; onSkip: () => void }) {
-  const busy = useStore((s) => Object.values(s.lanes).filter(working).length);
+  const busy = useStore((s) => workingCount(Object.values(s.lanes)));
   const lanes = `${busy} lane${busy === 1 ? "" : "s"}`;
   const wait = () => (installWhenIdle(busyLanes, useStore.subscribe), onLater());
   return (

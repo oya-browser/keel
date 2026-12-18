@@ -1,7 +1,8 @@
 // Native chat composition keeps file references, uploads, and queued messages as separate intent.
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { get, url } from "../api";
-import { AGENT_NAME, EFFORTS, oneShot, rememberedCommands, useStore, type Attachment, type Effort, type Lane } from "../store";
+import { AGENT_NAME, EFFORTS, rememberedCommands, useStore, type Attachment, type Effort, type Lane } from "../store";
+import { canSteer, memberInstructions } from "../chat-delivery";
 import { LaneDock } from "./PreReview";
 import { Working } from "./Working";
 import { activity } from "./StatusBar";
@@ -18,6 +19,7 @@ export function patchLane(lane: string, patch: Partial<Lane>) {
   if (current) useStore.getState().draft(lane, current.draft ?? "");
 }
 
+/** Keep the draft and pending actions in their lane while its transcript scrolls independently. */
 export function Composer({ lane }: { lane: string }) {
   const agentName = useStore((s) => AGENT_NAME[s.lanes[lane]?.agent ?? "claude"]);
   const draft = useStore((s) => s.lanes[lane]?.draft ?? "");
@@ -35,15 +37,18 @@ export function Composer({ lane }: { lane: string }) {
   const reported = useStore((s) => s.lanes[lane]?.commands);
   const commands = useMemo(() => reported ?? rememberedCommands(agentId), [reported, agentId]);
   const receipt = useStore((s) => s.lanes[lane]?.receipt);
-  // Claude and Codex take words mid-turn; a one-shot turn (Antigravity, OpenCode) can only queue them.
-  const joins = useStore((s) => !oneShot(s.lanes[lane]?.agent) && !s.lanes[lane]?.queued.length);
   const [uploading, setUploading] = useState(false);
   const [files, setFiles] = useState<string[]>([]);
   const [subagents, setSubagents] = useState<{ name: string; display_name: string }[]>([]);
+  const system = useMemo(() => memberInstructions(draft, subagents), [draft, subagents]);
+  const joins = useStore((s) => {
+    const current = s.lanes[lane];
+    return !!current && canSteer(current, current.draft ?? "", { attachments: current.attachments ?? [], references: current.references ?? [], system });
+  });
   const [choice, setChoice] = useState(0);
   const [dismissed, setDismissed] = useState(false);
-  const input = useRef<HTMLTextAreaElement>(null);
-  useEffect(() => { if (input.current) consumeChatFocus(lane, input.current); }, [lane]);
+  const input = useDraftInput(draft);
+  useEffect(() => { if (input.current) consumeChatFocus(lane, input.current); }, [input, lane]);
   const picker = useRef<HTMLInputElement>(null);
   const write = (text: string) => useStore.getState().draft(lane, text);
   const dictation = useDictation(() => useStore.getState().lanes[lane]?.draft ?? "", write);
@@ -51,10 +56,6 @@ export function Composer({ lane }: { lane: string }) {
   const token = /(?:^|\s)([@/][^\s]*)$/.exec(draft)?.[1];
   const candidates = suggestions(token, files, commands, dismissed, subagents);
   useEffect(() => { setChoice(0); setDismissed(false); }, [token]);
-  useEffect(() => {
-    const el = input.current;
-    if (el) { el.style.height = "auto"; el.style.height = `${Math.min(COMPOSER_MAX_PX, Math.max(COMPOSER_MIN_PX, el.scrollHeight))}px`; }
-  }, [draft]);
   useEffect(() => {
     const l = useStore.getState().lanes[lane];
     if (!l) return;
@@ -85,9 +86,6 @@ export function Composer({ lane }: { lane: string }) {
       useStore.getState().newConversationFrom(lane); return;
     }
     const prompt = draft.trim() ? draft : references?.length ? "Please review the referenced files." : "Please review the attached files.";
-    const mentions = new Set(Array.from(prompt.matchAll(/(?:^|\s)@([a-z0-9-]+)(?=$|\s|[.,!?])/g), (match) => match[1]));
-    const tagged = subagents.filter((agent) => mentions.has(agent.name));
-    const system = tagged.length ? `The user explicitly tagged these Claude Code subagents: ${tagged.map((agent) => `\`${agent.name}\``).join(", ")}. Use the Agent tool (called Task in older versions) to delegate the requested work to each tagged subagent, using its exact name as subagent_type. Pass the request and relevant context, then integrate their results. A direct mention does not require unrelated pipeline stages. If a member cannot run, report the actual blocker. The visible user message is the request; the @name tokens identify the subagents.` : undefined;
     dictation.abort();
     void useStore.getState().send(lane, prompt, attachments, system, references);
   }
@@ -100,7 +98,7 @@ export function Composer({ lane }: { lane: string }) {
     <LaneDock lane={lane} />
     <QueuedMessages lane={lane} onEdit={(id) => { useStore.getState().editQueued(lane, id); input.current?.focus(); }} />
     <DictationNote dictation={dictation} />
-    <ComposerStatus lane={lane} disconnected={disconnected} elsewhere={elsewhere} submitting={submitting} uploading={uploading} busy={busy} />
+    <ComposerStatus lane={lane} disconnected={disconnected} elsewhere={elsewhere} submitting={submitting} uploading={uploading} busy={busy} joins={joins} />
     {receipt && !submitting && <div className="chat-retry">Oya Factory couldn’t confirm this message was sent. <button onClick={() => void useStore.getState().send(lane, receipt.prompt, receipt.attachments, receipt.system, receipt.references)}>Send again</button><button onClick={() => useStore.getState().discardReceipt(lane)}>Discard</button></div>}
     <div className={composerClass(dragOver, busy)}>
       {dragOver && <div className="reference-drop-hint">Drop to reference this file.</div>}
@@ -110,7 +108,7 @@ export function Composer({ lane }: { lane: string }) {
       })}</div>}
       <Attachments lane={lane} />
       <FileReferences lane={lane} />
-      <textarea ref={input} data-chat-input={lane} value={draft} aria-label={`Message ${agentName}`} placeholder={dictation.placeholder("Describe what you want to build or change…")} spellCheck={false}
+      <textarea ref={input} rows={1} data-chat-input={lane} value={draft} aria-label={`Message ${agentName}`} placeholder={dictation.placeholder("Describe what you want to build or change…")} spellCheck={false}
         aria-controls={candidates.length ? "composer-options" : undefined} aria-activedescendant={candidates.length ? `suggestion-${choice}` : undefined}
         onChange={(e) => { write(e.target.value); if (e.target.value.endsWith("@")) void refreshSubagents(); }}
         onPaste={(e) => { const images = Array.from(e.clipboardData.files); if (images.length) { e.preventDefault(); void upload(images); } }}
@@ -128,16 +126,39 @@ export function Composer({ lane }: { lane: string }) {
         <button className="ghost composer-attach" disabled={uploading} onClick={() => picker.current?.click()} aria-label="Attach files"><Icon name="plus" size={16} /></button>
         <MicButton dictation={dictation} />
         <ComposerSettings lane={lane} model={model} models={models} busy={busy} />
-        <span className="spacer" />{busy && <button className="composer-stop" onClick={() => void useStore.getState().stop(lane)} title="Stop the turn (Esc)">Stop</button>}<button className="primary composer-send" disabled={!hasMessage || unavailable} onClick={send}>{busy && !joins ? "Queue" : "Send"}<span aria-hidden="true">↑</span></button>
+        <div className="composer-actions">
+          {busy && <button className="composer-stop" onClick={() => void useStore.getState().stop(lane)} title="Stop the turn (Esc)">Stop</button>}
+          <button className="primary composer-send" disabled={!hasMessage || unavailable} onClick={send}>{busy && !joins ? "Queue" : "Send"}<span aria-hidden="true">↑</span></button>
+        </div>
       </div>
     </div>
-    {busy && <div className="composer-hint">{joins ? "Enter adds to the running turn" : "Enter to queue"} · Esc to stop</div>}
   </div>;
 }
 
-/** The message box grows with what is typed, from one comfortable line to a cap that leaves the
- *  conversation most of a small screen. */
-const COMPOSER_MIN_PX = 44, COMPOSER_MAX_PX = 160;
+// Measure from one line so deleting text or closing a panel also shrinks the box.
+// CSS caps the result. Only a width change should trigger a second measurement.
+function fitDraft(input: HTMLTextAreaElement) {
+  input.style.height = "auto";
+  input.style.height = `${input.scrollHeight}px`;
+}
+
+function useDraftInput(draft: string) {
+  const input = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => { if (input.current) fitDraft(input.current); }, [draft]);
+  useEffect(() => {
+    const field = input.current;
+    if (!field) return;
+    let width = field.offsetWidth;
+    const observer = new ResizeObserver(() => {
+      if (width === field.offsetWidth) return;
+      width = field.offsetWidth;
+      fitDraft(field);
+    });
+    observer.observe(field);
+    return () => observer.disconnect();
+  }, []);
+  return input;
+}
 
 /** The composer's look: a file held over it, or the agent at work (its aura). */
 function composerClass(dragOver: boolean, busy: boolean): string {
@@ -221,17 +242,30 @@ function Attachments({ lane }: { lane: string }) {
   </div>)}</div>;
 }
 
-function ComposerStatus({ lane, disconnected, elsewhere, submitting, uploading, busy }: {
-  lane: string; disconnected: boolean; elsewhere: boolean; submitting: boolean; uploading: boolean; busy: boolean;
+function laneProgress(lane?: Lane) {
+  if (!lane) return "Working…";
+  const turn = lane.conv.turns.at(-1);
+  return turn?.closed ? "Finishing this turn…" : `${AGENT_NAME[lane.agent]} · ${activity(lane).label}`;
+}
+
+function ComposerStatus({ lane, disconnected, elsewhere, submitting, uploading, busy, joins }: {
+  lane: string; disconnected: boolean; elsewhere: boolean; submitting: boolean; uploading: boolean; busy: boolean; joins: boolean;
 }) {
   const waiting = useStore((s) => !!s.lanes[lane]?.pending.length);
   const held = useStore((s) => s.lanes[lane]?.waiting);
-  const progress = useStore((s) => s.lanes[lane] ? activity(s.lanes[lane]).label : "Working…");
-  const agent = useStore((s) => AGENT_NAME[s.lanes[lane]?.agent ?? "claude"]);
-  const live = busy && !waiting && !disconnected && !elsewhere;
-  const text = held && !busy ? "Another session is changing this project's files — your message will send when it finishes" : disconnected ? "Reconnecting — your draft is saved" : elsewhere ? "This conversation is running in a terminal outside Oya Factory — quit it there, then send from here" : waiting ? "Waiting for your response" : submitting ? "Sending…" : uploading ? "Attaching…" : busy ? `${agent} · ${progress}` : "";
+  const blocked = useStore((s) => !!s.lanes[lane]?.receipt || !!s.lanes[lane]?.queued[0]?.failed);
+  const checking = useStore((s) => s.lanes[lane]?.conv.turns.at(-1)?.gate?.status === "running");
+  const progress = useStore((s) => laneProgress(s.lanes[lane]));
+  const live = busy && !waiting && !disconnected && !elsewhere && !blocked;
+  if (live && checking && !submitting && !uploading) {
+    return <div className="chat-status"><span>Waiting for checks. Queued messages send automatically when this lane is free.</span></div>;
+  }
+  const text = disconnected ? "Reconnecting — your draft is saved" : elsewhere ? "This conversation is running in a terminal outside Oya Factory — quit it there, then send from here" : waiting ? "Waiting for your response" : submitting ? "Sending…" : uploading ? "Attaching…" : blocked ? "" : busy ? progress : held ? "Another session is changing this project's files — your message will send when it finishes" : "";
   if (!text) return null;
-  return <div className={`chat-status${live ? " is-working" : ""}`} role="status"><span className="chat-status-text">{(live || submitting || uploading) && <Working />}<span>{text}</span></span></div>;
+  return <div className={`chat-status${live ? " is-working" : ""}`}>
+    <span className="chat-status-text" role="status">{(live || submitting || uploading) && <Working />}<span>{text}</span></span>
+    {live && <span className="composer-hint">{joins ? "Enter adds to the running turn" : "Enter to queue"} · Esc to stop</span>}
+  </div>;
 }
 
 /** Put files where the agent can read them and add each as a chip. Shared with a drop. */

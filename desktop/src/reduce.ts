@@ -286,6 +286,17 @@ export function interrupt(conv: Conversation): Conversation {
   return { ...conv, turns };
 }
 
+/** Chat can become idle after the agent closes but before any check verdict was recorded.
+ *  Keep the agent's ending and let a later real verdict replace this missing result. */
+export function chatIdle(conv: Conversation): Conversation {
+  const settled = interrupt(conv);
+  const last = settled.turns.at(-1);
+  if (last?.gate?.status !== "running") return settled;
+  const turns = settled.turns.slice();
+  turns[turns.length - 1] = { ...last, gate: { ...last.gate, status: "unavailable" } };
+  return { ...settled, turns };
+}
+
 export function applyFact(conv: Conversation, fact: Fact): Conversation {
   const turns = conv.turns.slice();
   const i = locate(turns, fact.turn);

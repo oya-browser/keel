@@ -122,6 +122,6 @@ describe("approval words", () => {
   it("tools and web requests are named by what they do", () => {
     expect(approvalWords({ tool: "WebFetch", input: { url: "https://docs.stripe.com/api" } }).title).toBe("Open docs.stripe.com?");
     expect(approvalWords({ tool: "mcp__keel__browser_open", input: {} }).title).toBe("Use the browser to open?");
-    expect(approvalWords({ tool: "mcp__github__create_issue", input: {} })).toEqual({ title: "Use github to create issue?", open: true });
+    expect(approvalWords({ tool: "mcp__github__create_issue", input: {} })).toEqual({ title: "Use GitHub · Create issue?", open: true });
   });
 });

@@ -5,7 +5,7 @@ import type { Pending } from "../store";
 const fake = vi.hoisted(() => ({ state: { lanes: {} as Record<string, unknown>, answer: () => Promise.resolve() } }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
 vi.mock("../store", () => ({ useStore: Object.assign((select: (s: typeof fake.state) => unknown) => select(fake.state), { getState: () => fake.state }) }));
-import { ApprovalStrip } from "./Approvals";
+import { ApprovalStrip, Row } from "./Approvals";
 
 const card = (oya: string): Pending => ({ id: "c", lane: "l", tool: "BrowserChoice", command: "", rules: [], input: { oya }, session_id: "s" });
 const render = (oya: string) => {
@@ -48,4 +48,23 @@ it("a_terminal_lane_card_is_unchanged", () => {
   expect(html).toContain("The agent wants to run a command");
   expect(html).toContain("Allow once");
   expect(html).not.toContain("Install the packages");
+});
+
+const request: Pending = { id: "one", session_id: "s", lane: "a", tool: "mcp__keel__task_memory", rules: ["mcp__keel"], command: "", input: {} };
+
+it.each(["plain", "standard", "runtime"])("shows the friendly name and exact identifier before consent on a %s card", (card) => {
+  fake.state.lanes = { a: { project: "/p", interface: card === "plain" ? "chat" : "terminal" } };
+  const p = card === "runtime" ? { ...request, provider: "codex" as const, choices: [{ label: "Confirm", value: "accept" }] } : request;
+  const html = renderToStaticMarkup(<Row lane="a" p={p} count={1} />);
+  expect(html).toMatch(/Keel Memory.*>mcp__keel__task_memory<.*<button/);
+  if (card === "plain") expect(html).toContain("Use Keel Memory?");
+  if (card !== "runtime") expect(html).toContain("Allow all Keel tools");
+});
+
+it("only names the specific browser action when the session rule covers just that tool", () => {
+  fake.state.lanes = { a: { project: "/p", interface: "chat" } };
+  const tool = "mcp__keel__browser_click";
+  const html = renderToStaticMarkup(<Row lane="a" p={{ ...request, tool, rules: [tool] }} count={1} />);
+  expect(html).toContain("Allow Browser · click for this chat");
+  expect(html).not.toContain("all Keel tools");
 });

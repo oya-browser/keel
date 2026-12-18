@@ -17,6 +17,7 @@ import { Agents, ShellDock, SidePanel, TABS, type Tab } from "./Lane";
 import { LaneHeader, Confirm, type Asking } from "./LaneHeader";
 import { LaneDock } from "./PreReview";
 import { listenPages } from "../browser";
+import { approvalTool } from "../mcp-display";
 import { badge } from "../notify";
 import { InterfaceSetting } from "./InterfaceSetting";
 import { Composer, QueuedMessages } from "./Composer";
@@ -426,12 +427,13 @@ function useCommands({ lane, showAttention, showTab, togglePanel, toggleSidebar,
   const l = lane ? s.lanes[lane] : undefined;
   for (const p of l?.pending ?? []) {
     if (p.tool === "AskUserQuestion" || p.tool === BROWSER_CHOICE) continue;
-    out.push({ id: `allow-${p.id}`, title: `Allow once: ${p.tool} ${p.command.slice(0, 60)}`, keys: label({ key: "a", shift: true }), run: () => void s.answer(lane!, p, "allow") });
+    const tool = approvalTool(p.tool);
+    out.push({ id: `allow-${p.id}`, title: `Allow once: ${tool} ${p.command.slice(0, 60)}`, keys: label({ key: "a", shift: true }), run: () => void s.answer(lane!, p, "allow") });
     if (p.rules.length) {
       out.push({ id: `session-${p.id}`, title: `Allow ${p.rules.join(", ")} for this session`, keys: label({ key: "s", shift: true }), run: () => void s.answer(lane!, p, "allow", undefined, "session") });
       out.push({ id: `project-${p.id}`, title: `Always allow ${p.rules.join(", ")} in this project`, run: () => void s.answer(lane!, p, "allow", undefined, "project") });
     }
-    out.push({ id: `deny-${p.id}`, title: `Deny: ${p.tool} ${p.command.slice(0, 60)}`, keys: label({ key: "d", shift: true }), run: () => void s.answer(lane!, p, "deny") });
+    out.push({ id: `deny-${p.id}`, title: `Deny: ${tool} ${p.command.slice(0, 60)}`, keys: label({ key: "d", shift: true }), run: () => void s.answer(lane!, p, "deny") });
   }
   for (const pid of s.order) {
     const p = s.projects[pid];
