@@ -823,10 +823,8 @@ export function start(pairing: Pairing | "bad" | undefined, seams: Seams): Contr
       if (!previews.typing(item, open.view)) return false;
       publish();
       const reply = await calls.post<{ ok: boolean }>(`/p/${open.project}/api/term/send`, { lane: open.lane, text, attachments });
-      if (reply?.ok === false) {
-        if (previews.shown(item.id) && box.previews === previews) box.failed = "Terminal closed. Reopen it and try again.";
-        return false;
-      }
+      // A failed write may have already put the prompt in the terminal. Only a
+      // pre-write HTTP refusal below is safe to treat as a rejected submission.
       if (reply?.ok !== true) throw new Error("Missing terminal acknowledgment");
       return previews.settle(item.id);
     } catch (why) {
@@ -838,7 +836,7 @@ export function start(pairing: Pairing | "bad" | undefined, seams: Seams): Contr
           box.failed = refusal;
           return false;
         }
-        return previews.settle(item.id, "Delivery unconfirmed. Check the terminal before sending again.");
+        return previews.settle(item.id, "Submission unconfirmed. Your message may still be in the terminal. Check the terminal before sending again.");
       }
       box.failed = refusal ?? "Delivery unconfirmed. Check the conversation before retrying.";
       return false;

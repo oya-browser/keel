@@ -275,8 +275,11 @@ app also manages notifications and, where available, the 4G plan.
 
 A terminal lane accepts messages through `/api/term/send`. Its Photo button uploads selected
 pictures to the lane’s checkout through `/api/attach`. Send adds their paths and any caption
-to the current terminal line and submits it. A successful response confirms submission to the
-terminal. The program may still be processing it. Lanes running outside the app are read-only.
+to the current terminal line and submits it. For text or photos, `{"ok":true}` confirms
+the terminal writer flushed the complete paste and one Enter. The program may still be
+processing it. A false or missing acknowledgment can mean only part arrived. Check the
+terminal before sending again. The phone never retries Enter automatically.
+Lanes running outside the app are read-only.
 A question an agent asks in its own terminal rather
 than through Keel's hook is answered there: the page says the lane is waiting when the daemon
 knows it (`terminal.attention`, which Codex reports), and Antigravity's own prompt does not

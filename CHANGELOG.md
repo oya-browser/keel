@@ -5,6 +5,8 @@ All notable changes to Keel are recorded here. Format follows Keep a Changelog.
 ## [Unreleased]
 
 ### Changed
+- Fixed phone Send leaving single-line messages and photo captions in the terminal until a second Enter. The phone now shows an unconfirmed message if the terminal writer cannot confirm both the paste and Enter.
+- Fixed closing a terminal getting stuck when the program stopped reading a large paste or was still drawing its last screen.
 - Added optional desktop activity sharing in Settings → Preferences → Privacy. It starts off and only reports daily activity from the first full UTC day after you opt in.
 - Added Open terminal on the phone for closed Claude and Codex sessions. The phone waits for the terminal to display output before accepting input.
 - Gave mobile Chat an expanding message field with an inset photo button. The microphone changes to Send or Queue when a draft is ready. Moved Stop beside the agent’s status.
