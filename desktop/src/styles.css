@@ -2825,8 +2825,7 @@ h3 {
   padding: 0;
 }
 
-/* Measure gutters against the conversation column, including when helpers share the pane.
-   Only prose has a reading measure. Commands, tables and diffs can use the entire line. */
+/* Replies and tool activity share the conversation gutters, even when helpers split the pane. */
 .chat-transcript { height: 100%; position: relative; }
 .chat-row, .chat-dock { width: 100%; min-width: 0; padding-inline: clamp(12px, 2.25%, 24px); }
 .chat-row { padding-block: 5px; overflow-wrap: anywhere; }
@@ -2843,7 +2842,6 @@ h3 {
 .chat-copy:hover { background: var(--hover); color: var(--text); }
 .chat-markdown { font-size: 14px; line-height: 1.8; color: var(--text); }
 .chat-row .chat-markdown { font-size: var(--t-body); line-height: 1.5; }
-.chat-row .chat-markdown :is(p, li:not(:has(.chat-code, .chat-table))) { max-width: 65ch; }
 .chat-row .chat-markdown > :where(p, ul, ol, .chat-code, .chat-table):not(:last-child) { margin-bottom: 8px; }
 .chat-markdown > :first-child { margin-top: 0; }
 .chat-markdown > :last-child { margin-bottom: 0; }
@@ -3020,3 +3018,17 @@ button.primary kbd, button.danger kbd { color: inherit; background: color-mix(in
 .browser-viewport-preview { position:absolute; inset:2px; display:flex; flex-direction:column; align-items:center; overflow:hidden; background:var(--bg); }
 .browser-viewport-preview img { min-height:0; width:100%; flex:1; object-fit:contain; object-position:center top; }
 .browser-viewport-preview span { flex:none; max-width:100%; padding:4px 8px; font-size:0.75rem; color:var(--faint); overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+
+/* Inline file changes keep paths readable and long code inside its own scroller. */
+.chat-edit { padding-block: 4px; }
+.edit-toggle, .edit-file-name { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; font-size: 12px; }
+.edit-toggle { width: 100%; height: auto; min-height: 28px; text-align: left; padding: 2px 0; background: none; border: 0; color: var(--text); }
+.edit-toggle:hover, .edit-toggle:focus-visible { background: var(--surface); }
+.edit-toggle .failed, .chat-edit .del .edit-sign { color: var(--del); }
+.chat-edit .add .edit-sign { color: var(--add); }
+.edit-toggle code, .edit-file-name code { min-width: 0; overflow-wrap: anywhere; white-space: normal; font: 12px/1.5 var(--mono); }
+.edit-file-name { padding-left: 20px; color: var(--dim); }
+.edit-link { color: var(--dim); margin-left: auto; }
+.chat-edit .row { min-width: max-content; font-size: 12px; }
+.chat-edit .ln { width: auto; min-width: 5ch; }
+.chat-edit .inline-diff { max-height: 320px; overflow: auto; }

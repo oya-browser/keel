@@ -1,10 +1,13 @@
 // One turn on the phone, with expandable runs of work between messages.
 import { useMemo, useState } from "preact/hooks";
 import { mcpDisplay } from "../../../desktop/src/mcp-display";
-import { previewText, runSummary, toolRuns, visibleSteps } from "../../../desktop/src/tool-runs";
+import { fileCall, previewText, runSummary, toolRuns, visibleSteps } from "../../../desktop/src/tool-runs";
 import type { Call, Turn } from "../../../desktop/src/reduce";
 import { Icon, Spinner, type IconName } from "./icons";
 import { Markdown } from "./markdown";
+import { deferred } from "./deferred";
+
+const ChatEdit = deferred("file changes", () => import("./edits").then((m) => m.ChatEdit));
 
 /** How many lines of a call's input or output are drawn before "Show all". */
 const GLANCE_LINES = 12;
@@ -59,31 +62,10 @@ function tail(subject: string): string {
 
 const str = (value: unknown): string | undefined => (typeof value === "string" && value ? value : undefined);
 
-/** Removed and added lines, as a terminal draws an edit. */
-function Diff({ before, after }: { before?: string; after?: string }) {
-  // A file's last newline is not a line of its own.
-  const lines = (text: string | undefined, kind: string, mark: string) => (text ? text.replace(/\n$/, "").split("\n").map((line) => [kind, `${mark} ${line}`]) : []);
-  const rows = [...lines(before, "del", "-"), ...lines(after, "add", "+")];
-  const [all, setAll] = useState(false);
-  const shown = all ? rows : rows.slice(0, GLANCE_LINES);
-  return (
-    <>
-      <pre class="code diff">{shown.map(([kind, line], i) => <span key={i} class={kind}>{line}{"\n"}</span>)}</pre>
-      {rows.length > GLANCE_LINES && !all && <button class="link" onClick={() => setAll(true)}>Show all {rows.length} lines</button>}
-    </>
-  );
-}
-
-/** What a call was asked to do, read from the shape of its input rather than from which agent
- *  made it: a command, an edit, a new file, or anything else as it was given. */
+/** File changes have their own disclosure. Keep commands and other arguments readable here. */
 function Asked({ input }: { input: Record<string, unknown> }) {
   const command = str(input.command) ?? str(input.cmd);
   if (command) return <Clipped text={`$ ${command}`} />;
-  const before = str(input.old_string) ?? str(input.old_text);
-  const after = str(input.new_string) ?? str(input.new_text);
-  if (before !== undefined || after !== undefined) return <Diff before={before} after={after} />;
-  const content = str(input.content);
-  if (content) return <Diff after={content} />;
   const rest = Object.entries(input).filter(([, value]) => value !== undefined && value !== null && value !== "");
   if (!rest.length) return null;
   // One plain value (a path, a pattern, a query) is already the row's subject.
@@ -99,6 +81,8 @@ function CallRow({ turn, call, onSingle }: { turn: Turn; call: Call; onSingle?(o
   // A failure opens itself: the error is the thing to read.
   const [open, setOpen] = useState(call.state === "failed");
   const inside = turn.children[call.id] ?? [];
+  const children = inside.length > 0 && <div class="calls inside">{inside.map((id) => turn.calls[id] && <CallRow key={id} turn={turn} call={turn.calls[id]} />)}</div>;
+  if (fileCall(call)) return <ChatEdit key={call.id} call={call}>{children}</ChatEdit>;
   const mcp = mcpDisplay(call.tool, call.subject);
   const subject = mcp?.target ?? call.subject;
   return (
@@ -118,7 +102,7 @@ function CallRow({ turn, call, onSingle }: { turn: Turn; call: Call; onSingle?(o
           {call.reason && <p>{call.reason}</p>}
           {!call.input?.command && !call.input?.cmd && subject && <Clipped text={subject} />}
           {call.input && <Asked input={call.input as Record<string, unknown>} />}
-          {inside.length > 0 && <div class="calls inside">{inside.map((id) => turn.calls[id] && <CallRow key={id} turn={turn} call={turn.calls[id]} />)}</div>}
+          {children}
           {call.output ? <Clipped text={call.output} /> : !inside.length && <p class="dim small">{call.state === "running" ? "Still running." : "No output."}</p>}
           {!!call.cut && <p class="dim small">Output truncated by the agent stream ({call.cut} characters omitted).</p>}
         </div>
@@ -161,7 +145,10 @@ function took(ms: number): string {
 function steps(turn: Turn) {
   return toolRuns(visibleSteps(turn)).map((step) => {
     if (Array.isArray(step)) return <Run key={`g:${step[0]}`} ids={step} turn={turn} />;
-    const block = turn.blocks[step.slice(2)];
+    const id = step.slice(2);
+    if (step.startsWith("w:")) return <ChatEdit key={step} paths={turn.written?.[id]} />;
+    if (step.startsWith("e:")) return <CallRow key={step} turn={turn} call={turn.calls[id]} />;
+    const block = turn.blocks[id];
     return block.kind === "you" ? <Prompt key={step} text={block.text} /> : <Markdown key={step} text={block.text} cls={block.kind === "say" ? "" : "dim"} />;
   });
 }

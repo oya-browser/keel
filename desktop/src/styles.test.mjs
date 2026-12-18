@@ -7,13 +7,19 @@ const styles = read("./design/tokens.css") + read("./styles.css"), workspace = r
 const website = read("../../website/public/tokens.css");
 import { terminalPalette } from "./design/terminal";
 
+const rules = [...[styles, workspace, ide].join("\n").matchAll(/([^{}]+)\{([^{}]+)\}/g)];
+
 it("lets the transcript and composer share the available pane in both desktop layouts", () => {
-  const cascade = [styles, workspace, ide].join("\n");
-  const rules = [...cascade.matchAll(/([^{}]+)\{([^{}]+)\}/g)];
   const paneRules = rules.filter(([, selector]) => /\.chat-(?:row|dock)\s*$/.test(selector));
   expect(paneRules.some(([, selector, body]) => selector.includes(".chat-row") && selector.includes(".chat-dock")
     && body.includes("width: 100%") && body.includes("padding-inline: clamp("))).toBe(true);
   for (const [rule, , body] of paneRules) expect(body, rule).not.toMatch(/max-(?:width|inline-size):\s*\d+px/);
+});
+
+it("lets reply paragraphs and list items use the same width as tool activity", () => {
+  const prose = rules.filter(([, selector]) => selector.includes(".chat-markdown") && !selector.includes("plan"));
+  expect(prose.some(([, selector]) => selector.includes(".chat-markdown p"))).toBe(true);
+  for (const [rule, , body] of prose) expect(body, rule).not.toMatch(/max-(?:width|inline-size):\s*[\d.]+(?:ch|em|rem|px)\b/);
 });
 
 const BASES = ["#1a1a1a", "#f7f5f0", "#cdf01e", "#f2554a", "#f5b14c"];
@@ -76,3 +82,12 @@ for (const dark of [false, true]) {
     expect(color("--on-accent")).toBe("#1a1a1a");
   });
 }
+
+it("lets an inline edit header grow past the default button height in a narrow split pane", () => {
+  const header = rules.filter(([, selector]) => selector.split(",").some((s) => s.trim() === ".edit-toggle"))
+    .map(([, , body]) => body).join("\n");
+  expect(header).toMatch(/flex-wrap:\s*wrap\b/);
+  expect(header).toMatch(/(?:^|;)\s*height:\s*auto\b/);
+  expect(header).toMatch(/min-height:\s*28px\b/);
+  expect(styles).toMatch(/\.edit-toggle code[^{]*\{[^}]*overflow-wrap:\s*anywhere;[^}]*white-space:\s*normal/);
+});

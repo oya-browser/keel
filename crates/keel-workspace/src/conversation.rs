@@ -991,15 +991,7 @@ impl Decoder {
                         self.finish(&id, output.to_string(), failed, None, out);
                     }
                     Some("file_change") if kind == "item.completed" => {
-                        let paths: Vec<String> = item["changes"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .filter_map(|c| c["path"].as_str().map(clean_path))
-                            .collect();
-                        if !paths.is_empty() {
-                            self.push(out, Op::Wrote { paths });
-                        }
+                        self.codex_file_change(item, None, out);
                     }
                     // Each message is its own step. The Swift reader only appended to the turn's
                     // merged text, so a Codex reply never appeared in the ordered view at all.

@@ -148,6 +148,8 @@ export class Codex {
       if (typeof p.delta === 'string' && p.delta.length) {
         this.text.add(key); this.ops({ op: 'text', step: key, kind: method.includes('reasoning') ? 'think' : 'say', append: p.delta });
       }
+    } else if (method === 'item/fileChange/patchUpdated' && p.itemId && Array.isArray(p.changes)) {
+      this.item({ type: 'fileChange', id: p.itemId, changes: p.changes }, false);
     } else if (method === 'item/started' || method === 'item/completed') {
       this.item(p.item, method === 'item/completed');
       this.inspector?.codexItem(p.item, method === 'item/completed'); this.inspector?.update();
@@ -179,8 +181,16 @@ export class Codex {
     // line read a Codex lane's like a Claude lane's.
     const mcp = item.server ? `mcp__${item.server}__${item.tool}` : item.tool;
     const tool = { commandExecution: 'Bash', fileChange: 'Edit', mcpToolCall: mcp, webSearch: 'Web search', collabAgentToolCall: 'Subagent' }[type] ?? type;
-    this.ops({ op: 'call', id: item.id, tool, subject: item.command ?? item.query ?? item.tool ?? type, input: item, writes: (item.changes ?? []).map((c) => c.path) });
-    if (complete) this.ops({ op: 'result', id: item.id, state: item.status === 'failed' || item.status === 'declined' ? 'failed' : 'ok', output: item.aggregatedOutput ?? JSON.stringify(item.result ?? item.changes ?? ''), cut: 0 });
+    const changes = Array.isArray(item.changes) ? item.changes : [];
+    const writes = changes.map((c) => c?.path).filter((path) => typeof path === 'string' && path);
+    this.ops({ op: 'call', id: item.id, tool, subject: item.command ?? item.query ?? item.tool ?? type, input: item, writes });
+    // History also sends unfinished items through this decoder. Leave those for the turn's
+    // interrupted-call handling, so a proposed patch cannot read as applied after reopening.
+    if (!complete || (type === 'fileChange' && item.status === 'inProgress')) return;
+    const stopped = ['interrupted', 'cancelled', 'canceled', 'stopped'].includes(item.status);
+    const failed = ['failed', 'declined'].includes(item.status) || (type === 'fileChange' && item.status === 'rejected');
+    const state = stopped ? 'interrupted' : failed ? 'failed' : 'ok';
+    this.ops({ op: 'result', id: item.id, state, output: item.aggregatedOutput ?? JSON.stringify(item.result ?? item.changes ?? ''), cut: 0 });
   }
   /// A subagent, drawn the way Claude's are: an `Agent` row named for it (`/root/pm` is `pm`) and a
   /// background agent until Codex says it finished. Measured on the 0.163 App Server: a

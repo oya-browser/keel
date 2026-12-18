@@ -249,3 +249,51 @@ it.each([{ disconnected: true }, { pending: [{}] }, { receipt: { prompt: "First"
     expect(renderToStaticMarkup(<Composer lane="chat" />)).not.toContain("send automatically");
   },
 );
+
+it("shows recorded changes and line signs immediately between collapsed command runs", () => {
+  const lane = fixture.lanes.chat;
+  const cmd = (id: string) => ({ op: "call", turn: "t", id, tool: "Bash", subject: id });
+  lane.conv = applyFrames(lane.conv, [cmd("two"), { ...cmd("patch"), tool: "Edit", input: { changes: [
+    { path: "one.txt", kind: { type: "add" }, diff: "aaa\nbbb\nccc\nhidden" },
+    { path: "two.txt", kind: { type: "update" }, diff: "@@ -8 +8 @@\n-gone\n+replacement" },
+  ] } }, { op: "result", turn: "t", id: "patch", state: "ok", output: "raw-output" }, cmd("four"), cmd("five")]);
+  const html = renderChat();
+  expect(html.match(/2 tool calls/g)).toHaveLength(2);
+  expect(html).toMatch(/2 tool calls.*Edited.*2 files.*\+5.*−1.*Show details.*one.txt.*aaa.*ccc.*two.txt.*gone.*replacement.*2 tool calls/);
+  expect(html).toContain('class="edit-sign">−');
+  expect(html).not.toMatch(/>hidden<|raw-output/);
+});
+
+it("keeps legacy paths and stopped attempts distinct from successful changes", () => {
+  const lane = fixture.lanes.chat;
+  lane.conv = applyFrames(lane.conv, [
+    { op: "wrote", turn: "t", paths: ["legacy.rs"] },
+    { op: "call", turn: "t", tool: "Edit", id: "edit", input: { TargetFile: "a", TargetContent: "earlier", ReplacementContent: "later" } },
+    { op: "close", turn: "t", reason: "interrupted" },
+  ]);
+  expect(renderChat()).toMatch(/Recorded.*legacy.rs.*Diff unavailable.*Edit stopped.*Proposed changes.*earlier.*later/);
+});
+
+it.each([
+  ["/fixture", undefined, "/fixture/src/a.rs"],
+  ["/fixture", "test", "/fixture/.keel/worktrees/test/src/a.rs"],
+  ["C:\\repo", undefined, "c:\\repo\\src\\a.rs"],
+] as const)("counts a %s checkout path and its relative file fact once", (project, wt, path) => {
+  const lane = fixture.lanes.chat;
+  lane.project = project;
+  lane.wt = wt;
+  fact("turn.started", { snapshot: "tree" });
+  lane.conv = applyFrames(lane.conv, [
+    { op: "call", turn: "t", tool: "Edit", id: "edit", writes: [path] },
+    { op: "result", turn: "t", id: "edit", state: "ok" },
+  ]);
+  endTurn();
+  fact("turn.files", { files: ["src/a.rs"] });
+  expect(renderChat()).toMatch(/1 file changed.*See changes.*Undo/);
+});
+
+it("keeps an outside path and a POSIX filename containing a backslash distinct", () => {
+  endTurn();
+  fact("turn.files", { files: ["src/a.rs", "/fixture-two/src/a.rs", "src\\a.rs"] });
+  expect(renderChat()).toContain("3 files changed");
+});

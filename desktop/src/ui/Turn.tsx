@@ -4,6 +4,7 @@ import { memo, useEffect, useMemo, useState } from "react";
 import { CHAT_CLOCK_TICK_MS } from "../chat-constants";
 import { mcpDisplay } from "../mcp-display";
 import { get, post } from "../api";
+import { relativeFile } from "../ide";
 import { prepare, type DiffResponse, type Prepared } from "../git";
 import { AGENT_NAME, JOB_PREFIX, useStore } from "../store";
 import type { Call, Turn, Usage } from "../reduce";
@@ -206,11 +207,23 @@ function Problems({ turn }: { turn: Turn }) {
   );
 }
 
-/// A path as the person reads it: relative to the lane's checkout or the project, absolute only
-/// when it really is outside both.
-function relative(path: string, roots: string[]): string {
-  for (const root of roots) if (root && path.startsWith(root + "/")) return path.slice(root.length + 1);
+// A backslash is part of a POSIX filename. Only Windows checkouts use it as a separator.
+function displayPath(path: string, root: string, project: string) {
+  if (/^[a-z]:[\\/]/i.test(project)) return relativeFile(path, root) ?? relativeFile(path, project) ?? path;
+  for (const base of [root, project]) if (path.startsWith(base + "/")) return path.slice(base.length + 1);
   return path;
+}
+
+/** Providers can name the same file by absolute path and Git by checkout-relative path.
+ * Use the same unique list for the file rows, chat footer and undo confirmation. */
+export function useTurnFiles(lane: string, paths: string[]): string[] {
+  const project = useStore((s) => s.lanes[lane]?.project);
+  const worktree = useStore((s) => s.lanes[lane]?.wt);
+  return useMemo(() => {
+    if (!project || !paths.length) return paths;
+    const root = worktree ? `${project}/.keel/worktrees/${worktree}` : project;
+    return [...new Set(paths.map((path) => displayPath(path, root, project)))];
+  }, [paths, project, worktree]);
 }
 
 const SHOWN = 6;
@@ -219,11 +232,7 @@ const SHOWN = 6;
 /// list and every open diff in it have nothing to do with the text.
 const Files = memo(function Files({ lane, id, files: all_, commit }: { lane: string; id: string; files: string[]; commit?: string }) {
   const [all, setAll] = useState(false);
-  const roots = useStore((s) => {
-    const l = s.lanes[lane];
-    return l ? [l.wt ? `${l.project}/.keel/worktrees/${l.wt}` : "", l.project].join("\n") : "";
-  }).split("\n");
-  const files = [...new Set(all_.map((f) => relative(f, roots)))];
+  const files = useTurnFiles(lane, all_);
   const shown = all ? files.slice(0, 200) : files.slice(0, SHOWN);
   return (
     <div className="files">
@@ -387,6 +396,7 @@ function CommandDetail({ lane, index, call, depth }: { lane: string; index: numb
 /// is mid-turn, which would be two writers on one tree.
 export function Rewind({ lane, turn, number, plain = false }: { lane: string; turn: Turn; number: number; plain?: boolean }) {
   const [asking, setAsking] = useState(false);
+  const fileCount = useTurnFiles(lane, turn.files).length;
   const agent = useStore((s) => s.lanes[lane]?.agent);
   // Anyone writing this tree, not just this lane: the daemon refuses too, this says why first.
   const busy = useStore((s) => {
@@ -414,8 +424,8 @@ export function Rewind({ lane, turn, number, plain = false }: { lane: string; tu
         <Dialog title={plain ? "Undo this change?" : `Rewind files to before turn ${number}?`} onClose={() => setAsking(false)}>
           <p>
             {plain
-              ? <>Puts the {turn.files.length} {turn.files.length === 1 ? "file" : "files"} back as they were before this message, plus anything changed since. You can redo it.</>
-              : <>Restores the whole checkout — {turn.files.length} file{turn.files.length === 1 ? "" : "s"} this turn changed, plus anything since. Undoable. {AGENT_NAME[agent ?? "claude"]} still remembers these edits — tell it you rewound the files.</>}
+              ? <>Puts the {fileCount} {fileCount === 1 ? "file" : "files"} back as they were before this message, plus anything changed since. You can redo it.</>
+              : <>Restores the whole checkout — {fileCount} file{fileCount === 1 ? "" : "s"} this turn changed, plus anything since. Undoable. {AGENT_NAME[agent ?? "claude"]} still remembers these edits — tell it you rewound the files.</>}
           </p>
           <div className="actions">
             <button className="primary" onClick={rewind}>

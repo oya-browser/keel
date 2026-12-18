@@ -20,7 +20,7 @@ const BUDGET = 60 * 1024;
  *  tab is opened, so it is never on the way to approving something. */
 const LATER_BUDGET = 160 * 1024;
 /** What of the desktop app this page is built from, and nothing else of it. */
-const SHARED = [/^\.\.\/desktop\/src\/chat-(?:constants|follow)\.ts$/, /^\.\.\/desktop\/src\/(?:reduce|tool-runs|mcp-display)\.ts$/, /^\.\.\/desktop\/src\/delivery\/model\.ts$/, /^\.\.\/desktop\/src\/voice\/dictation\.ts$/, /^\.\.\/desktop\/src\/design\/tokens\.css$/, /^\.\.\/desktop\/src\/fonts\/[^/]+\.woff2$/];
+const SHARED = [/^\.\.\/desktop\/src\/chat-(?:constants|follow)\.ts$/, /^\.\.\/desktop\/src\/(?:reduce|tool-runs|mcp-display|edit-lines|edit-preview)\.ts$/, /^\.\.\/desktop\/src\/delivery\/model\.ts$/, /^\.\.\/desktop\/src\/voice\/dictation\.ts$/, /^\.\.\/desktop\/src\/design\/tokens\.css$/, /^\.\.\/desktop\/src\/fonts\/[^/]+\.woff2$/];
 
 // The relay's `public/app/` is the app's signed page (`publish-app.mjs`), and wrangler runs this
 // before every deploy: only what this writes is cleared.

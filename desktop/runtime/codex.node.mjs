@@ -260,3 +260,41 @@ test('going back to the default effort after a raised one resets it', () => {
   assert.equal(c.effortFor(undefined), null);
   assert.equal(c.effortFor('max'), 'xhigh');
 });
+
+test('a streamed file patch retains the item id, recorded lines and declined outcome on replay', async () => {
+  const frames = [];
+  const c = new Codex((event, ops) => frames.push(...ops), () => {});
+  const item = { id: 'p', type: 'fileChange', status: 'declined', changes: [{ path: 'a', kind: { type: 'add' }, diff: 'new\n' }] };
+  await c.message({ method: 'item/started', params: { item: { ...item, changes: [] } } });
+  await c.message({ method: 'item/fileChange/patchUpdated', params: { itemId: item.id, changes: item.changes } });
+  await c.message({ method: 'item/completed', params: { item } });
+  assert.deepEqual(frames.map((f) => [f.op, f.id]), [['call', 'p'], ['call', 'p'], ['call', 'p'], ['result', 'p']]);
+  assert.deepEqual(frames[1].input.changes, item.changes);
+  assert.deepEqual(frames[1].writes, ['a']);
+  assert.equal(frames.at(-1).state, 'failed');
+  const saved = historyFrames([{ id: 't', status: 'completed', items: [item] }]);
+  assert.deepEqual(saved.find((f) => f.op === 'call').input.changes, item.changes);
+  assert.equal(saved.find((f) => f.op === 'result').state, 'failed');
+});
+
+test('malformed patch entries do not take down the rest of a turn', () => {
+  for (const changes of [null, [null, { path: 9 }], {}]) {
+    const frames = historyFrames([{ id: 't', items: [{ type: 'fileChange', id: 'p', changes }] }]);
+    assert.deepEqual(frames.find((f) => f.op === 'call').writes, []);
+  }
+});
+
+test('an incomplete history patch is never promoted to success', () => {
+  for (const status of ['inProgress', 'interrupted']) {
+    const item = { id: 'p', type: 'fileChange', status, changes: [{ path: 'a' }] };
+    const frames = historyFrames([{ id: 't', status: 'interrupted', items: [item] }]);
+    assert.ok(frames.some((f) => f.op === 'call'));
+    assert.equal(frames.some((f) => f.op === 'result' && f.state === 'ok'), false);
+  }
+});
+
+test('a rejected file change retains its failure on replay', () => {
+  const item = { type: 'fileChange', id: 'p', status: 'rejected', changes: [{ path: 'a' }] };
+  const frames = historyFrames([{ id: 't', status: 'completed', items: [item] }]);
+  assert.equal(frames.find((frame) => frame.op === 'result').state, 'failed');
+});

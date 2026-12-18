@@ -165,17 +165,7 @@ impl Decoder {
                     .to_string();
                 self.finish(&id, output, failed, at, out);
             }
-            "FileChange" => {
-                let paths: Vec<String> = item["changes"]
-                    .as_object()
-                    .into_iter()
-                    .flat_map(|c| c.keys())
-                    .map(|p| clean_path(p))
-                    .collect();
-                if !paths.is_empty() {
-                    self.push(out, Op::Wrote { paths });
-                }
-            }
+            "FileChange" => self.codex_file_change(item, at, out),
             "McpToolCall" => {
                 let tool = format!(
                     "mcp__{}__{}",
@@ -217,6 +207,78 @@ impl Decoder {
 }
 
 impl Decoder {
+    /// Completed patch records are self-contained. Emit both frames in place, without
+    /// retaining another copy in the open-call map or reading today's checkout.
+    pub(super) fn codex_file_change(
+        &mut self,
+        item: &Value,
+        at: Option<String>,
+        out: &mut Vec<Frame>,
+    ) {
+        use super::CallState;
+        let changes = &item["changes"];
+        let paths: Vec<String> = match changes {
+            Value::Object(map) => map
+                .keys()
+                .filter(|p| !p.is_empty())
+                .map(|p| clean_path(p))
+                .collect(),
+            Value::Array(list) => list
+                .iter()
+                .filter_map(|change| change["path"].as_str())
+                .filter(|p| !p.is_empty())
+                .map(clean_path)
+                .collect(),
+            _ => return,
+        };
+        if paths.is_empty() {
+            return;
+        }
+        self.flush_into(out);
+        let state = match item["status"].as_str() {
+            Some("completed" | "applied" | "success") => Some(CallState::Ok),
+            Some("failed" | "declined" | "rejected") => Some(CallState::Failed),
+            Some("interrupted" | "cancelled" | "canceled" | "stopped") => {
+                Some(CallState::Interrupted)
+            }
+            _ => None,
+        };
+        let id = item["id"].as_str().filter(|s| !s.is_empty());
+        let (Some(id), Some(state)) = (id, state) else {
+            // Legacy records have only filenames. Do not manufacture an outcome for them.
+            self.push(out, Op::Wrote { paths });
+            return;
+        };
+        self.push(
+            out,
+            Op::Call {
+                id: id.into(),
+                tool: "Edit".into(),
+                parent: None,
+                input: Some(json!({"changes": changes})),
+                subject: paths[0].clone(),
+                reason: None,
+                writes: paths,
+                at: at.clone(),
+            },
+        );
+        let error = item["error"]["message"]
+            .as_str()
+            .or_else(|| item["error"].as_str())
+            .unwrap_or_default();
+        let (output, cut) = super::cap_middle(error.to_owned(), super::OUTPUT_CAP);
+        self.push(
+            out,
+            Op::Result {
+                id: id.into(),
+                state,
+                output,
+                cut,
+                at,
+            },
+        );
+    }
+
     /// A Codex subagent starting or finishing, drawn the way Claude's are: an `Agent` row named
     /// for it, and a background entry that says it is working until Codex says it stopped — it may
     /// outlive the turn that started it. Keyed by the agent's own thread, which the start and the
@@ -350,6 +412,54 @@ mod tests {
         frames.iter().map(|f| &f.op).collect()
     }
 
+    #[test]
+    fn a_recorded_patch_retains_its_contents_paths_and_actual_outcome() {
+        let changes = json!({
+            "./a.rs": {"type":"update", "unified_diff":"@@ -2 +2 @@\n-before\n+after"},
+            "b.rs": {"type":"add", "content":"more\n"}
+        });
+        for (status, expected) in [
+            ("completed", CallState::Ok),
+            ("declined", CallState::Failed),
+            ("interrupted", CallState::Interrupted),
+        ] {
+            let frames = decode(&[
+                user("T1", "edit files"),
+                item(
+                    "T1",
+                    json!({"type":"FileChange","id":"f","changes":changes,"status":status}),
+                ),
+                ev(json!({"type":"task_complete","turn_id":"T1"})),
+            ]);
+            let ops = ops(&frames);
+            assert!(ops.iter().any(|o| matches!(o, Op::Call { id, input:Some(i), writes, .. }
+                if id=="f" && i["changes"]==changes && writes.contains(&"a.rs".into()) && writes.contains(&"b.rs".into()))));
+            assert!(
+                ops.iter().any(
+                    |o| matches!(o, Op::Result { id, state, .. } if id=="f" && *state==expected)
+                )
+            );
+            assert!(!ops.iter().any(|o| matches!(o, Op::Wrote { .. })));
+        }
+    }
+
+    #[test]
+    fn a_legacy_path_list_is_not_proof_that_an_edit_succeeded() {
+        let frames = decode(&[
+            user("T1", "old session"),
+            item(
+                "T1",
+                json!({"type":"FileChange","changes":[null,{"path":"./old.rs"}]}),
+            ),
+        ]);
+        let ops = ops(&frames);
+        assert!(
+            ops.iter()
+                .any(|o| matches!(o, Op::Wrote { paths } if paths == &["old.rs"]))
+        );
+        assert!(!ops.iter().any(|o| matches!(o, Op::Result { .. })));
+    }
+
     /// One turn, keyed by Codex's `turn_id` throughout: its prompt, its reply, a command and its
     /// output, a file it wrote, a failed MCP call, its usage and its end.
     #[test]
@@ -389,7 +499,7 @@ mod tests {
         assert!(ops.iter().any(|o| matches!(o, Op::Result { id, state: CallState::Ok, output, .. } if id == "c1" && output == "main.rs\n")));
         assert!(
             ops.iter()
-                .any(|o| matches!(o, Op::Wrote { paths } if paths == &["/repo/src/a.rs"]))
+                .any(|o| matches!(o, Op::Call { writes, id, .. } if id == "f1" && writes == &["/repo/src/a.rs"]))
         );
         assert!(
             ops.iter()

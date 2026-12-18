@@ -3,13 +3,22 @@ import { MAX_ACTIVITY_PREVIEW } from "./chat-constants";
 import { mcpDisplay } from "./mcp-display";
 import type { Call, CallState, Turn } from "./reduce";
 
-/** Visible prose separates runs. Hidden reasoning and nested calls must not split a group. */
+/** Reserve an edit row even before its arguments finish streaming. */
+export function fileCall(call?: Call): boolean {
+  return !!call && (["Edit", "MultiEdit", "Write", "NotebookEdit"].includes(call.tool) || !!call.writes?.length);
+}
+
+/** Include the edit marker in the virtual list's cached shape. Child calls stay with their parent. */
 export function visibleSteps(turn: Turn): string[] {
-  return turn.steps.filter((step) => {
+  const steps: string[] = [];
+  for (const step of turn.steps) {
     const id = step.slice(2);
-    if (step.startsWith("c:")) return !!turn.calls[id] && !turn.calls[id].parent;
-    return !!turn.blocks[id]?.text.trim();
-  });
+    if (step.startsWith("c:")) {
+      const call = turn.calls[id];
+      if (call && !call.parent) steps.push(fileCall(call) ? `e:${id}` : step);
+    } else if (step.startsWith("w:") || turn.blocks[id]?.text.trim()) steps.push(step);
+  }
+  return steps;
 }
 
 /** Each block keeps its step key. An array holds the ordered IDs of one run, even a single call. */
@@ -17,7 +26,7 @@ export function toolRuns(steps: string[]): (string | string[])[] {
   const rows: (string | string[])[] = [];
   for (const step of steps) {
     const last = rows.at(-1);
-    if (step.startsWith("b:")) rows.push(step);
+    if (!step.startsWith("c:")) rows.push(step);
     else if (Array.isArray(last)) last.push(step.slice(2));
     else rows.push([step.slice(2)]);
   }
