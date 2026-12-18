@@ -5,6 +5,10 @@ All notable changes to Keel are recorded here. Format follows Keep a Changelog.
 ## [Unreleased]
 
 ### Changed
+- Fixed desktop lanes showing stale background command counts after a disconnect or session change. Shared jobs stay in Jobs without marking every lane busy.
+- Widened desktop Chat to use the available pane. Tightened spacing, shortened command previews and kept your place when scrolling up with the keyboard. Made the turn outcome, file count, See changes and Undo easier to spot.
+- Chat now names automatic project checks, shows their command and elapsed time when known, and explains why messages wait. Fixed queued messages getting stuck or reordered as a turn ends.
+- Gave MCP tools readable names such as Keel Memory while keeping their exact identifiers in details and approval prompts.
 - Fixed phone Send leaving single-line messages and photo captions in the terminal until a second Enter. The phone now shows an unconfirmed message if the terminal writer cannot confirm both the paste and Enter.
 - Fixed closing a terminal getting stuck when the program stopped reading a large paste or was still drawing its last screen.
 - Fixed Finish reporting a failed merge when a lane’s remote branch lagged behind. Cleanup now checks the exact commit merged locally and warns separately if the checkout or branch needs attention.

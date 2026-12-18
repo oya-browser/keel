@@ -1,6 +1,8 @@
 // The virtual conversation follows streaming output without taking control of manual scrolling.
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { shownTool } from "../browser";
+import { mcpDisplay } from "../mcp-display";
+import { CHAT_BOTTOM_TOLERANCE, MAX_ACTIVITY_PREVIEW } from "../chat-constants";
+import { returnedToBottom } from "../chat-follow";
 import { Virtuoso, type VirtuosoHandle, type StateSnapshot } from "react-virtuoso";
 import { AGENT_NAME, useStore } from "../store";
 import { Markdown, Copy } from "./Markdown";
@@ -9,14 +11,12 @@ import { BrandMark } from "./BrandMark";
 import { DocumentImage } from "./MarkdownPreview";
 import { promptAttachments } from "../prompt-attachments";
 import { Working } from "./Working";
-import type { Turn } from "../reduce";
+import type { Call, Turn } from "../reduce";
 import { duration, turnFacts } from "../turn-facts";
 
-/** How a turn ended, in words: the decoder's reasons are for code. */
-const ENDINGS: Record<string, string> = { done: "Done", stopped: "Stopped", interrupted: "Stopped", failed: "Didn't finish", superseded: "Done" };
 import { InlineDiff } from "./InlineDiff";
 import { describe, toolView, DIFF_ROWS, STATE_WORDS, type ToolView } from "../tool-view";
-import { fixPrompt, Rewind } from "./Turn";
+import { Elapsed, fixPrompt, Rewind, stateOf } from "./Turn";
 import { distinct, signedOut, signIn, signInCommand } from "../sign-in";
 
 /** Lines of an edit shown before it is opened. */
@@ -43,6 +43,7 @@ function shapeOf(t: Turn): string {
   return shape;
 }
 
+/** Virtualize by step so new output can follow the turn without moving someone reading history. */
 export function Chat({ lane }: { lane: string }) {
   // Only the shape of the conversation subscribes here. Tokens update their own block.
   // The turns array changes only when this lane's conversation does; each turn's shape is cached
@@ -77,14 +78,16 @@ export function Chat({ lane }: { lane: string }) {
     if (!scroller) return;
     // Content growth is not a user scroll. Only user input can detach the tail;
     // reaching the bottom (or Jump to latest) attaches it again.
-    const pause = () => { follow.current = false; following.set(lane, false); };
+    let previousTop = scroller.scrollTop;
+    const pause = () => { previousTop = scroller.scrollTop; follow.current = false; following.set(lane, false); };
     const wheel = (e: WheelEvent) => { if (e.deltaY < 0) pause(); };
     const key = (e: KeyboardEvent) => { if (["ArrowUp", "PageUp", "Home"].includes(e.key)) pause(); };
     const pointer = (e: PointerEvent) => { if (e.target === scroller) pause(); };
     const scroll = () => {
-      if (scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= 4) {
+      if (!follow.current && returnedToBottom(previousTop, scroller)) {
         follow.current = true; following.set(lane, true);
       }
+      previousTop = scroller.scrollTop;
     };
     scroller.addEventListener("wheel", wheel, { passive: true });
     scroller.addEventListener("touchmove", pause, { passive: true });
@@ -112,7 +115,7 @@ export function Chat({ lane }: { lane: string }) {
     <Virtuoso ref={list} scrollerRef={scrollerRef} data={rows} computeItemKey={(_, row) => row.key}
       {...(saved.current ? { restoreStateFrom: saved.current } : { initialTopMostItemIndex: rows.length - 1 })}
       rangeChanged={remember} isScrolling={(scrolling) => { if (!scrolling) remember(); }}
-      followOutput={() => follow.current ? "auto" : false} totalListHeightChanged={stick} atBottomStateChange={setBottom} atBottomThreshold={4}
+      followOutput={() => follow.current ? "auto" : false} totalListHeightChanged={stick} atBottomStateChange={setBottom} atBottomThreshold={CHAT_BOTTOM_TOLERANCE}
       increaseViewportBy={300} itemContent={(i, row) => <ChatRow lane={lane} row={row} fresh={i >= born.current} streaming={!!running && i === rows.length - 2} />} />
     {!bottom && <button className="chat-jump" onClick={() => { follow.current = true; following.set(lane, true); stick(); }}>Jump to latest ↓</button>}
   </div>;
@@ -153,20 +156,43 @@ function Block({ lane, index, step }: { lane: string; index: number; step: strin
   return <div className="chat-row">{first && <div className="assistant-speaker"><span><BrandMark size={18} /></span>{AGENT_NAME[agent ?? "claude"]}</div>}{block.kind === "think" ? <details className="chat-thinking" open={open} onToggle={(e) => { setOpen(e.currentTarget.open); if (e.currentTarget.open) expanded.add(key); else expanded.delete(key); }}><summary>Reasoning</summary><Markdown text={block.text} /></details> : <Markdown text={block.text} />}</div>;
 }
 
+function previewText(text: string) {
+  if (text.length <= MAX_ACTIVITY_PREVIEW) return text;
+  return text.slice(0, MAX_ACTIVITY_PREVIEW).replace(/[\uD800-\uDBFF]$/, "") + "…";
+}
+
+function preview({ tool, subject, input }: Call) {
+  const { verb, object } = describe(tool, subject, input);
+  return { verb: previewText(verb), object: previewText(object) };
+}
+
+function ActivityState({ state }: { state: Call["state"] }) {
+  return <span className={`activity-state ${state}`}>
+    {state === "ok" ? <><Icon name="check-circle" /><span className="sr-only">{STATE_WORDS.ok}</span></> : STATE_WORDS[state] ?? state}
+  </span>;
+}
+
 function Activity({ lane, index, id }: { lane: string; index: number; id: string }) {
   const call = useStore((s) => s.lanes[lane]?.conv.turns[index]?.calls[id]);
   const children = useStore((s) => s.lanes[lane]?.conv.turns[index]?.children[id]);
   const key = `${lane}:${index}:${id}`;
   const [open, setOpen] = useState(expanded.has(key));
   const view = useMemo(() => toolView(call?.tool ?? "", call?.input), [call?.tool, call?.input]);
-  const said = useMemo(() => describe(call?.tool ?? "", call?.subject ?? "", call?.input), [call?.tool, call?.subject, call?.input]);
-  if (!call) return null;
+  const said = useMemo(() => call && preview(call), [call]);
+  if (!call || !said) return null;
   return <div className="chat-row chat-activity"><details open={open} onToggle={(e) => { setOpen(e.currentTarget.open); if (e.currentTarget.open) expanded.add(key); else expanded.delete(key); }}>
-    <summary><span className={`activity-dot ${call.state}`} /><span className="activity-verb">{said.verb === call.tool ? shownTool(call.tool) : said.verb}</span><span className="activity-subject">{said.object}</span>
+    <summary>
+      <Icon name={open ? "chevron-down" : "chevron-right"} />
+      <span className="activity-verb" title={call.tool}>{said.verb}</span>
+      {said.object && <span className="activity-subject">{said.object}</span>}
       {view.kind === "diff" && <span className="activity-counts"><span className="adds">+{view.adds}</span> <span className="dels">−{view.dels}</span></span>}
-      <ChildProgress lane={lane} index={index} ids={children} />{STATE_WORDS[call.state] !== "" && <span className={`small activity-state ${call.state}`}>{STATE_WORDS[call.state] ?? call.state}</span>}</summary>
-    {open && <div className="activity-body">{call.reason && <p>{call.reason}</p>}
+      <ChildProgress lane={lane} index={index} ids={children} />
+      <ActivityState state={call.state} />
+    </summary>
+    {open && <div className="activity-body">{mcpDisplay(call.tool) && <code className="mcp-identifier">{call.tool}</code>}
+      {call.reason && <p>{call.reason}</p>}
       {view.kind === "raw" && call.input && <><Copy text={JSON.stringify(call.input, null, 2)} /><pre tabIndex={0}>{JSON.stringify(call.input, null, 2)}</pre></>}
+      {view.kind === "raw" && !call.input && call.subject && said.object && <pre tabIndex={0}>{call.subject}</pre>}
       {view.kind === "command" && <pre className="activity-command" tabIndex={0}>$ {view.command}</pre>}
       {view.kind === "diff" && <InlineDiff rows={view.rows} path={view.path} limit={DIFF_ROWS} />}
       {call.output && <><Copy text={call.output} /><pre tabIndex={0}>{call.output}</pre></>}{!!call.cut && <p className="small faint">Output truncated by the agent stream ({call.cut} characters omitted).</p>}
@@ -185,17 +211,60 @@ function Glance({ view }: { view: ToolView }) {
 function ChildProgress({ lane, index, ids }: { lane: string; index: number; ids?: string[] }) {
   const last = useStore((s) => (ids?.length ? s.lanes[lane]?.conv.turns[index]?.calls[ids[ids.length - 1]] : undefined));
   if (!ids?.length) return null;
-  return <span className="activity-children small faint">{ids.length} {ids.length === 1 ? "step" : "steps"}{last && last.state === "running" ? ` · ${describe(last.tool, last.subject, last.input).verb} ${describe(last.tool, last.subject, last.input).object}` : ""}</span>;
+  const detail = last?.state === "running" && preview(last);
+  return <span className="activity-children">{ids.length} {ids.length === 1 ? "step" : "steps"}{detail && ` · ${detail.verb} ${detail.object}`}</span>;
 }
 
-/** What the project's checks said, in a builder's words. */
-const CHECKED: Record<string, string> = { running: "Checking your app…", passed: "everything works", aborted: "didn't finish checking your app" };
+/** A command may contain arbitrary project text. Only the daemon's exact abort suffix reports a timeout. */
+function stoppedCheck(command?: string | null) {
+  return / \(stopped: ran past the \d+-second ceiling\)$/.test(command ?? "") ? "Checks timed out" : "Checks stopped";
+}
 
-/** "Done · everything works · Saved": how it ended, what the checks said, and whether it was saved. */
-function endWords({ closed, gate, commit, shared }: Turn): string {
-  const checked = gate && gate.status !== "running" ? CHECKED[gate.status] : undefined;
-  const saved = commit ? "Saved" : shared ? `Not saved: ${shared}` : "";
-  return [closed ? ENDINGS[closed] ?? closed : "", checked ?? "", saved].filter(Boolean).join(" · ");
+/** The agent can finish before its project checks. Announce the outcome separately from its clock. */
+function Outcome({ turn }: { turn: Turn }) {
+  const state = stateOf(turn, false);
+  if (state === "checking" || !turn.closed) return <strong className="chat-outcome"><Working />Checking your changes</strong>;
+  if (state === "failed" || state === "agent-failed" || turn.closed === "failed") {
+    return <strong className="chat-outcome error"><Icon name="x-circle" />{state === "failed" ? "Checks failed" : "Failed"}</strong>;
+  }
+  if (turn.gate?.status === "unavailable") return <strong className="chat-outcome"><Icon name="minus-circle" />Check result unavailable</strong>;
+  if (turn.gate?.status === "aborted") return <strong className="chat-outcome"><Icon name="minus-circle" />{stoppedCheck(turn.gate.command)}</strong>;
+  if (state === "interrupted") return <strong className="chat-outcome"><Icon name="minus-circle" />Stopped</strong>;
+  if (turn.closed !== "done" && turn.closed !== "superseded") return <strong className="chat-outcome">{turn.closed}</strong>;
+  return <strong className="chat-outcome"><Icon name="check-circle" className="add" />{turn.gate?.status === "passed" ? "Checks passed" : "Done"}</strong>;
+}
+
+function CheckPlan({ command }: { command?: string | null }) {
+  return <div className="chat-check-plan">Running this project’s automatic checks.
+    {command && <code className="chat-check-command">{command}</code>}
+  </div>;
+}
+
+function TurnStatus({ turn }: { turn: Turn }) {
+  const checking = turn.gate?.status === "running";
+  const start = turn.gate?.evidence?.started_at;
+  const time = checking ? (typeof start === "number" && start > 0 && Number.isFinite(start) && <Elapsed since={start} />) : duration(turn.ms ?? turn.usage?.ms);
+  return <span className="chat-turn-status"><span role="status"><Outcome turn={turn} /></span>{time}</span>;
+}
+
+/** Keep viewing changes separate from undoing them, including when late file facts arrive. */
+function TurnFooter({ lane, index, turn, signedOutOnly }: { lane: string; index: number; turn: Turn; signedOutOnly: boolean }) {
+  const count = turn.closed ? turn.files.length : 0;
+  const ms = turn.ms ?? turn.usage?.ms;
+  const details = turn.commit ? "Saved" : turn.shared ? `Not saved: ${turn.shared}` : "";
+  if (signedOutOnly && !count) return null;
+  return <div className="chat-turn-meta" title={turnFacts(turn.usage, ms).join(" · ")}>
+    <div className="chat-turn-summary">
+      {!signedOutOnly && <TurnStatus turn={turn} />}
+      {count > 0 && <strong className="chat-file-count">{count} {count === 1 ? "file" : "files"} changed</strong>}
+    </div>
+    {count > 0 && <div className="chat-turn-actions">
+      <button className="chat-see-changes" onClick={() => useStore.setState({ panelTab: "git" })}>See changes <Icon name="arrow-right" /></button>
+      {turn.snapshot && <Rewind lane={lane} turn={turn} number={index + 1} plain />}
+    </div>}
+    {!signedOutOnly && details && <span>{details}</span>}
+    {turn.gate?.status === "running" && <CheckPlan command={turn.gate.command} />}
+  </div>;
 }
 
 /** A turn's failure. A signed-out agent gets the one button that fixes it: its own sign-in, run
@@ -216,20 +285,16 @@ function End({ lane, index }: { lane: string; index: number }) {
   const turn = useStore((s) => s.lanes[lane]?.conv.turns[index]);
   const busy = useStore((s) => !!s.lanes[lane]?.running);
   if (!turn) return null;
-  const { closed, failures, files, usage, gate } = turn;
-  const ms = turn.ms ?? usage?.ms;
+  const { closed, failures, gate } = turn;
   const broken = gate?.status === "failed";
   const shown = distinct((failures ?? []).filter((f) => !f.history).map((f) => f.message));
   // A turn that only failed because the agent is signed out has said everything in its sign-in
   // card; "Didn't finish in 12s" under it reads as a second, unexplained failure.
-  const said = closed === "failed" && shown.length > 0 && shown.every(signedOut) ? "" : endWords(turn);
+  const signedOutOnly = closed === "failed" && shown.length > 0 && shown.every(signedOut);
   return <div className="chat-row chat-end">{shown.map((message) => <Failure key={message} lane={lane} message={message} />)}
-    {gate?.status === "running" && <div className="chat-turn-meta" role="status"><Working /><span>{CHECKED.running}</span></div>}
     {broken && <div className="chat-broken" role="alert" data-not-ours><strong>Something's broken</strong>
       <button className="primary" disabled={busy} onClick={() => void useStore.getState().send(lane, fixPrompt(gate?.problems))}>Fix it</button>
       {!!gate?.problems?.length && <details><summary>What's broken ({gate.problems.length})</summary><ul>{gate.problems.slice(0, 20).map((p, i) => <li key={i}><code>{p.file}{p.line ? `:${p.line}` : ""}</code> {p.message}</li>)}</ul></details>}</div>}
-    {closed && <div className="chat-turn-meta" title={turnFacts(usage, ms).join(" · ")}>{said && <span>{said}{duration(ms)}</span>}
-      {!!files?.length && <button className="link" onClick={() => useStore.setState({ panelTab: "git" })}>Changed {files.length} {files.length === 1 ? "file" : "files"} · See changes</button>}
-      {turn.snapshot && !!files?.length && <Rewind lane={lane} turn={turn} number={index + 1} plain />}</div>}</div>;
+    {(closed || gate?.status === "running") && <TurnFooter lane={lane} index={index} turn={turn} signedOutOnly={signedOutOnly} />}</div>;
 }
 

@@ -12,7 +12,7 @@ import { report, track } from "./telemetry";
 import { type Endpoint, get, post, url, isRejected, HttpError } from "./api";
 import { decline, declined, momentary, rekey, rekeyDrafts, structural, type Moved, type MovePlan, type Moving, type Refusal } from "./relocate";
 import { useEditorFiles } from "./editor-files";
-import { applyFact, applyFrames, interrupt, appendTranscript, restoreTranscript, type Conversation, type Fact, type Frame } from "./reduce";
+import { applyFact, applyFrames, chatIdle, interrupt, appendTranscript, restoreTranscript, type Conversation, type Fact, type Frame } from "./reduce";
 import { open as openStream, type Stream } from "./streams";
 import { signIn } from "./sign-in";
 import { endBanner, needsYou, notify } from "./notify";
@@ -21,7 +21,9 @@ import { sessionEnded } from "./activity";
 import { createLaneNames, restoredNaming, sessionForLane, type Naming } from "./lane-names";
 import { acceptedReceipt, backToComposer, composerAfterSend, submissionBlock, type FileReference } from "./chat-files";
 import { requestChatFocus } from "./chat-focus";
-import { supportsSteering } from "./chat-constants";
+import { canDrain, canSteer, queuedMessage, savedQueue, stoppedDraft, type Outgoing } from "./chat-delivery";
+import { shownTool } from "./mcp-display";
+import { READ_RETRY_CEILING_MS, READ_RETRY_FIRST_MS, supportsSteering } from "./chat-constants";
 import { carried } from "./branch-off";
 import { createReferenceActions } from "./reference-actions";
 import { createQuestionActions } from "./question-actions";
@@ -159,6 +161,7 @@ export function rememberedCommands(agent: Agent | undefined): string[] | undefin
 }
 
 function makeReceipt(lane: Lane, prompt: string, attachments: Attachment[], wt?: string, system?: string, references?: FileReference[]): NonNullable<Lane["receipt"]> {
+  if (lane.continuation) system = [system, lane.continuation].filter(Boolean).join("\n\n");
   return { id: crypto.randomUUID(), prompt, session: lane.known ? lane.session : undefined, mode: lane.mode ?? "acceptEdits", model: lane.model, effort: lane.effort, wt, system, references, attachments: attachments.map(({ path, name, mime }) => ({ path, name, mime })) };
 }
 
@@ -225,6 +228,10 @@ export interface Lane {
   /// Prompts waiting for the turn in flight to end — a finished job's report, mainly. Drained by
   /// every way a turn ends, not just the happy one.
   queued: QueuedMessage[];
+  /** Local checkout work can be cancelled until the submission has a durable receipt. */
+  preparing?: Outgoing;
+  /** A new branch needs its history until first acceptance, even if a failed prompt is edited. */
+  continuation?: string;
   attachments?: Attachment[];
   references?: FileReference[];
   referencePending?: number;
@@ -235,6 +242,9 @@ export interface Lane {
   observation?: Observation;
   /// Commands the terminal agent left running after its turn (the daemon's `shells` event).
   shells?: number;
+  /** Interrupted readers cannot confirm liveness. Keep relaunch protection until reconciled. */
+  shellsUnconfirmed?: boolean;
+  jobsUnconfirmed?: boolean;
   historyTruncated?: boolean;
   running: boolean;
   loaded: boolean;
@@ -380,7 +390,7 @@ const watchers = new Map<string, Stream>();
 interface Saved {
   order: string[];
   projects: { path: string; lanes: string[]; collapsed?: boolean }[];
-  lanes: { id: string; project: string; title: string; naming?: Naming; session?: string; isolated?: boolean; wt?: string; agent?: Agent; known?: boolean; queued?: QueuedMessage[]; attachments?: Attachment[]; references?: FileReference[]; questionDrafts?: QuestionDrafts; shipDismissed?: string; interface?: ChatInterface; draft?: string; model?: string; effort?: Effort; mode?: "plan" | "acceptEdits"; managed?: boolean; receipt?: Lane["receipt"]; discarded?: Lane["discarded"] }[];
+  lanes: { id: string; project: string; title: string; naming?: Naming; session?: string; isolated?: boolean; wt?: string; agent?: Agent; known?: boolean; queued?: QueuedMessage[]; continuation?: string; attachments?: Attachment[]; references?: FileReference[]; questionDrafts?: QuestionDrafts; shipDismissed?: string; interface?: ChatInterface; draft?: string; model?: string; effort?: Effort; mode?: "plan" | "acceptEdits"; managed?: boolean; receipt?: Lane["receipt"]; discarded?: Lane["discarded"] }[];
   active?: string;
 }
 
@@ -406,7 +416,7 @@ function save(s: State): boolean {
   const out: Saved = {
     order: s.order,
     projects: s.order.map((p) => ({ path: p, lanes: s.projects[p].lanes, collapsed: s.projects[p].collapsed })),
-    lanes: Object.values(s.lanes).map(({ id, project, title, naming, session, isolated, wt, agent, known, interface: surface, attachments, references, questionDrafts, shipDismissed, queued, draft, model, effort, mode, managed, receipt, discarded }) => ({ id, project, title, naming, session, isolated, wt, agent, known, interface: surface, queued: queued.map((q) => ({ ...q, attachments: q.attachments.map(({ path, name, mime }) => ({ path, name, mime })) })), attachments: attachments?.map(({ path, name, mime }) => ({ path, name, mime })), references, questionDrafts, shipDismissed, draft, model, effort, mode, managed, receipt, discarded })),
+    lanes: Object.values(s.lanes).map(({ id, project, title, naming, session, isolated, wt, agent, known, interface: surface, attachments, references, questionDrafts, shipDismissed, queued, preparing, continuation, draft, model, effort, mode, managed, receipt, discarded }) => ({ id, project, title, naming, session, isolated, wt, agent, known, interface: surface, queued: savedQueue(queued, preparing), attachments: attachments?.map(({ path, name, mime }) => ({ path, name, mime })), references, questionDrafts, shipDismissed, continuation, draft, model, effort, mode, managed, receipt, discarded })),
     active: s.active,
   };
   try {
@@ -430,6 +440,10 @@ export const useStore = create<State>()((set, getState, api) => {
       const l = s.lanes[lid];
       if (!l) return s;
       const next = { ...l, ...(typeof patch === "function" ? patch(l) : patch) };
+      if ((l.shells || l.shellsUnconfirmed) && (l.interface !== next.interface || l.elsewhere !== next.elsewhere || childScope(l) !== childScope(next))) {
+        next.shells = 0;
+        next.shellsUnconfirmed = false;
+      }
       // Every way a turn ends passes here, so this is the one place "finished while you were away" is noted.
       // `loaded` keeps a replay that is still catching up from reading as a turn that just ended.
       if (l.loaded && l.running && !next.running && lid !== s.active) next.unseen = true;
@@ -482,7 +496,10 @@ export const useStore = create<State>()((set, getState, api) => {
   /// starts it again if it died and hands back the same one if it did not.
   function lost(path: string, ep: Endpoint) {
     const p = getState().projects[path];
-    if (p?.endpoint?.port === ep.port) project(path, { endpoint: undefined });
+    if (p?.endpoint === ep) {
+      invalidateJobs(path);
+      project(path, { endpoint: undefined });
+    }
   }
 
   const trust = (path: string, ep: Endpoint) =>
@@ -717,6 +734,36 @@ export const useStore = create<State>()((set, getState, api) => {
     "worktrees.changed": checkoutChanged(false),
   };
 
+  const jobReads = new Map<string, symbol>();
+  const jobRetries = new Map<string, { timer: ReturnType<typeof setTimeout>; delay: number }>();
+
+  function cancelJobRead(lid: string) {
+    const retry = jobRetries.get(lid);
+    if (retry) clearTimeout(retry.timer);
+    jobRetries.delete(lid);
+    jobReads.delete(lid);
+    return retry;
+  }
+
+  // A missed completion can leave an update waiting indefinitely. Only retry while work is unresolved.
+  function retryJobs(l: Lane, ep: Endpoint, previous?: number) {
+    if (!l.jobs.some((job) => job.finished == null)) return;
+    const delay = previous ? Math.min(previous * 2, READ_RETRY_CEILING_MS) : READ_RETRY_FIRST_MS;
+    const timer = setTimeout(() => {
+      if (getState().projects[l.project]?.endpoint === ep) void getState().refreshJobs(l.id);
+      else jobRetries.delete(l.id);
+    }, delay);
+    jobRetries.set(l.id, { timer, delay });
+  }
+
+  /** Retain the Jobs panel and protect active work, but do not claim an old snapshot is live. */
+  function invalidateJobs(path: string) {
+    for (const lid of lanesOf(path)) {
+      cancelJobRead(lid);
+      if (getState().lanes[lid]?.jobs.length) lane(lid, { jobsUnconfirmed: true });
+    }
+  }
+
   /// One event stream per project: approvals that need an answer, mainly.
   function watch(path: string, ep: Endpoint) {
     watchers.get(path)?.close();
@@ -729,6 +776,7 @@ export const useStore = create<State>()((set, getState, api) => {
       () => {
         if (watchers.get(path) !== stream) return;
         watchers.delete(path);
+        invalidateJobs(path);
         // Reconnect through `endpoint`, which respawns a daemon that died rather than knocking
         // on its port forever. Stops when the project is closed.
         setTimeout(() => {
@@ -754,20 +802,14 @@ export const useStore = create<State>()((set, getState, api) => {
     );
   }
 
-  /// Whether a send waits rather than starting a turn now: words typed into a running turn join it,
-  /// a busy lane queues them, and a project another session is writing holds them back.
-  async function heldBack(lid: string, l: Lane, m: { prompt: string; attachments: Attachment[]; references: FileReference[]; system?: string; ownsDraft: boolean }): Promise<boolean> {
-    // `/login` is not a command a chat turn can run; the agent's own sign-in runs in the terminal.
-    if (m.prompt.trim() === "/login" && signIn(lid, l.agent ?? "claude")) return (lane(lid, { draft: "" }), true);
-    if (await steered(lid, l, m.prompt, m)) return true;
-    // While a message waits for the project, a new one goes behind it — even in the moment after
-    // the project frees and before the waiting one is sent — so they arrive in the order typed.
-    if (l.running || l.submitting || (l.waiting && draining !== lid)) {
-      lane(lid, { queued: [...l.queued, { id: id(), text: m.prompt, attachments: m.attachments, references: m.references, system: m.system }], ...(m.ownsDraft ? { draft: "", attachments: [], references: [] } : {}) });
-      save(getState());
-      return true;
-    }
-    return sharedTreeBusy(lid, l, m);
+  // Reserve a place synchronously. An idle event cannot pass a message still awaiting its reply.
+  function enqueue(lid: string, original: Lane, message: Outgoing, first = false) {
+    const next = queuedMessage(message);
+    lane(lid, (now) => ({
+      queued: first ? [next, ...now.queued] : [...now.queued, next],
+      ...composerAfterSend(now, original, message.ownsDraft, message),
+    }));
+    save(getState());
   }
 
   /// A chat lane's app runs without anyone typing `pnpm dev`, as it does in Lovable — but only in a
@@ -799,12 +841,14 @@ export const useStore = create<State>()((set, getState, api) => {
   /// and the daemon refuses a second writer. Nobody is made to wait for it: a new chat takes its
   /// own copy of the project and goes straight on, and one with a conversation goes on in a new
   /// lane on a branch of its own, carrying what was said (`carried`).
-  async function sharedTreeBusy(lid: string, l: Lane, m: { prompt: string; attachments: Attachment[]; references: FileReference[]; system?: string; ownsDraft: boolean }): Promise<boolean> {
+  async function sharedTreeBusy(lid: string, l: Lane, m: Outgoing): Promise<boolean> {
     if (l.isolated) return false;
     const ep = await endpoint(l.project).catch(() => undefined);
     const busy = ep && await get<{ busy: boolean; who?: string; holder?: string }>(ep, "/api/chat/busy", { lane: lid, wt: l.wt }).catch(() => undefined);
+    const current = getState().lanes[lid];
+    if (current?.preparing !== m) return true;
     if (!busy?.busy) {
-      if (getState().lanes[lid]?.waiting) lane(lid, { waiting: undefined });
+      if (current.waiting) lane(lid, { waiting: undefined });
       return false;
     }
     // Nothing said yet, so nothing tied to this folder: its own copy costs nothing.
@@ -812,30 +856,107 @@ export const useStore = create<State>()((set, getState, api) => {
     // A conversation goes on too, never held: on a branch of its own, carrying what was said.
     const next = getState().newLane(l.project, true, l.agent, "chat");
     const said = `${heldBy(writerName(getState().lanes, busy.who, busy.holder))} changing this project's files, so this message went on in “Continued: ${l.title}”, on a branch of its own.`;
-    // What else was queued here would meet the same writer; it goes with the message.
-    lane(next, { title: `Continued: ${l.title}`, queued: getState().lanes[lid]?.queued ?? [] });
-    lane(lid, (now) => ({ waiting: undefined, queued: [], conv: applyFrames(now.conv, [{ turn: null, op: "notice", text: said }]), ...(m.ownsDraft ? { draft: "", attachments: [], references: [] } : {}) }));
+    // The new lane has no draft to recover from. Transfer the entire queue before preparing it.
+    lane(next, {
+      title: `Continued: ${l.title}`, continuation: carried(l.title, l.conv.turns),
+      queued: [queuedMessage(m), ...current.queued],
+    });
+    lane(lid, (now) => ({ waiting: undefined, preparing: undefined, queued: [], conv: applyFrames(now.conv, [{ turn: null, op: "notice", text: said }]), ...composerAfterSend(now, l, m.ownsDraft, m) }));
     getState().select(next);
     requestChatFocus(next);
-    const system = [m.system, carried(l.title, l.conv.turns)].filter(Boolean).join("\n\n");
-    void getState().send(next, m.prompt, m.attachments, system, m.references);
+    drain(next);
     return true;
   }
 
-  /// The lane whose queued message `drain` is sending right now, so a hold puts it back in front.
-  let draining: string | undefined;
+  /** Serialize sends in a lane including checkout preparation, which may outlive an idle event. */
+  async function sendMessage(lid: string, prompt: string, attachments: Attachment[] = [], system?: string, references: FileReference[] = []): Promise<boolean> {
+    const l = getState().lanes[lid];
+    if (!l || !prompt.trim()) return false;
+    if (l.interface === "terminal") {
+      if (!typeInto(lid, prompt)) lane(lid, { queued: [...l.queued, { id: id(), text: prompt, attachments, references, system }] });
+      return true;
+    }
+    const blocked = submissionBlock(l, prompt);
+    if (blocked) { lane(lid, { error: blocked }); return false; }
+    if (prompt.trim() === "/login" && signIn(lid, l.agent ?? "claude")) return (lane(lid, { draft: "" }), true);
+    if (l.receipt && (l.submitting || l.running)) return false;
+    const ownsDraft = isComposerSubmission(l, prompt, attachments, references);
+    const message = { prompt, attachments, references, system, ownsDraft, draftText: ownsDraft ? l.draft : undefined };
+    const ep = getState().projects[l.project]?.endpoint;
+    if (ep && canSteer(l, prompt, message)) return steer(lid, l, message, ep);
+    if (l.running || l.submitting || (l.waiting && !l.receipt)) {
+      enqueue(lid, l, message);
+      return true;
+    }
+    return submit(lid, l, message);
+  }
 
-  /// A turn ended — any way at all — or the lane's terminal came up. What was queued goes next.
+  /** A definite refusal is editable. Keep the receipt for an ambiguous delivery until reconciliation. */
+  function recoverSubmission(lid: string, l: Lane, message: Outgoing, receipt: Lane["receipt"], error: unknown) {
+    const { prompt, references, ownsDraft, queued } = message;
+    if (!receipt && getState().lanes[lid]?.preparing !== message) return false;
+    // A receipt delivered over SSE is authoritative even if the POST response was lost.
+    if (receipt && getState().lanes[lid]?.receipt?.id !== receipt.id) {
+      lane(lid, (now) => composerAfterSend(now, l, ownsDraft, receipt));
+      return true;
+    }
+    if (isRejected(error) || (queued && !receipt)) {
+      lane(lid, (now) => ({
+        running: false, preparing: undefined, receipt: undefined,
+        error: `Message was not sent: ${error instanceof Error ? error.message : String(error)}. Correct it and send again.`,
+        ...(!ownsDraft && (queued || l.receipt || references.length) ? { queued: [{ ...queuedMessage(message), failed: true }, ...now.queued] } : {}),
+      }));
+      return false;
+    }
+    // The row under the composer says it and offers Send again; a banner repeating it said it twice.
+    lane(lid, { running: false, draft: getState().lanes[lid]?.draft || (ownsDraft ? prompt : "") });
+    return false;
+  }
+
+  /** A queued send relinquishes its slot only after a receipt, recovery, or a recorded rejection. */
+  async function submit(lid: string, l: Lane, message: Outgoing) {
+    const { prompt, attachments, references, system, ownsDraft, queued: fromQueue } = message;
+    lane(lid, { submitting: true, preparing: message, queued: fromQueue ? l.queued.slice(1) : l.queued, error: undefined });
+    let receipt: Lane["receipt"];
+    try {
+      // A retry belongs to the original lane, checkout and receipt even if a new writer arrived.
+      if (!l.receipt && await sharedTreeBusy(lid, l, message)) return true;
+      if (getState().lanes[lid]?.preparing !== message) return false;
+      lane(lid, { running: true });
+      const ready = l.receipt ? { ep: await endpoint(l.project), wt: l.receipt.wt } : await getState().prepare(lid);
+      const current = getState().lanes[lid];
+      if (current?.preparing !== message) return false;
+      if (l.receipt && current.receipt?.id !== l.receipt.id) return true;
+      if (!ready) throw new Error("The lane could not be prepared.");
+      receipt = l.receipt ?? makeReceipt(l, prompt, attachments, ready.wt, system, references);
+      lane(lid, { preparing: undefined, receipt });
+      save(getState());
+      // Saved after every turn, as a terminal lane's turns already are: "Saved" is what a person
+      // coming from Lovable expects, and undo needs a version to go back to. Every guard on the
+      // automatic commit still applies — passing checks, only this turn's files, no hooks.
+      const delivery = await post<{ accepted: boolean; running: boolean }>(ready.ep, "/api/chat/send", { ...receipt, lane: lid, provider: l.agent, auto_commit: true });
+      track("turn_started", { agent: l.agent ?? "claude", isolated: !!l.isolated, attachments: attachments?.length ?? 0 });
+      lane(lid, (now) => ({ managed: true, receipt: undefined, continuation: undefined, running: (now.cursor ?? 0) > (l.cursor ?? 0) ? now.running : delivery.running, ...composerAfterSend(now, l, ownsDraft, receipt ?? message) }));
+      follows.get(lid)?.close();
+      follows.delete(lid);
+      void listen(lid);
+      return true;
+    } catch (error) {
+      return recoverSubmission(lid, l, message, receipt, error);
+    } finally { lane(lid, { submitting: false, preparing: undefined }); save(getState()); drain(lid); }
+  }
+
+  /** Reserve one entry before the first await. The saved queue still owns it until receipt creation. */
   function drain(lid: string) {
     const l = getState().lanes[lid];
-    if (!l || !l.queued.length) return;
-    // The CLI queues typed input itself; anything else waits for the turn to end.
-    if (l.running || l.submitting || l.disconnected || l.receipt || l.queued[0].failed) return;
+    if (!l || !canDrain(l)) return;
     const [next, ...rest] = l.queued;
-    lane(lid, { queued: rest });
-    draining = lid;
-    const sent = getState().send(lid, next.text, next.attachments, next.system, next.references);
-    void sent.finally(() => { if (draining === lid) draining = undefined; });
+    if (l.interface === "terminal") {
+      lane(lid, { queued: rest });
+      void sendMessage(lid, next.text, next.attachments, next.system, next.references);
+      return;
+    }
+    void submit(lid, l, { prompt: next.text, attachments: next.attachments, references: next.references ?? [], system: next.system, ownsDraft: false, queued: next });
   }
 
   const gitTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -910,6 +1031,7 @@ export const useStore = create<State>()((set, getState, api) => {
   /// A session that ended took its background agents with it, and has no turn open whatever its
   /// transcript was last seen doing.
   function forgetEnded(lid: string, l: Lane) {
+    if (l.shells || l.shellsUnconfirmed) lane(lid, { shells: 0, shellsUnconfirmed: false });
     if (l.conv.background) lane(lid, (now) => ({ conv: { turns: now.conv.turns } }));
     if (l.transcriptOpen) lane(lid, { transcriptOpen: false });
   }
@@ -950,7 +1072,7 @@ export const useStore = create<State>()((set, getState, api) => {
     announced.add(p.id);
     track("approval_shown", { tool: p.tool.startsWith("mcp__") ? "mcp" : p.tool, agent: getState().lanes[lid]?.agent ?? "claude" });
     const title = `${getState().lanes[lid]?.title ?? "A lane"} is waiting for you`;
-    void needsYou(title, p.tool === "AskUserQuestion" ? "The agent asked a question." : p.tool === "BrowserChoice" ? "The agent wants to use a browser. Choose where this lane browses." : `Allow ${p.tool}${p.command ? `: ${p.command.slice(0, 80)}` : ""}?`);
+    void needsYou(title, p.tool === "AskUserQuestion" ? "The agent asked a question." : p.tool === "BrowserChoice" ? "The agent wants to use a browser. Choose where this lane browses." : `Allow ${shownTool(p.tool)}${p.command ? `: ${p.command.slice(0, 80)}` : ""}?`);
   }
 
   /// Whose transcripts Oya Factory follows: Claude's anywhere, and a Codex, Antigravity or OpenCode terminal's —
@@ -972,7 +1094,10 @@ export const useStore = create<State>()((set, getState, api) => {
       lane(lid, { error: String(e) });
       return;
     }
-    if (follows.has(lid) || !getState().lanes[lid]) return;
+    const current = getState().lanes[lid];
+    if (follows.has(lid) || !current || childScope(current) !== childScope(l) || (current.interface !== "terminal" && !current.elsewhere)) return;
+    // Each tail sends changes from zero, including updates before caught-up in a separate batch.
+    let shells = 0;
     let missing = false;
     let fresh = true;
     // Records before `caught-up` are the replay; only what arrives after it is news.
@@ -985,7 +1110,7 @@ export const useStore = create<State>()((set, getState, api) => {
           // The endpoint or the lane's scope changed under a live stream. Dropping its batch lost
           // those records for good — the daemon's cursor had already moved past them, so a turn's
           // close could vanish and leave the lane busy. Start over instead: `follow` replays from 0.
-          if (childScope(getState().lanes[lid]) !== childScope(l) || currentEndpoint?.port !== ep.port || currentEndpoint.token !== ep.token) { stream.close(); follows.delete(lid); void follow(lid); return; } const ended: (string | null)[] = []; let settled = false; lane(lid, (l) => {
+          if (childScope(getState().lanes[lid]) !== childScope(l) || currentEndpoint?.port !== ep.port || currentEndpoint.token !== ep.token) { stream.close(); follows.delete(lid); lane(lid, { shells: 0, shellsUnconfirmed: false }); void follow(lid); return; } const ended: (string | null)[] = []; let settled = false; lane(lid, (l) => {
           // A replay starts over: what an earlier stream folded is let go once this one speaks,
           // not before, so a retry that fails does not blank the turns on screen.
           let conv = fresh && events.some((e) => e.event === "turn") ? empty : l.conv;
@@ -1007,7 +1132,9 @@ export const useStore = create<State>()((set, getState, api) => {
             else if (e.event === "fatal") {
               missing = true;
               conv = { turns: conv.turns };
+              shells = 0;
               patch.shells = 0;
+              patch.shellsUnconfirmed = false;
               patch.observation = inactiveObservation(patch.observation ?? l.observation);
               patch.subagents = disconnectedChildren({ ...l, ...patch });
             }
@@ -1015,16 +1142,21 @@ export const useStore = create<State>()((set, getState, api) => {
             // the session list; Codex's and Antigravity's have only this to say it.
             else if (e.event === "subagents") patch.subagents = { ...(e.data as ChildSnapshot), scope: childScope(l), connected: true };
             else if (e.event === "observation") patch.observation = e.data as Observation;
-            else if (e.event === "shells") patch.shells = (e.data as { count: number }).count;
+            else if (e.event === "shells") {
+              shells = (e.data as { count: number }).count;
+              patch.shells = shells;
+              patch.shellsUnconfirmed = false;
+            }
             else if (e.event === "truncated") patch.historyTruncated = true;
             else if (e.event === "ended") {
               conv = { turns: conv.turns };
-              patch = { ...patch, running: false, shells: 0, transcriptOpen: false, pending: [], subagents: disconnectedChildren({ ...l, ...patch }, true) };
+              shells = 0;
+              patch = { ...patch, running: false, shells: 0, shellsUnconfirmed: false, transcriptOpen: false, pending: [], subagents: disconnectedChildren({ ...l, ...patch }, true) };
               patch.observation = inactiveObservation(patch.observation ?? l.observation);
             }
             else if (e.event === "caught-up") {
               live = true;
-              patch = { ...patch, loaded: true, known: true, error: undefined };
+              patch = { ...patch, loaded: true, known: true, shells, shellsUnconfirmed: false, error: undefined };
               // A turn the replay left open is running now. A Codex or Antigravity terminal names
               // its conversation only once the first prompt is sent, so its follow always starts
               // mid-turn, and the `open` arrived in the replay where nothing marks the lane busy.
@@ -1044,7 +1176,9 @@ export const useStore = create<State>()((set, getState, api) => {
       (error) => {
         if (follows.get(lid) !== stream) return;
         follows.delete(lid);
-        lane(lid, (current) => ({ subagents: disconnectedChildren(current) }));
+        lane(lid, (current) => ({
+          shells: 0, shellsUnconfirmed: !!(current.shells || current.shellsUnconfirmed), subagents: disconnectedChildren(current),
+        }));
         const now = getState().lanes[lid];
         if (!now) return;
         if (now.known) save(getState());
@@ -1068,19 +1202,40 @@ export const useStore = create<State>()((set, getState, api) => {
     follows.set(lid, stream);
   }
 
-  /// Words typed while a turn runs join it, as they do in the CLI. Claude and Codex take them
-  /// mid-turn; the runtime says whether they landed, and what did not (the turn was already
-  /// finishing, an Antigravity or OpenCode turn, attachments, a message of Oya Factory's own) is queued as before.
-  async function steered(lid: string, l: Lane, prompt: string, with_: { attachments: Attachment[]; references: FileReference[]; system?: string; ownsDraft: boolean }): Promise<boolean> {
-    const ep = getState().projects[l.project]?.endpoint;
-    const plain = !with_.attachments.length && !with_.references.length && !with_.system && !prompt.trim().startsWith("/");
-    if (!ep || !l.running || l.submitting || !l.managed || oneShot(l.agent) || l.queued.length || !plain) return false;
+  // Stop removes the pending attempt so a late refusal cannot start a new turn.
+  const steering = new Map<string, Outgoing>();
+
+  async function steer(lid: string, l: Lane, message: Outgoing, ep: Endpoint) {
+    steering.set(lid, message);
+    lane(lid, { submitting: true });
     try {
-      if (!(await post<{ ok?: boolean }>(ep, "/api/chat/control", { lane: lid, method: "steer", prompt })).ok) return false;
-    } catch { return false; }
-    if (with_.ownsDraft) lane(lid, (now) => composerAfterSend(now, l, true, with_));
-    save(getState());
-    return true;
+      const reply = await post<{ ok?: boolean }>(ep, "/api/chat/control", { lane: lid, method: "steer", prompt: message.prompt });
+      if (reply.ok === true) {
+        lane(lid, (now) => composerAfterSend(now, l, message.ownsDraft, message));
+        return true;
+      }
+      if (reply.ok !== false) return unconfirmed(lid, l, message);
+      if (steering.get(lid) === message) enqueue(lid, l, message, true);
+      return true;
+    } catch (error) {
+      if (!isRejected(error)) return unconfirmed(lid, l, message);
+      if (steering.get(lid) === message) enqueue(lid, l, message, true);
+      return true;
+    } finally {
+      steering.delete(lid);
+      lane(lid, { submitting: false });
+      save(getState());
+      drain(lid);
+    }
+  }
+
+  // Steering has no durable receipt. A lost response must never trigger a second submission.
+  function unconfirmed(lid: string, original: Lane, message: Outgoing) {
+    if (steering.get(lid) === message) lane(lid, (now) => ({
+      ...(!message.ownsDraft || now.draft !== original.draft ? backToComposer(now, [queuedMessage(message)]) : {}),
+      error: "Couldn’t confirm delivery. Check the conversation before sending this message again.",
+    }));
+    return false;
   }
 
   /// One source feeds a chat lane's conversation: the transcript follower while the session runs
@@ -1104,7 +1259,6 @@ export const useStore = create<State>()((set, getState, api) => {
   const chats = new Map<string, Stream>();
   /** Reconnects of a lane's chat stream since it last caught up, for the backoff. */
   const listenTries = new Map<string, number>();
-  const LISTEN_FIRST_MS = 1500, LISTEN_CEILING_MS = 30_000;
   const connecting = new Set<string>();
   /// A chat lane's live subagents, for the same panes a terminal lane draws. Keyed to the session
   /// it reads, because a new chat learns its id only during its first turn.
@@ -1156,7 +1310,8 @@ export const useStore = create<State>()((set, getState, api) => {
               patch.disconnected = false;
               clearConnectionError(current, patch);
               if (current.managed || cursor) patch.running = !!(incoming.data as { running?: boolean }).running;
-              if (!patch.running) idle = true;
+              idle = (incoming.data as { running?: boolean }).running === false;
+              if (idle) conv = chatIdle(conv);
               continue;
             }
             if (incoming.event !== "record") continue;
@@ -1168,6 +1323,7 @@ export const useStore = create<State>()((set, getState, api) => {
             // a reading, and marking that "managed" hid a later outside `--resume` for good.
             if (e.event === "accepted") {
               patch.managed = true;
+              patch.continuation = undefined;
               patch.running = true;
               patch.error = undefined;
               const id = (e.data as { id: string }).id;
@@ -1206,7 +1362,7 @@ export const useStore = create<State>()((set, getState, api) => {
               idle = true;
               // Idle is the end of every way a turn can end; one the daemon could not close (an
               // older journal, a stream that broke before `close`) is closed here, not left ticking.
-              conv = interrupt(conv);
+              conv = chatIdle(conv);
             }
           }
           return { ...patch, conv, cursor };
@@ -1233,7 +1389,7 @@ export const useStore = create<State>()((set, getState, api) => {
         lane(lid, { disconnected: true, ...(network ? {} : { error: `Couldn’t follow this conversation: ${error}` }) });
         const tries = (listenTries.get(lid) ?? 0) + 1;
         listenTries.set(lid, tries);
-        setTimeout(() => void listen(lid), Math.min(LISTEN_CEILING_MS, LISTEN_FIRST_MS * 2 ** Math.min(tries - 1, 5)));
+        setTimeout(() => void listen(lid), Math.min(READ_RETRY_CEILING_MS, READ_RETRY_FIRST_MS * 2 ** Math.min(tries - 1, 5)));
       });
       chats.set(lid, stream);
       // Every way a chat stream is closed — a lane closed, an interface switched, a reconnect —
@@ -1481,6 +1637,7 @@ export const useStore = create<State>()((set, getState, api) => {
       watchers.get(path)?.close();
       watchers.delete(path);
       for (const lid of lanes) {
+        cancelJobRead(lid);
         closeTab(lid);
         follows.get(lid)?.close();
         follows.delete(lid);
@@ -1559,14 +1716,23 @@ export const useStore = create<State>()((set, getState, api) => {
       const l = getState().lanes[lid];
       const ep = l && getState().projects[l.project]?.endpoint;
       if (!ep) return;
+      const retry = cancelJobRead(lid);
+      const read = Symbol(lid);
+      jobReads.set(lid, read);
       let jobs: Job[];
       try {
         jobs = await get<Job[]>(ep, "/api/monitors", { lane: lid });
+        if (jobReads.get(lid) !== read || getState().lanes[lid]?.project !== l.project || getState().projects[l.project]?.endpoint !== ep) return;
       } catch {
+        if (jobReads.get(lid) === read && getState().projects[l.project]?.endpoint === ep) {
+          lane(lid, { jobsUnconfirmed: true });
+          retryJobs(l, ep, retry?.delay);
+        }
         return;
+      } finally {
+        if (jobReads.get(lid) === read) jobReads.delete(lid);
       }
-      if (!getState().lanes[lid]) return;
-      lane(lid, { jobs });
+      lane(lid, { jobs, jobsUnconfirmed: false });
       // Acknowledged before it is delivered, by the lane that owns it: the result reaching the
       // conversation twice is worse than not reaching it at all.
       // A job with no lane belongs to whoever asks — and is delivered by whoever asks first: the
@@ -1628,6 +1794,7 @@ export const useStore = create<State>()((set, getState, api) => {
     renameLane: (lid, name) => names.rename(lid, name),
     async closeLane(lid) {
       if (!await names.flush(lid)) return;
+      cancelJobRead(lid);
       closeTab(lid);
       const closing = getState().lanes[lid];
       const closingEp = closing && getState().projects[closing.project]?.endpoint;
@@ -1775,19 +1942,27 @@ export const useStore = create<State>()((set, getState, api) => {
       save(getState());
     },
     removeQueued(lid, messageId) {
+      const head = getState().lanes[lid]?.queued[0];
       // Nothing left to send is nothing left to wait for.
       lane(lid, (l) => { const queued = l.queued.filter((q) => q.id !== messageId); return { queued, ...(queued.length ? {} : { waiting: undefined }) }; });
       save(getState());
+      if (head?.failed && head.id === messageId) drain(lid);
     },
 
     async stop(lid) {
       const l = getState().lanes[lid];
-      if (l?.interface === "terminal") { interruptTerminal(lid); return; }
-      const ep = l && getState().projects[l.project]?.endpoint;
-      if (!ep) return;
+      if (!l) return;
+      if (l.interface === "terminal") { interruptTerminal(lid); return; }
+      const ep = getState().projects[l.project]?.endpoint;
       // Nothing queued goes next — the person pressed Stop — and nothing queued is lost either.
-      lane(lid, (now) => ({ queued: [], ...backToComposer(now, now.queued.filter((q) => !q.system)) }));
+      const pending = steering.get(lid) ?? (!l.receipt ? l.preparing : undefined);
+      steering.delete(lid);
+      lane(lid, (now) => ({
+        queued: [], ...(now.preparing ? { preparing: undefined, running: false } : {}),
+        ...stoppedDraft(now, pending),
+      }));
       save(getState());
+      if (!ep) return;
       try { await post(ep, "/api/chat/stop", {}, { lane: lid }); }
       catch (error) { lane(lid, { error: `Could not stop the turn: ${error}` }); }
     },
@@ -1800,54 +1975,7 @@ export const useStore = create<State>()((set, getState, api) => {
       drain(lid);
     },
 
-    async send(lid, prompt, attachments = [], system, references = []) {
-      const l = getState().lanes[lid];
-      if (!l || !prompt.trim()) return false;
-      if (l.interface === "terminal") {
-        if (!typeInto(lid, prompt)) lane(lid, { queued: [...l.queued, { id: id(), text: prompt, attachments, references, system }] });
-        return true;
-      }
-      const blocked = submissionBlock(l, prompt);
-      if (blocked) { lane(lid, { error: blocked }); return false; }
-      const ownsDraft = isComposerSubmission(l, prompt, attachments, references);
-      if (await heldBack(lid, l, { prompt, attachments, references, system, ownsDraft })) return true;
-      lane(lid, { submitting: true, running: true, error: undefined });
-      let submission: string | undefined;
-      let submittedContext: Pick<Lane, "attachments" | "references"> = { attachments, references };
-      try {
-        const ready = await getState().prepare(lid);
-        if (!getState().lanes[lid]) return false;
-        if (!ready) throw new Error("The lane could not be prepared.");
-        const receipt = l.receipt ?? makeReceipt(l, prompt, attachments, ready.wt, system, references);
-        submittedContext = receipt;
-        submission = receipt.id;
-        lane(lid, { receipt });
-        save(getState());
-        // Saved after every turn, as a terminal lane's turns already are: "Saved" is what a person
-        // coming from Lovable expects, and undo needs a version to go back to. Every guard on the
-        // automatic commit still applies — passing checks, only this turn's files, no hooks.
-        const delivery = await post<{ accepted: boolean; running: boolean }>(ready.ep, "/api/chat/send", { ...receipt, lane: lid, provider: l.agent, auto_commit: true });
-        track("turn_started", { agent: l.agent ?? "claude", isolated: !!l.isolated, attachments: attachments?.length ?? 0 });
-        lane(lid, (now) => ({ managed: true, receipt: undefined, running: (now.cursor ?? 0) > (l.cursor ?? 0) ? now.running : delivery.running, ...composerAfterSend(now, l, ownsDraft, submittedContext) }));
-        follows.get(lid)?.close();
-        follows.delete(lid);
-        void listen(lid);
-        return true;
-      } catch (error) {
-        // A receipt delivered over SSE is authoritative even if the POST response was lost.
-        if (submission && getState().lanes[lid]?.receipt?.id !== submission) {
-          lane(lid, (now) => ({ ...composerAfterSend(now, l, ownsDraft, submittedContext) }));
-          return true;
-        }
-        if (isRejected(error)) {
-          lane(lid, (now) => ({ running: false, receipt: undefined, error: `Message was not sent: ${error.message}. Correct it and send again.`, ...(!ownsDraft && references.length ? { queued: [{ id: id(), text: prompt, attachments, references, system, failed: true }, ...now.queued] } : {}) }));
-          return false;
-        }
-        // The row under the composer says it and offers Send again; a banner repeating it said it twice.
-        lane(lid, { running: false, draft: getState().lanes[lid]?.draft || (ownsDraft ? prompt : "") });
-        return false;
-      } finally { lane(lid, { submitting: false }); save(getState()); drain(lid); }
-    },
+    send: sendMessage,
 
     async answer(lid, p, decision, text, scope = "once") {
       const l = getState().lanes[lid];

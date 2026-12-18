@@ -38,7 +38,36 @@ describe("describe", () => {
     expect(said("TodoWrite", "3 todos", {})).toEqual({ verb: "Updated the plan", object: "" });
   });
   it("keeps an unknown tool's own name", () => {
-    expect(said("mcp__x__y", "thing", {})).toEqual({ verb: "mcp__x__y", object: "thing" });
+    expect(said("CustomTool", "thing", {})).toEqual({ verb: "CustomTool", object: "thing" });
+  });
+  it("names unfamiliar servers and actions without dropping a target", () => {
+    expect(said("mcp__x__y", "thing", {})).toEqual({ verb: "X · Y", object: "thing" });
+  });
+  it.each([
+    ["/bin/zsh -lc 'git status && git diff'", "git status && git diff"],
+    [`/usr/bin/bash -c "rg 'unit test' src"`, "rg 'unit test' src"],
+    ["/bin/sh -c pwd", "pwd"],
+  ])("shortens only the preview of %s and keeps the complete command for expansion", (command, script) => {
+    const input = { command };
+    expect(said("Bash", "shortened subject", input)).toEqual({ verb: "Ran", object: script });
+    expect(toolView("Bash", input)).toEqual({ kind: "command", command });
+  });
+  it.each([
+    "./tools/zsh -lc 'git status'",
+    "/bin/zsh -lc 'ls' && echo 'done'",
+    '/bin/bash -c "echo $HOME"',
+    "/bin/sh -c echo arg",
+    "/bin/sh -c 'unterminated",
+  ])("leaves an ambiguous shell invocation intact: %s", (command) => {
+    expect(said("Bash", "", { command }).object).toBe(command);
+  });
+  it("uses a saved subject when the original input is missing", () => {
+    expect(said("Bash", "pnpm test", undefined).object).toBe("pnpm test");
+  });
+  it("names a repeated MCP operation once and preserves distinct targets", () => {
+    expect(said("mcp__keel__task_memory", "task_memory", {})).toEqual({ verb: "Keel Memory", object: "" });
+    expect(said("mcp__keel__browser_read", "browser_read", {}).object).toBe("");
+    expect(said("mcp__keel__browser_read", "Review the chat", {}).object).toBe("Review the chat");
   });
 });
 

@@ -6,11 +6,13 @@ import { applyFrames } from '../../src/reduce';
 import { Chat } from '../../src/ui/Chat';
 import { Composer } from '../../src/ui/Composer';
 import { InterfaceSetting } from '../../src/ui/InterfaceSetting';
-import { ApprovalStrip } from '../../src/ui/Approvals';
 import { LaneViewSwitch } from '../../src/ui/LaneViewSwitch';
 import { App } from '../../src/ui/App';
 import '../../src/styles.css';
 import '../../src/workspace.css';
+import '../../src/ide.css';
+import '../../src/attention.css';
+import '../../src/delivery.css';
 
 const project = '/workspace/keel';
 const workspace = new URLSearchParams(location.search).has('workspace');
@@ -42,7 +44,7 @@ function Fixture() {
   }
   return <div className="app no-sidebar"><main className="main" style={{ gridColumn: 3 }}><section className="agent-pane">
     <header className="lane-header"><strong className="spacer">Keel QA</strong>{Object.keys(lanes).map((id, i) => <button key={id} onClick={() => useStore.setState({ active: id })}>Lane {i + 1}</button>)}<button onClick={question}>Question</button><button onClick={() => setSetup(!setup)}>Setup</button><LaneViewSwitch lane={active} /></header>
-    {setup ? <div className="settings-body"><InterfaceSetting /></div> : <><div className="agents"><Chat key={active} lane={active} /></div><ApprovalStrip lane={active} /><Composer key={`composer-${active}`} lane={active} /></>}
+    {setup ? <div className="settings-body"><InterfaceSetting /></div> : <><div className="agents"><Chat key={active} lane={active} /></div><Composer key={`composer-${active}`} lane={active} /></>}
   </section></main></div>;
 }
 if (workspace) {

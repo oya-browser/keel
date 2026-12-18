@@ -9,7 +9,7 @@ import { post } from "../api";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { Markdown } from "./Markdown";
 import { Questions, QuestionRecoveries } from "./Questions";
-import { shownTool } from "../browser";
+import { mcpRule, shownTool } from "../mcp-display";
 import { BROWSER_CHOICE } from "../browser-preference";
 import { ANSWER_WORDS, approvalWords } from "../approval-words";
 import { checkoutOf, usePlain } from "../plain";
@@ -49,17 +49,22 @@ function Arguments({ input }: { input: Record<string, unknown> }) {
 /** Characters of a one-line command shown before "Show all": a long line wraps into a wall. */
 const COMMAND_GLANCE_CHARS = 240;
 
+/** Permission is tied to the exact identifier, including when several tools share a display name. */
+function ToolIdentity({ tool }: { tool: string }) {
+  return tool.startsWith("mcp__") ? <code className="mcp-identifier">{tool}</code> : null;
+}
+
 /** What a session rule covers, in a chat lane's words: the programs (`npm`), the server
  *  (`github`), or the folder (`changes in src`). */
 function ruleNames(rules: string[]): string {
-  const named = rules.map((r) => /^Bash\((\S+) \*\)$/.exec(r)?.[1] ?? /^mcp__([^_]+(?:_[^_]+)*)(?:__.*)?$/.exec(r)?.[1] ?? /^(?:Edit|Write)\((.+?)\/?\*?\)$/.exec(r)?.[1]?.replace(/^/, "changes in ") ?? r);
+  const named = rules.map((r) => /^Bash\((\S+) \*\)$/.exec(r)?.[1] ?? mcpRule(r) ?? /^(?:Edit|Write)\((.+?)\/?\*?\)$/.exec(r)?.[1]?.replace(/^/, "changes in ") ?? r);
   return named.length < 2 ? named.join("") : `${named.slice(0, -1).join(", ")} and ${named.at(-1)}`;
 }
 
 /** The programs a session rule covers, as words: `grep, head and echo`, not `Bash(grep *), …`.
  *  The exact rules stay in the button's title. */
 function sessionNames(rules: string[]): string {
-  const names = rules.map((r) => /^Bash\((\S+) \*\)$/.exec(r)?.[1] ?? r);
+  const names = rules.map((r) => /^Bash\((\S+) \*\)$/.exec(r)?.[1] ?? mcpRule(r) ?? r);
   return names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
 }
 
@@ -84,6 +89,7 @@ export function Row({ lane, p, count }: { lane: string; p: Pending; count: numbe
         <span style={{ flex: 1 }}>{who(p)} {p.tool === "Bash" ? "wants to run a command" : `wants to use ${shownTool(p.tool)}`}</span>
         {count > 1 && <span className="small faint">{count} waiting</span>}
       </div>
+      <ToolIdentity tool={p.tool} />
       {p.reason && <p className="small muted">{p.reason}</p>}
       {!p.command && <Arguments input={p.input} />}
       {p.command && (
@@ -138,6 +144,7 @@ function PlainRequest({ lane, p, count }: { lane: string; p: Pending; count: num
   return <div className="strip-row command-approval">
     <div className="strip-title"><Icon name="hand" className="hand" /><span style={{ flex: 1 }}>{said.title}</span>{count > 1 && <span className="small faint">{count} waiting</span>}</div>
     {p.reason && <p className="small muted">{p.reason}</p>}
+    <ToolIdentity tool={p.tool} />
     {!p.reason && typeof p.input.reason === "string" && <p className="small muted">{p.input.reason}</p>}
     <details className="approval-details" open={said.open}>
       <summary>Details</summary>
@@ -146,7 +153,7 @@ function PlainRequest({ lane, p, count }: { lane: string; p: Pending; count: num
     <div className="actions">{options.map((o, i) => {
       // ⇧⌘S answers a Oya Factory card's session rule; a runtime card has none, so it shows no shortcut.
       const key = typeof o.value === "string" && !(p.provider && keys[o.value] === "s") ? keys[o.value] : undefined;
-      return <button key={i} disabled={sending} className={i === 0 ? "primary" : o.value === "deny" || o.value === "decline" ? "approval-deny" : undefined} onClick={() => void choose(o.value)}>
+      return <button key={i} disabled={sending} title={o.value === "session" ? p.rules.join(", ") : undefined} className={i === 0 ? "primary" : o.value === "deny" || o.value === "decline" ? "approval-deny" : undefined} onClick={() => void choose(o.value)}>
         {o.label}{key && <> <kbd>{label({ key, shift: true })}</kbd></>}
       </button>;
     })}</div>
@@ -252,6 +259,7 @@ function RuntimeRequest({ lane, p }: { lane: string; p: Pending }) {
   }
   return <div className="strip-row runtime-approval"><div className="strip-title"><Icon name="hand" />{shownTool(p.tool)}</div>
     <div className="approval-context">
+    <ToolIdentity tool={p.tool} />
     {p.command && <pre className="code">{p.command}</pre>}
     {typeof p.input.reason === "string" && <p>{p.input.reason}</p>}
     {typeof p.input.url === "string" && /^https?:\/\//.test(p.input.url) && <button onClick={() => void openUrl(String(p.input.url))}>Open verification page</button>}

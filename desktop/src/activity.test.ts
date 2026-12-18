@@ -1,6 +1,6 @@
 // Display activity must track current work without changing the execution state used by queues.
 import { describe, expect, it } from "vitest";
-import { activity, waiting, working, workingMembers, memberInvocations } from "./activity";
+import { activity, waiting, working, workingCount, workingMembers, memberInvocations } from "./activity";
 import type { Lane } from "./store";
 
 const lane = (over: Partial<Lane> = {}): Lane => ({ id: "l", project: "/r", title: "Agy", agent: "antigravity", known: false, isolated: false, jobs: [], queued: [], conv: { turns: [] }, running: false, loaded: true, pending: [], ...over });
@@ -76,6 +76,25 @@ it("a Keel job still running keeps a finished lane live, and a finished one does
 it("a relaunch would interrupt a lane with a turn, a background command or a queued message, and nothing idle", () => {
   expect(working(lane())).toBe(false);
   expect(working(lane({ running: true }))).toBe(true);
+  expect(working(lane({ submitting: true }))).toBe(true);
   expect(working(lane({ shells: 1 }))).toBe(true);
   expect(working(lane({ queued: [{ id: "q", text: "next", attachments: [] }] as Lane["queued"] }))).toBe(true);
+});
+
+it("a shared job cannot mark either lane busy and still delays a relaunch once", () => {
+  const job = { id: "m", lane: "", command: "npm test", dir: "/r", started: 1, log: [], reported: false };
+  const lanes = [lane({ id: "a", jobs: [job] }), lane({ id: "b", jobs: [job] })];
+  expect(lanes.map((l) => activity(l).tone)).toEqual(["idle", "idle"]);
+  expect(workingCount(lanes)).toBe(1);
+  expect(workingCount(lanes.map((l) => ({ ...l, jobs: [{ ...job, finished: 2 }] })))).toBe(0);
+});
+
+it("counts only live commands owned by this lane and protects disconnected work", () => {
+  const job = { id: "m", lane: "l", command: "npm test", dir: "/r", started: 1, log: [], reported: false };
+  const active = lane({ shells: 1, jobs: [job, { ...job, id: "other", lane: "b" }, { ...job, id: "done", finished: 2 }] });
+  expect(activity(active).label).toBe("2 background commands running");
+  expect(activity({ ...active, jobsUnconfirmed: true }).label).toBe("1 background command running");
+  const disconnected = { ...active, jobsUnconfirmed: true, shells: 0, shellsUnconfirmed: true };
+  expect(activity(disconnected).tone).toBe("idle");
+  expect(working(disconnected)).toBe(true);
 });

@@ -163,8 +163,7 @@ export function address(typed: string): string {
   return /^(localhost|127\.0\.0\.1|\[::1\])(:|\/|$)/i.test(t) ? `http://${t}` : `https://${t}`;
 }
 
-/// How a call is named on screen: the lane's browser tools as what they are, not as an MCP id.
-export const shownTool = (tool: string) => (tool.startsWith("mcp__keel__browser_") ? `Browser · ${tool.slice("mcp__keel__browser_".length)}` : tool);
+export { shownTool } from "./mcp-display";
 
 export function setError(lane: string, error?: string) {
   put(lane, { error });

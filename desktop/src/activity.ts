@@ -1,4 +1,5 @@
 // Shared display-only lane activity. Independent children do not change parent execution flags.
+import { mcpDisplay } from "./mcp-display";
 import type { Lane, Session } from "./store";
 import { childrenOf, childActive } from "./subagents";
 
@@ -7,7 +8,7 @@ export function waiting(l: Lane): number { return l.pending.length || (l.attenti
 
 const VERBS: [RegExp, string][] = [
   [/^Bash$/, "Running"], [/^(Grep|Glob|WebSearch)$/, "Searching"], [/^(Read|LS|WebFetch)$/, "Reading"],
-  [/^Write$/, "Writing"], [/^(Edit|MultiEdit)$/, "Editing"], [/^(Task|Agent)$/, "Agent —"], [/^mcp__keel__browser_/, "Browser —"],
+  [/^Write$/, "Writing"], [/^(Edit|MultiEdit)$/, "Editing"], [/^(Task|Agent)$/, "Agent —"],
 ];
 const names = (agents: (string | null)[]) => agents.length > 2 ? `${agents.length} agents` : agents.map((a) => a || "an agent").join(" and ");
 
@@ -19,16 +20,33 @@ function backgroundMembers(lane: Lane): (string | null)[] {
 
 /** Commands left running after the turn: the terminal agent's own shells, and Keel's jobs. */
 function backgroundCommands(l: Lane): number {
-  return (l.shells ?? 0) + l.jobs.filter((j) => j.finished == null).length;
+  const jobs = l.jobsUnconfirmed ? 0 : l.jobs.filter((j) => j.lane === l.id && j.finished == null).length;
+  return (l.shells ?? 0) + jobs;
 }
 
-/** Use current observations for visuals while keeping the parent turn's execution state intact. */
+function activeCall(tool: string, subject: string): string {
+  const mcp = mcpDisplay(tool, subject);
+  const verb = mcp?.label ?? VERBS.find(([re]) => re.test(tool))?.[1] ?? tool;
+  return [verb, (mcp?.target ?? subject).slice(0, 60)].filter(Boolean).join(" ");
+}
+
 /** Whether a relaunch would stop something in this lane: a turn (chat or terminal), its checks,
  *  a question waiting, a background command, or a message queued behind any of them. */
 export function working(l: Lane): boolean {
-  return l.queued.length > 0 || activity(l).tone !== "idle";
+  return !!l.submitting || l.queued.length > 0 || !!l.shellsUnconfirmed || activity(l).tone !== "idle"
+    || l.jobs.some((job) => job.lane === l.id && job.finished == null);
 }
 
+/** A shared command appears in every Jobs panel. Protect the project once on relaunch without
+ *  assigning that command to each conversation. */
+export function workingCount(lanes: Lane[]): number {
+  const active = lanes.filter(working);
+  const busy = new Set(active.map((lane) => lane.project));
+  const shared = lanes.filter((lane) => !busy.has(lane.project) && lane.jobs.some((job) => !job.lane && job.finished == null));
+  return active.length + new Set(shared.map((lane) => lane.project)).size;
+}
+
+/** Use current observations for visuals while keeping the parent turn's execution state intact. */
 export function activity(l: Lane): { label: string; since?: string; tone: "idle" | "live" | "warn" } {
   const questions = waiting(l);
   if (questions) return { label: questions > 1 ? `paused — ${questions} questions waiting` : "waiting for you", tone: "warn" };
@@ -41,10 +59,7 @@ export function activity(l: Lane): { label: string; since?: string; tone: "idle"
   if (!running && commands) return { label: commands === 1 ? "1 background command running" : `${commands} background commands running`, tone: "live" };
   if (!running) return { label: "idle", tone: "idle" };
   const call = t && !t.closed && Object.values(t.calls).reverse().find((c) => c.state === "running" && !c.parent);
-  if (call) {
-    const verb = VERBS.find(([re]) => re.test(call.tool))?.[1] ?? call.tool;
-    return { label: `${verb} ${call.subject.slice(0, 60)}`, since: t?.startedAt, tone: "live" };
-  }
+  if (call) return { label: activeCall(call.tool, call.subject), since: t?.startedAt, tone: "live" };
   return { label: t && !t.closed && Object.keys(t.blocks).length ? "Writing…" : "Thinking…", since: t?.startedAt, tone: "live" };
 }
 

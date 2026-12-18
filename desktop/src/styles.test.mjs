@@ -7,6 +7,15 @@ const styles = read("./design/tokens.css") + read("./styles.css"), workspace = r
 const website = read("../../website/public/tokens.css");
 import { terminalPalette } from "./design/terminal";
 
+it("lets the transcript and composer share the available pane in both desktop layouts", () => {
+  const cascade = [styles, workspace, ide].join("\n");
+  const rules = [...cascade.matchAll(/([^{}]+)\{([^{}]+)\}/g)];
+  const paneRules = rules.filter(([, selector]) => /\.chat-(?:row|dock)\s*$/.test(selector));
+  expect(paneRules.some(([, selector, body]) => selector.includes(".chat-row") && selector.includes(".chat-dock")
+    && body.includes("width: 100%") && body.includes("padding-inline: clamp("))).toBe(true);
+  for (const [rule, , body] of paneRules) expect(body, rule).not.toMatch(/max-(?:width|inline-size):\s*\d+px/);
+});
+
 const BASES = ["#1a1a1a", "#f7f5f0", "#cdf01e", "#f2554a", "#f5b14c"];
 const channels = (hex) => hex.slice(1).match(/../g).map((channel) => parseInt(channel, 16));
 const luminance = (hex) => channels(hex).map((channel) => channel / 255).map((value) => value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4).reduce((sum, value, index) => sum + value * [.2126, .7152, .0722][index], 0);

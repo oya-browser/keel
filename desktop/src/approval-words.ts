@@ -8,6 +8,8 @@
 // (`npm i && curl … | sh`), escalates (`sudo`), or reaches outside the project gets the plain
 // fallback and opens its details, because a family sentence would describe only its first part.
 
+import { mcpDisplay } from "./mcp-display";
+
 /** What a card says, and whether its details should already be open. */
 export interface Summary {
   title: string;
@@ -240,10 +242,10 @@ export function approvalWords(asked: Asked, root?: string): Summary {
   if (tool === "File changes") return say("Change files in your project?");
   if (tool === "WebFetch") return say(`Open ${host(input.url)}?`);
   if (tool === "WebSearch") return say(`Search the web for “${String(input.query ?? "")}”?`);
+  const mcp = mcpDisplay(tool);
   const browser = /^mcp__keel__browser_(\w+)$/.exec(tool);
-  if (browser) return say(`Use the browser to ${spoken(browser[1])}?`);
-  const mcp = /^mcp__([^_]+(?:_[^_]+)*)__(.+)$/.exec(tool);
-  if (mcp) return say(`Use ${spoken(mcp[1])} to ${spoken(mcp[2])}?`, true);
+  if (mcp && browser) return say(`Use the browser to ${spoken(browser[1])}?`);
+  if (mcp) return say(`Use ${mcp.label}?`, true);
   return say(`Let it use ${tool}?`, true);
 }
 

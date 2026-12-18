@@ -1,6 +1,8 @@
+// The Turns panel and Chat share turn state, change previews and the guarded rewind dialog.
 import { promptAttachments } from "../prompt-attachments";
 import { memo, useEffect, useMemo, useState } from "react";
-import { shownTool } from "../browser";
+import { CHAT_CLOCK_TICK_MS } from "../chat-constants";
+import { mcpDisplay } from "../mcp-display";
 import { get, post } from "../api";
 import { prepare, type DiffResponse, type Prepared } from "../git";
 import { AGENT_NAME, JOB_PREFIX, useStore } from "../store";
@@ -70,15 +72,15 @@ const clock = (ms: number) => {
   return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, "0")}s`;
 };
 
-/// Ticks once a second while mounted, so the card itself never re-renders on a clock.
-function Elapsed({ since }: { since?: string }) {
+/** Keep time updates local to this clock. Turn starts use ISO dates, checks use Unix milliseconds. */
+export function Elapsed({ since }: { since?: string | number }) {
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
-    const t = setInterval(() => setNow(Date.now()), 1000);
+    const t = setInterval(() => setNow(Date.now()), CHAT_CLOCK_TICK_MS);
     return () => clearInterval(t);
   }, []);
-  const start = since ? Date.parse(since) : NaN;
-  return <span className="num">{Number.isFinite(start) ? clock(now - start) : ""}</span>;
+  const start = typeof since === "number" ? since : since ? Date.parse(since) : NaN;
+  return Number.isFinite(start) && start > 0 ? <span className="num">{clock(now - start)}</span> : null;
 }
 
 const pick = <T,>(lane: string, index: number, f: (t: Turn) => T) => (s: ReturnType<typeof useStore.getState>) => {
@@ -344,13 +346,15 @@ const CommandRow = memo(function CommandRow({ lane, index, call, depth = 0 }: { 
 });
 
 function CommandLine({ call, depth, open, toggle }: { call: Call; depth: number; open: boolean; toggle: () => void }) {
+  const mcp = mcpDisplay(call.tool, call.subject);
+  const subject = (mcp?.target ?? call.subject) || call.reason;
   return (
     <button className="cmd-row" style={{ paddingLeft: 4 + depth * 16 }} aria-expanded={open} onClick={toggle}>
       <span className="glyph" style={call.state === "failed" ? { color: "var(--del)" } : undefined}>
         {call.state === "running" ? <span className="busy-dot" /> : <Icon name={glyph(call)} size={12} />}
       </span>
-      <span className="cmd-tool">{shownTool(call.tool)}</span>
-      <span className="cmd-subject">{call.subject || call.reason || ""}</span>
+      <span className="cmd-tool" title={call.tool}>{mcp?.label ?? call.tool}</span>
+      {subject && <span className="cmd-subject">{subject}</span>}
       {call.state === "interrupted" && <span className="small faint">interrupted</span>}
     </button>
   );
@@ -365,6 +369,7 @@ function CommandDetail({ lane, index, call, depth }: { lane: string; index: numb
   return (
     <>
       <div style={{ paddingLeft: 28 + depth * 16 }}>
+        {mcpDisplay(call.tool) && <code className="mcp-identifier">{call.tool}</code>}
         {input && <pre className="code">{input.length > 20_000 ? input.slice(0, 20_000) + "\n…" : input}</pre>}
         {call.output !== undefined && (
           <pre className="code">
@@ -403,7 +408,7 @@ export function Rewind({ lane, turn, number, plain = false }: { lane: string; tu
   return (
     <span style={{ position: "relative" }}>
       <button className="ghost rewind" disabled={busy} onClick={() => setAsking(!asking)} aria-label={plain ? "Undo this change" : `Rewind files to before turn ${number}`} title={busy ? (plain ? `Wait for ${AGENT_NAME[agent ?? "claude"]} to finish` : "An agent is writing this tree — rewind when it is idle") : plain ? "Undo this change" : `Rewind files to before turn ${number}`}>
-        <Icon name="rewind" size={13} />
+        <Icon name="rewind" size={13} />{plain && "Undo"}
       </button>
       {asking && (
         <Dialog title={plain ? "Undo this change?" : `Rewind files to before turn ${number}?`} onClose={() => setAsking(false)}>

@@ -2,6 +2,7 @@
 // the file, a todo list as a checklist, a command as the command. The decoders already name every
 // agent's tools the same (`Bash`, `Edit`, `Write` for Claude, Codex and Antigravity alike), so this
 // is one reading for all three; any field missing falls back to the raw input rather than a guess.
+import { mcpDisplay } from "./mcp-display";
 import type { Prepared } from "./git";
 
 /** Rows drawn before the rest is cut, the same ceiling the Turns view uses for its diffs. */
@@ -74,16 +75,31 @@ const VERBS: Record<string, string> = {
 };
 const base = (path: string) => path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
 
+// Only shorten a single, literal script argument in a preview. Keep uncertain quoting,
+// additional arguments and custom shells intact. The expanded command always uses toolView.
+const SYSTEM_SCRIPT = /^(?:\/bin\/sh|(?:\/usr)?\/bin\/(?:bash|zsh)) -l?c (?:'([^']+)'|"([^"$`\\]+)"|([\w./:@,+%=-]+))$/;
+
+function commandPreview(command: string): string {
+  const match = SYSTEM_SCRIPT.exec(command);
+  if (!match) return command;
+  const [, singleQuoted, doubleQuoted, plain] = match;
+  return singleQuoted ?? doubleQuoted ?? plain;
+}
+
 /** One line for a call: a verb a person reads without knowing the agent's tools, and what it was
  *  done to — a file by its name, a command as typed. Unknown tools keep their own name. */
 export function describe(tool: string, subject: string, input: Record<string, unknown> | undefined): { verb: string; object: string } {
   const verb = VERBS[tool];
-  if (!verb) return { verb: tool, object: subject };
+  if (!verb) {
+    const mcp = mcpDisplay(tool, subject);
+    return { verb: mcp?.label ?? tool, object: mcp?.target ?? subject };
+  }
+  if (tool === "Bash") return { verb, object: commandPreview(str(input?.command) || subject) };
   if (tool === "TodoWrite" || tool === "ExitPlanMode") return { verb, object: "" };
   const path = str(input?.file_path) ?? str(input?.path) ?? str(input?.notebook_path);
   if (path && ["Edit", "MultiEdit", "Write", "Read", "NotebookEdit"].includes(tool)) return { verb, object: base(path) };
   return { verb, object: subject };
 }
 
-/** What a call's state means in words; finished well says nothing at all. */
-export const STATE_WORDS: Record<string, string> = { running: "working…", ok: "", failed: "didn't work", interrupted: "stopped" };
+/** The success icon needs the same spoken feedback as the visible state labels. */
+export const STATE_WORDS: Record<string, string> = { running: "Running", ok: "Succeeded", failed: "Failed", interrupted: "Stopped" };

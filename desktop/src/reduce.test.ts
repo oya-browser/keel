@@ -1,5 +1,6 @@
+// The stream reducer preserves confirmed results when journals replay or end unexpectedly.
 import { describe, expect, it } from "vitest";
-import { appendTranscript, applyFact, applyFrames, restoreTranscript, interrupt, type Conversation, type Frame } from "./reduce";
+import { appendTranscript, applyFact, applyFrames, restoreTranscript, chatIdle, interrupt, type Conversation, type Frame } from "./reduce";
 
 const empty: Conversation = { turns: [] };
 const f = (op: string, fields: Record<string, unknown> = {}, turn: string | null = null): Frame => ({ turn, op, ...fields });
@@ -218,4 +219,15 @@ describe("notices", () => {
     expect(c.turns).toHaveLength(1);
     expect(Object.values(c.turns[0].blocks).map((b) => b.kind)).toEqual(["notice"]);
   });
+});
+
+it("an idle journal leaves a closed turn intact and can recover a missing check verdict later", () => {
+  const done = applyFrames(empty, [f("open", { prompt: "test" }, "t"), f("close", { reason: "done" }, "t")]);
+  const checking = applyFact(done, { turn: "t", kind: "turn.gate", status: "running", command: "pnpm test" });
+  const idle = chatIdle(checking);
+  expect(idle.turns[0]).toMatchObject({ closed: "done", gate: { status: "unavailable", command: "pnpm test" } });
+  expect(checking.turns[0].gate?.status).toBe("running");
+  const late = applyFact(idle, { turn: "t", kind: "turn.gate", status: "failed" });
+  expect(chatIdle(late)).toBe(late);
+  expect(late.turns[0].gate?.status).toBe("failed");
 });
