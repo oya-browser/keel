@@ -7,6 +7,7 @@ use tokio::time::timeout;
 use tokio_tungstenite::{connect_async, tungstenite::client::IntoClientRequest};
 
 const LIMIT: Duration = Duration::from_secs(20);
+const CLOSE_LIMIT: Duration = Duration::from_secs(6);
 const SESSION: &str = "f389e097-fcb9-4522-a5fe-6fa637494f28";
 const FIXTURE: &str = r#"#!/bin/sh
 case "$1" in
@@ -39,6 +40,26 @@ impl Drop for Desktop {
     fn drop(&mut self) {
         stop_daemon(&mut self.0);
     }
+}
+
+/// A title or redraw can be in flight when the client sends Close. Require the actual
+/// acknowledgment within a single deadline, including all preceding frames.
+async fn expect_close(
+    socket: &mut tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+) {
+    socket.close(None).await.unwrap();
+    timeout(CLOSE_LIMIT, async {
+        while let Some(frame) = socket.next().await {
+            if frame.expect("reading the terminal close reply").is_close() {
+                return;
+            }
+        }
+        panic!("terminal closed without acknowledging Close");
+    })
+    .await
+    .expect("timed out waiting for the terminal close reply");
 }
 
 fn desktop(repo: &std::path::Path, home: &std::path::Path, port: u16) -> Desktop {
@@ -210,8 +231,7 @@ async fn exercise(provider: &str, known: bool) {
     // acknowledgment even if another output frame has already been selected.
     socket.send("repaint\r".into()).await.unwrap();
     while !socket.next().await.unwrap().unwrap().is_binary() {}
-    socket.close(None).await.unwrap();
-    while !socket.next().await.unwrap().unwrap().is_close() {}
+    expect_close(&mut socket).await;
     // A fresh CLI registered its task but produced no history. Do not offer to start over.
     let after = client
         .get(format!("{base}/lanes"))
@@ -240,7 +260,6 @@ async fn an_explicit_phone_request_restores_the_published_agent_without_typing()
 #[tokio::test]
 async fn closing_a_terminal_reaps_a_child_that_stopped_reading_a_phone_paste() {
     const FULL_PASTE: usize = 64 * 1024;
-    const CLOSE_LIMIT: Duration = Duration::from_secs(6);
     let home = tempfile::tempdir().unwrap();
     let repo = tempfile::tempdir().unwrap();
     std::fs::write(repo.path().join("stop-reading"), "").unwrap();
@@ -289,12 +308,7 @@ async fn closing_a_terminal_reaps_a_child_that_stopped_reading_a_phone_paste() {
         .await
         .unwrap();
     assert_eq!(reply["ok"], false);
-    socket.close(None).await.unwrap();
-    let closed = timeout(CLOSE_LIMIT, socket.next()).await.unwrap();
-    assert!(
-        matches!(closed, Some(Ok(frame)) if frame.is_close()),
-        "the desktop did not acknowledge the terminal closing"
-    );
+    expect_close(&mut socket).await;
     timeout(CLOSE_LIMIT, async {
         // Safety: signal zero checks whether the test process still exists without signalling it.
         while unsafe { libc::kill(pid, 0) } == 0 {
