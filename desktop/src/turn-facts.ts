@@ -1,5 +1,13 @@
-// A chat turn's footer, from the usage the agent reported.
+// Facts from an agent's turn shared by Chat and the Turns panel.
 import type { Usage } from "./reduce";
+
+const SLEEP_WARNING = "API Error: Your computer went to sleep mid-response. The response above may be incomplete.";
+
+/** Claude can repeat this interruption in its assistant and result frames. Match the whole
+ * warning so a different API failure or any added diagnostic remains reportable. */
+export function isSleepWarning(message: string): boolean {
+  return message.trim() === SLEEP_WARNING;
+}
 
 /** The turn's footer as `/cost` and the status line say it: how long, how much was read and
  *  written, what it cost, and how full the context is. Only what the agent reported. */

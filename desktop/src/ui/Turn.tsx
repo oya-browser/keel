@@ -8,6 +8,7 @@ import { relativeFile } from "../ide";
 import { prepare, type DiffResponse, type Prepared } from "../git";
 import { AGENT_NAME, JOB_PREFIX, useStore } from "../store";
 import type { Call, Turn, Usage } from "../reduce";
+import { isSleepWarning } from "../turn-facts";
 import { Icon, type IconName } from "./icons";
 import { InlineDiff } from "./InlineDiff";
 import { Dialog } from "./kit";
@@ -123,7 +124,7 @@ export const TurnView = memo(function TurnView({ lane, index }: { lane: string; 
         {t.failures
           .filter((f) => !f.history)
           .map((f, i) => (
-            <div key={i} className="note error">
+            <div key={i} className="note error" data-not-ours={isSleepWarning(f.message) || undefined}>
               {f.message}
               {/auth|oauth/.test(f.kind) && (
                 <button className="link" onClick={() => useStore.setState({ settings: true })}>

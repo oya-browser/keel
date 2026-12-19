@@ -1,7 +1,7 @@
 // What the page reports as a failure, and what it leaves out because nothing failed.
 import { afterEach, expect, test, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
-import { watchErrors, worthReporting } from "./telemetry";
+import { watchErrors, watchShownErrors, worthReporting } from "./telemetry";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn().mockResolvedValue(undefined) }));
 
@@ -20,8 +20,42 @@ function fail(filename: string, lineno = 1, colno = 654321) {
 }
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.clearAllMocks();
+});
+
+const sleepWarning = "API Error: Your computer went to sleep mid-response. The response above may be incomplete.";
+
+test("the shown-error watcher skips only marked elements and still reports a neighbouring failure", () => {
+  vi.useFakeTimers();
+  let changed: () => void;
+  vi.stubGlobal("MutationObserver", class {
+    constructor(callback: () => void) { changed = callback; }
+    observe() {}
+  });
+  const alert = (textContent: string, marked: boolean) => ({
+    className: "error",
+    closest: (selector: string) => selector === "[data-not-ours]" && marked,
+    cloneNode: () => ({ textContent, querySelectorAll: () => [] }),
+  });
+  const elements = [alert(sleepWarning, true), alert("Failed", true), alert("API Error: Service unavailable", false)];
+  vi.stubGlobal("document", { body: {}, querySelectorAll: () => elements });
+  watchShownErrors();
+  changed!();
+  vi.runOnlyPendingTimers();
+  expect(invoke).toHaveBeenCalledTimes(1);
+  expect(invoke).toHaveBeenCalledWith("telemetry_report", expect.objectContaining({
+    message: "API Error: Service unavailable", tags: { kind: "shown", shown_in: "error" },
+  }));
+});
+
+test("an uncaught exception is still reported even if its text matches the sleep warning", () => {
+  start();
+  window.dispatchEvent(Object.assign(new Event("error"), { error: new Error(sleepWarning) }));
+  expect(invoke).toHaveBeenCalledWith("telemetry_report", expect.objectContaining({
+    message: `Error: ${sleepWarning}`, tags: { kind: "uncaught" },
+  }));
 });
 
 test.each([ORIGIN, "http://tauri.localhost", "https://tauri.localhost"])("keeps only the bundled position on %s", (origin) => {

@@ -1,6 +1,14 @@
 // The chat turn footer says only what the agent reported.
 import { describe, expect, it } from "vitest";
-import { duration, turnFacts } from "./turn-facts";
+import { duration, isSleepWarning, turnFacts } from "./turn-facts";
+
+it("recognizes the precise mid-response sleep warning without swallowing other diagnostics", () => {
+  const warning = "API Error: Your computer went to sleep mid-response. The response above may be incomplete.";
+  expect(isSleepWarning(`  ${warning}\n`)).toBe(true);
+  expect(isSleepWarning(`${warning} Another error occurred.`)).toBe(false);
+  expect(isSleepWarning("API Error: Your computer went to sleep")).toBe(false);
+  expect(isSleepWarning("API Error: Connection lost")).toBe(false);
+});
 
 describe("turnFacts", () => {
   it("says duration, tokens, cost and context", () => {
