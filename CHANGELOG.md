@@ -5,6 +5,7 @@ All notable changes to Keel are recorded here. Format follows Keep a Changelog.
 ## [Unreleased]
 
 ### Changed
+- Kept the warning about an incomplete reply after sleep visible in Chat and Turns while excluding it from desktop error reports.
 - Chat shows edits between tool groups on desktop and mobile. Preview changed lines from Codex, Claude Code and Antigravity, then open Show details for the recorded patch and call information.
 - Chat replies now use the full conversation width on desktop and mobile. Paragraphs and lists wrap at the same right edge as tool activity.
 - Grouped consecutive tool calls in desktop and phone Chat so long runs stay compact. Kept running, failed and stopped counts visible and made every command and result available on expansion.

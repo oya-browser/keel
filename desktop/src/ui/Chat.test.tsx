@@ -7,6 +7,7 @@ import { applyFact, applyFrames } from "../reduce";
 import type { Lane } from "../store";
 import { Chat } from "./Chat";
 import { Composer } from "./Composer";
+import { TurnView } from "./Turn";
 
 const fixture = vi.hoisted(() => ({ lanes: {} as Record<string, Lane>, projects: {}, inspect: false }));
 // Drive the same disclosure action as the button during server rendering, without a DOM.
@@ -20,7 +21,7 @@ vi.mock("./chat-rows", async (load) => {
   } };
 });
 vi.mock("../store", () => ({
-  AGENT_NAME: { codex: "Codex" }, rememberedCommands: () => [], oneShot: () => false,
+  AGENT_NAME: { codex: "Codex", claude: "Claude Code" }, JOB_PREFIX: "Background job ", rememberedCommands: () => [], oneShot: () => false,
   useStore: (select: (state: typeof fixture) => unknown) => select(fixture),
 }));
 vi.mock("./PreReview", () => ({ LaneDock: () => null }));
@@ -173,6 +174,52 @@ it("keeps sign-in recovery without a duplicate failure footer", () => {
   endTurn("failed");
   expect(renderChat()).toContain("Sign in to Codex");
   expect(renderChat()).not.toContain("chat-turn-meta");
+});
+
+const sleepWarning = "API Error: Your computer went to sleep mid-response. The response above may be incomplete.";
+
+function failAfterPartial(messages: string[], history = false) {
+  const lane = fixture.lanes.chat;
+  lane.agent = "claude";
+  lane.conv = applyFrames(lane.conv, [
+    { op: "text", turn: "t", step: "reply", kind: "say", append: "A partial reply" },
+    ...messages.map((message, i) => ({ op: "failure", turn: "t", message, kind: i ? "run" : "api", history })),
+  ]);
+  endTurn("failed");
+}
+
+it("shows the incomplete reply and Failed without reporting the sleep warning or its status", () => {
+  failAfterPartial([sleepWarning, sleepWarning]);
+  const chat = renderChat();
+  expect(chat).toContain("A partial reply");
+  expect(chat.split(sleepWarning)).toHaveLength(2);
+  expect(chat).toMatch(/<p role="alert" class="error" data-not-ours[^>]*>API Error:/);
+  expect(chat).toMatch(/class="chat-outcome error" data-not-ours[^>]*>.*Failed<\/strong>/);
+  const turns = renderToStaticMarkup(<TurnView lane="chat" index={0} />);
+  expect(turns.match(/class="note error" data-not-ours[^>]*>API Error:/g)).toHaveLength(2);
+});
+
+it("keeps another API failure and the mixed turn's outcome reportable in both views", () => {
+  failAfterPartial([sleepWarning, "API Error: Service unavailable"]);
+  const chat = renderChat();
+  expect(chat).toContain('class="error">API Error: Service unavailable');
+  expect(chat).toMatch(/class="chat-outcome error">.*Failed<\/strong>/);
+  const turns = renderToStaticMarkup(<TurnView lane="chat" index={0} />);
+  expect(turns).toContain('class="note error">API Error: Service unavailable');
+  for (const html of [chat, turns]) expect(html.match(/data-not-ours/g)).toHaveLength(1);
+});
+
+it("does not excuse an unexplained failure because a historical sleep warning exists", () => {
+  failAfterPartial([sleepWarning], true);
+  const chat = renderChat();
+  expect(chat).not.toContain(sleepWarning);
+  expect(chat).toMatch(/class="chat-outcome error">.*Failed<\/strong>/);
+});
+
+it("keeps a failed project check reportable even when the response was interrupted", () => {
+  failAfterPartial([sleepWarning]);
+  fact("turn.gate", { status: "failed" });
+  expect(renderChat()).toMatch(/class="chat-outcome error">.*Checks failed<\/strong>/);
 });
 
 it("a running draft starts on one line and keeps Stop and Send together after Options", () => {
