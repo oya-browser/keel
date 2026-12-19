@@ -434,6 +434,7 @@ test("a long lane is read from its end, and further back when asked", async () =
   app.open("p1", "lane-1");
   await far.until(() => far.asked.some((a) => a.path.includes("window=600000")));
   await far.push("/p/p1/api/session/tail", "truncated", { records: 0, bytes: 9 });
+  await far.push("/p/p1/api/session/tail", "caught-up", 120);
   await far.until(() => state().open?.view.cut);
   app.earlier();
   // At once, with four times the window: not after the wait a dropped stream gets.

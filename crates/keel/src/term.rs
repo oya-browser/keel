@@ -334,6 +334,8 @@ struct Step {
     reset: bool,
     bytes: Vec<u8>,
     size: (u16, u16),
+    /// High-water mark at the time the bytes were read, even if output never pauses.
+    end: u64,
     ended: bool,
 }
 
@@ -410,6 +412,7 @@ impl Screen {
             reset,
             bytes,
             size: recent.size(),
+            end,
             // Only once everything written has been sent: the last output is not cut off.
             ended: recent.ended && next == end,
         };
@@ -572,20 +575,28 @@ pub async fn watch(axum::extract::Query(q): axum::extract::Query<Watched>) -> Re
         let _back = Unfit(screen.clone());
         let mut changed = screen.changed.subscribe();
         let (mut cursor, mut size) = (None, None);
+        let mut replay = None;
         loop {
             let (step, next) = screen.after(cursor);
+            if cursor.is_none() || step.reset {
+                replay = Some(step.end);
+            }
             let mut events = Vec::new();
             if size != Some(step.size) {
                 size = Some(step.size);
-                let grid = serde_json::json!({ "cols": step.size.0, "rows": step.size.1 });
+                let grid = serde_json::json!({ "cols": step.size.0, "rows": step.size.1, "replay": cursor.is_none() });
                 events.push(Event::default().event("size").data(grid.to_string()));
             }
             if step.reset {
-                events.push(Event::default().event("reset").data("{}"));
+                events.push(Event::default().event("reset").data(r#"{"replay":true}"#));
             }
             if !step.bytes.is_empty() {
                 let text = base64::engine::general_purpose::STANDARD.encode(&step.bytes);
                 events.push(Event::default().event("out").data(text));
+            }
+            if replay.is_some_and(|end| next >= end) {
+                replay = None;
+                events.push(Event::default().event("caught-up").data("{}"));
             }
             if step.ended {
                 events.push(Event::default().event("ended").data("{}"));
@@ -611,7 +622,7 @@ pub async fn watch(axum::extract::Query(q): axum::extract::Query<Watched>) -> Re
                 // Quiet until now: this is a keystroke's echo or the start of a reply. Sent
                 // almost at once.
                 tokio::time::sleep(ECHO).await;
-            } else {
+            } else if replay.is_none() {
                 // Output is streaming: paced, so a repaint storm is sent as its result.
                 tokio::time::sleep(COALESCE).await;
             }
@@ -1610,6 +1621,37 @@ mod tests {
         assert!(screen.after(Some(at)).0.ended);
         use crate::lock::Locked;
         assert!(!screens().locked().contains_key("watched-lane"));
+    }
+
+    /// The initial high-water mark is fixed even if more bytes arrive during replay.
+    #[tokio::test(start_paused = true)]
+    async fn history_is_unpaced_and_catches_up_before_a_continuous_writer_stops() {
+        use futures_util::StreamExt;
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let lane = "continuous-replay";
+        let held = Typist::hold_sized(lane.into(), tx, DEFAULT_SIZE);
+        held.screen.started();
+        held.screen.push(&vec![b'x'; RING]);
+        let start = tokio::time::Instant::now();
+        let response = watch(axum::extract::Query(Watched { lane: lane.into() })).await;
+        let mut body = response.into_body().into_data_stream();
+        let mut chunks = 0;
+        while let Some(bytes) = body.next().await {
+            let bytes = bytes.unwrap();
+            let event = std::str::from_utf8(&bytes).unwrap();
+            if event.contains("event: size") {
+                assert!(event.contains(r#""replay":true"#));
+            } else if event.contains("event: caught-up") {
+                break;
+            } else {
+                assert!(event.contains("event: out"));
+                chunks += 1;
+                assert!(chunks <= RING.div_ceil(CHUNK));
+                held.screen.push(b"still running");
+            }
+        }
+        assert_eq!(chunks, RING.div_ceil(CHUNK));
+        assert_eq!(start.elapsed(), std::time::Duration::ZERO);
     }
 
     /// A phone watching sizes the terminal to itself; the window's own size is kept and comes

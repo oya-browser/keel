@@ -260,6 +260,8 @@ export interface Controller {
   retryQueued(id: string): void;
   /** Read further back in the open lane, when its start was left out. */
   earlier(): void;
+  /** Release deferred transcript work after the live terminal is visible. */
+  startHistory?(): void;
   /** Read something of the open lane's project: `path` is the project's own API path. */
   read<T>(path: string): Promise<T>;
   /** Follow a stream of the open lane's project until the returned function is called. `ended`
@@ -315,6 +317,8 @@ export function start(pairing: Pairing | "bad" | undefined, seams: Seams): Contr
   let watching = 0;
   let journal: ReturnType<typeof readLane> | undefined;
   let reading: string | undefined;
+  // Retain one verified view in memory. The pairing, lane, checkout and session must match.
+  let recent: { scope: string; target: string; view: LaneView } | undefined;
   let events: Reader | undefined;
   let deadline: ReturnType<typeof setTimeout> | undefined;
   let cardRead = 0;
@@ -592,9 +596,17 @@ export function start(pairing: Pairing | "bad" | undefined, seams: Seams): Contr
     if (reading && reading !== destination) lane({ view: EMPTY, cards: [], asking: undefined });
     reading = destination;
     box.bind(destination, initial, unassigned(initial));
+    const reconcile = box.busy || box.sending || !!box.previews.rows.length ||
+      box.queued.some((item) => item.attempt || item.steerAfter !== undefined);
+    if (!reconcile && queueReady && initial.known && !readOnly(initial) && !open.view.loaded &&
+        recent?.scope === open.scope && recent.target === destination) {
+      lane({ view: recent.view, readState: "reconnecting" });
+    }
+    recent = undefined;
     lane({ queued: box.queued, previews: box.previews.rows, storageFailed: box.storageFailed });
     journal = readLane(calls, {
       project: open.project, info: () => info() ?? initial, initial: store.get().open!.view, transcript: readOnly(initial),
+      reconcile, defer: open.terminal && typed(initial) && initial.follows && !open.view.loaded,
       shown: (id) => box.shown(id),
       steered: (seq, text) => box.steered(seq, text),
       accepted(receipt) {
@@ -686,6 +698,10 @@ export function start(pairing: Pairing | "bad" | undefined, seams: Seams): Contr
 
   function leave() {
     hush();
+    const open = store.get().open;
+    if (open?.readState === "live" && reading && open.view.cursor && !open.view.paging) {
+      recent = { scope: open.scope, target: reading, view: open.view };
+    }
     watching++;
     reading = undefined;
     cancelReads();
@@ -972,6 +988,7 @@ export function start(pairing: Pairing | "bad" | undefined, seams: Seams): Contr
     dismissPreview,
     retryQueued,
     earlier: () => journal?.earlier(),
+    startHistory: () => journal?.start(),
     read<T>(path: string) {
       const open = store.get().open;
       return open && info() ? calls.get<T>(`/p/${open.project}${path}`) : Promise.reject(new Error("No lane is open."));

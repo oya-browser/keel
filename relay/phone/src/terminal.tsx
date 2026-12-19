@@ -13,6 +13,10 @@ import { openTerminal, TerminalRecovery } from "./terminal-recovery";
 import { settle } from "./settle";
 import { drawAhead } from "./ahead";
 
+// Earlier desktops send history in 24 KiB bursts with no end marker. Let their initial
+// large chunks settle behind the same bounded resize fallback as an empty grid.
+const LEGACY_BURST = 16 * 1024;
+
 /** The size text is drawn at, in CSS pixels: the smallest that reads comfortably on a phone. */
 const FONT_PX = 13;
 /** Lines kept above the screen. */
@@ -117,6 +121,7 @@ export default function TerminalPane({ app, lane, online, view }: { app: Control
   const feed = useRef<ReturnType<typeof terminalStream> | undefined>(undefined);
   const [keyboard, setKeyboard] = useState(false);
   const [settled, setSettled] = useState(false);
+  useEffect(() => { if (settled) app.startHistory?.(); }, [settled]);
   const arm = (on: boolean) => ((ctrl.current = on), setHeld(on));
   useEffect(() => {
     const xterm = new Xterm({ fontSize: FONT_PX, fontFamily: FONT, scrollback: SCROLLBACK, cursorBlink: true, theme: { background: "#0a0b0c", foreground: "#ededea", cursor: "#cdee1f" } });
@@ -141,9 +146,13 @@ export default function TerminalPane({ app, lane, online, view }: { app: Control
     field?.addEventListener("blur", blurred);
     // The terminal is sized to this screen, and again whenever the room changes.
     let asked = "";
+    let liveGrid = false;
     let resizing: ReturnType<typeof setTimeout> | undefined;
     const fit = () => {
       clearTimeout(resizing);
+      // While replay is hidden, the placeholder occupies the key bar's space. Fitting that
+      // rectangle sends a second resize and forces another full redraw as the bar appears.
+      if (!liveGrid) return;
       resizing = setTimeout(() => {
         const grid = frame.current && gridFor(frame.current, xterm);
         if (!grid || `${grid.cols}x${grid.rows}` === asked) return;
@@ -169,6 +178,8 @@ export default function TerminalPane({ app, lane, online, view }: { app: Control
       state(next, reason) {
         setState(next);
         setWhy(reason ?? "");
+        liveGrid = next === "live";
+        if (liveGrid) fit();
         if (next !== "live") {
           xterm.options.disableStdin = true;
           xterm.blur();
@@ -181,6 +192,7 @@ export default function TerminalPane({ app, lane, online, view }: { app: Control
         if (next === "ended") shown?.stop();
       },
       reset() {
+        clearTimeout(resizing);
         xterm.options.disableStdin = true;
         setSettled(false);
         shown = nextGrid();
@@ -195,7 +207,8 @@ export default function TerminalPane({ app, lane, online, view }: { app: Control
         const grid = shown;
         xterm.write(text, () => {
           if (disposed || grid !== shown) return;
-          grid?.output();
+          if (!painted && text.length >= LEGACY_BURST) grid?.burst();
+          else grid?.output();
           painted?.();
         });
       },

@@ -252,3 +252,125 @@ test.each(["reply", "lost"])("a launch with a %s response keeps a replacement ta
   tab.raw("ready");
   expect(term.mock.calls).toEqual([[{ raw: "ready" }]]);
 });
+
+const replay = { event: "size", data: '{"cols":40,"rows":30,"replay":true}' };
+const caught = { event: "caught-up", data: "{}" };
+
+test("repeated ring resets cannot extend the opening deadline and reconnect is actionable", async () => {
+  const { watch, stream, term, screen, stop } = setup();
+  const [, each] = watch.mock.calls[0];
+  each(replay);
+  for (let elapsed = 2000; elapsed < REQUEST_MS; elapsed += 2000) {
+    await vi.advanceTimersByTimeAsync(2000);
+    each({ event: "reset", data: '{"replay":true}' });
+    each({ event: "out", data: btoa("partial screen") });
+  }
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(stop).toHaveBeenCalledOnce();
+  expect(screen.state).toHaveBeenLastCalledWith("closed", expect.stringContaining("Reconnect"));
+  each(caught);
+  stream.key("enter");
+  expect(term).not.toHaveBeenCalled();
+  stream.restart(true);
+  const [, next] = watch.mock.calls[1];
+  next(replay);
+  next(caught);
+  expect(screen.state).toHaveBeenLastCalledWith("live");
+  stream.raw("ok");
+  expect(term.mock.calls).toEqual([[{ raw: "ok" }]]);
+});
+
+test("the replay reveals a single complete UTF-8 screen and only its paint enables input", () => {
+  const { watch, stream, screen, term } = setup();
+  const [, each] = watch.mock.calls[0];
+  each(replay);
+  each({ event: "out", data: btoa("old\x1b[2J\xe2") });
+  each({ event: "out", data: btoa("\x82\xac current") });
+  expect(screen.reset).not.toHaveBeenCalled();
+  expect(screen.output).not.toHaveBeenCalled();
+  each(caught);
+  expect(screen.reset).toHaveBeenCalledOnce();
+  expect(screen.output).toHaveBeenCalledExactlyOnceWith("old\x1b[2J€ current", expect.any(Function));
+  stream.key("enter");
+  expect(term).not.toHaveBeenCalled();
+  screen.output.mock.calls[0][1]();
+  stream.raw("once");
+  expect(term.mock.calls).toEqual([[{ raw: "once" }]]);
+  each({ event: "out", data: btoa("next") });
+  expect(screen.output).toHaveBeenLastCalledWith("next");
+});
+
+test("a reset invalidates stale paint and an interrupted decoder before releasing the next grid", () => {
+  const { watch, stream, screen, term } = setup();
+  const [, each] = watch.mock.calls[0];
+  each(replay);
+  each({ event: "out", data: btoa("first\xe2") });
+  each(caught);
+  each({ event: "reset", data: '{"replay":true}' });
+  screen.output.mock.calls[0][1]();
+  stream.key("enter");
+  expect(term).not.toHaveBeenCalled();
+  each({ event: "out", data: btoa("current") });
+  each(caught);
+  expect(screen.output).toHaveBeenLastCalledWith("current", expect.any(Function));
+  screen.output.mock.calls[1][1]();
+  stream.raw("ok");
+  expect(term.mock.calls).toEqual([[{ raw: "ok" }]]);
+});
+
+test("a live keyboard becomes unavailable during a ring reset and returns only with the new paint", () => {
+  const { watch, stream, screen, term } = setup();
+  const [, each] = watch.mock.calls[0];
+  each(replay);
+  each(caught);
+  expect(screen.state).toHaveBeenLastCalledWith("live");
+  each({ event: "reset", data: '{"replay":true}' });
+  expect(screen.state).toHaveBeenLastCalledWith("opening");
+  expect(screen.ready).toHaveBeenLastCalledWith(false);
+  each({ event: "out", data: btoa("replacement") });
+  each(caught);
+  stream.key("enter");
+  expect(term).not.toHaveBeenCalled();
+  screen.output.mock.calls[0][1]();
+  expect(screen.state).toHaveBeenLastCalledWith("live");
+  stream.key("enter");
+  expect(term.mock.calls).toEqual([[{ key: "enter" }]]);
+});
+
+test("an empty current terminal is usable but a restored terminal must produce real output", async () => {
+  const { watch, stream, screen, term } = setup();
+  const [, each, close] = watch.mock.calls[0];
+  each(replay);
+  each(caught);
+  expect(screen.state).toHaveBeenLastCalledWith("live");
+  close("missing", false, 409);
+  await stream.restore(async () => {});
+  const [, restored] = watch.mock.calls[1];
+  restored(replay);
+  restored(caught);
+  stream.key("enter");
+  expect(term).not.toHaveBeenCalled();
+  restored({ event: "out", data: btoa("ready") });
+  screen.output.mock.calls[0][1]();
+  stream.raw("ok");
+  expect(term.mock.calls).toEqual([[{ raw: "ok" }]]);
+});
+
+test("a queued Enter is cancelled on reset and explicitly reported even if the new grid paints quickly", async () => {
+  const { watch, stream, term, screen } = setup();
+  const [, each] = watch.mock.calls[0];
+  each(replay);
+  each(caught);
+  stream.raw("typing");
+  await vi.advanceTimersByTimeAsync(1);
+  stream.key("enter");
+  each({ event: "reset", data: '{"replay":true}' });
+  expect(screen.status).toHaveBeenCalledWith(expect.stringContaining("unconfirmed"));
+  const [, replacement] = watch.mock.calls[1];
+  replacement(replay);
+  replacement(caught);
+  await vi.advanceTimersByTimeAsync(500);
+  expect(term.mock.calls).toEqual([[{ raw: "typing" }]]);
+  stream.key("enter");
+  expect(term).toHaveBeenLastCalledWith({ key: "enter" });
+});

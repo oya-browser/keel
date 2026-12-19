@@ -1,10 +1,33 @@
 // A terminal opened on the phone is shown after a pause in its output, and never later than the
 // ceiling: not even for an agent whose terminal never pauses.
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { CEILING_MS, QUIET_MS, settle } from "../src/settle";
+import { BURST_LIMIT_MS, CEILING_MS, QUIET_MS, settle } from "../src/settle";
 
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
+
+it("keeps a burst of legacy history hidden past the empty-grid timer until a quiet interval", () => {
+  const show = vi.fn();
+  const grid = settle(show);
+  grid.resize();
+  for (let i = 0; i < 10; i++) {
+    vi.advanceTimersByTime(32);
+    grid.burst();
+  }
+  expect(show).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(QUIET_MS);
+  expect(show).toHaveBeenCalledOnce();
+});
+
+it("a continuously redrawing legacy terminal still becomes usable by the burst deadline", () => {
+  const show = vi.fn();
+  const grid = settle(show);
+  for (let at = 0; at < BURST_LIMIT_MS; at += 100) {
+    grid.burst();
+    vi.advanceTimersByTime(100);
+  }
+  expect(show).toHaveBeenCalledOnce();
+});
 
 it("reveals an empty grid after a short pause", () => {
   const show = vi.fn();

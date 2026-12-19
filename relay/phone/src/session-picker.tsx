@@ -8,7 +8,7 @@ import { laneLink, type Choice, type Launch, type Recent } from "./sessions";
 const PAGE = 5;
 const MS = 1000;
 type Mode = "New chat" | "History";
-interface Props { project: Project; app: Controller; mode: Mode; close(): void }
+interface Props { project: Project; app: Controller; mode: Mode; dismiss(): void }
 
 function description(row: Recent) {
   const time = Date.parse(row.last_active ?? "");
@@ -16,18 +16,6 @@ function description(row: Recent) {
 }
 
 function ready(a: Choice) { return a.installed && a.signed_in !== false; }
-
-/** Keep the trigger reachable even in a project with no open lanes. */
-export function SessionActions({ app, project }: Pick<Props, "app" | "project">) {
-  const [mode, choose] = useState<Mode>();
-  return (
-    <div class="session-actions">
-      <button class="link" onClick={() => choose("History")}>History</button>
-      <button class="link" onClick={() => choose("New chat")}>+ New</button>
-      {mode && <Picker app={app} project={project} mode={mode} close={() => choose(undefined)} />}
-    </div>
-  );
-}
 
 function usePicker({ app, project, mode }: Props) {
   const actions = app.sessions(project.id);
@@ -72,7 +60,8 @@ function usePicker({ app, project, mode }: Props) {
   return { agents, history, busy, failed, open, again, active };
 }
 
-function Picker(props: Props) {
+/** Load providers or history only when the corresponding project action is selected. */
+export function Picker(props: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [limit, more] = useState(PAGE);
   const [agent, pick] = useState<string>();
@@ -83,7 +72,7 @@ function Picker(props: Props) {
     el.showModal();
     return () => el.close();
   }, []);
-  const close = () => { active.current = false; dialog.current?.close(); props.close(); };
+  const close = () => { active.current = false; dialog.current?.close(); props.dismiss(); };
   return (
     <dialog class="session-picker" ref={dialog} aria-label={props.mode} onCancel={close}>
       <header><h2>{props.mode}</h2><button aria-label="Close" onClick={close}><Icon name="close" size={18} /></button></header>

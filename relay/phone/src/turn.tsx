@@ -160,7 +160,8 @@ export function TurnView({ turn }: { turn: Turn }) {
 }
 
 function TurnBody({ turn }: { turn: Turn }) {
-  const stopped = turn.closed === "interrupted" || turn.closed === "stopped";
+  const failed = turn.closed === "failed";
+  const stopped = failed || turn.closed === "interrupted" || turn.closed === "stopped";
   return (
     <article class="turn">
       {turn.prompt && <Prompt text={turn.prompt} />}
@@ -169,7 +170,7 @@ function TurnBody({ turn }: { turn: Turn }) {
       {turn.closed && (
         <p class={`turn-end${stopped ? " stopped" : ""}`}>
           <Icon name={stopped ? "stop" : "check"} size={12} />
-          {stopped ? "Stopped" : "Done"}{turn.ms ? ` · ${took(turn.ms)}` : ""}
+          {failed ? "Failed" : stopped ? "Stopped" : "Done"}{turn.ms ? ` · ${took(turn.ms)}` : ""}
         </p>
       )}
     </article>

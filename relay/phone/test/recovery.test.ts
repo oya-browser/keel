@@ -21,6 +21,7 @@ function fixture(storage?: Storage, deviceId = "phone", token = "fixture") {
   const reads: { path: string; signal: AbortSignal }[] = [];
   const lanes = [{ id: "main", agent: "codex", interface: "chat" }, { id: "other", agent: "agent-b", interface: "chat" }];
   let journal: ReadableStreamDefaultController<Uint8Array>;
+  const streams: ReadableStreamDefaultController<Uint8Array>[] = [];
   let events: ReadableStreamDefaultController<Uint8Array>;
   let uuid = 0;
   const desk = {
@@ -50,7 +51,7 @@ function fixture(storage?: Storage, deviceId = "phone", token = "fixture") {
       reads.push({ path, signal });
       if (desk.missing) return new Response("Gone", { status: 404 });
       if (desk.stallRead) return stalled(signal);
-      return new Response(new ReadableStream({ start(c) { journal = c; } }));
+      return new Response(new ReadableStream({ start(c) { journal = c; streams.push(c); } }));
     }
     if (path.endsWith("/events")) return new Response(new ReadableStream({ start(c) {
       events = c;
@@ -90,7 +91,7 @@ function fixture(storage?: Storage, deviceId = "phone", token = "fixture") {
     await caught(running);
   };
   const pending = () => events.enqueue(utf8("event: pending\ndata: {}\n\n"));
-  return { requests, drop: () => journal.error(new Error("offline")), desk, posts, lanes, reads, record, emit, caught, open, pending, state: () => app.store.get().open! };
+  return { requests, streams, drop: () => journal.error(new Error("offline")), desk, posts, lanes, reads, record, emit, caught, open, pending, state: () => app.store.get().open! };
 }
 
 test("an unlisted notification cannot construct a request while the project list is loading", async () => {
@@ -117,16 +118,17 @@ test("404 is actionable immediately and a manual retry refreshes the project", a
   expect(state().readState).toBe("live");
 });
 
-test("partial history is readable before catch-up and survives a timeout and resume", async () => {
+test("a replay stays hidden until catch-up but its partial progress survives a timeout and resume", async () => {
   const { reads, record, state, caught } = fixture();
   await app.refresh();
   app.open("p", "main");
   const turn = [{ op: "open", turn: "t1", prompt: "history" }];
   record(1, "turn", turn);
   await vi.advanceTimersByTimeAsync(20);
-  expect(state().view.conv.turns[0].prompt).toBe("history");
+  expect(state().view.conv.turns).toHaveLength(0);
   expect(state().view.loaded).toBe(false);
   await vi.advanceTimersByTimeAsync(9980);
+  expect(state().view.conv.turns[0].prompt).toBe("history");
   expect(state().readState).toBe("failed");
   expect(reads[0].signal.aborted).toBe(true);
   app.retry();
@@ -790,6 +792,7 @@ test("a restart between HTTP acceptance and the transcript restores a preview an
   app.close();
   const second = fixture(storage);
   await second.open(true);
+  expect(second.reads[0].path).not.toContain("recent=");
   expect(second.state().previews).toMatchObject([{ text: "keep visible", sending: false }]);
   second.record(1, "accepted", { id: first.posts[0].id });
   second.record(2, "turn", [{ op: "open", turn: "shown", prompt: "keep visible" }]);
@@ -861,6 +864,7 @@ test.each([502, 0])("a missing steering reply (%s) survives restart and idle wit
   app.close();
   const two = fixture(storage);
   await two.open();
+  expect(two.reads[0].path).not.toContain("recent=");
   const row = two.state().queued[0];
   expect(row).toMatchObject({ text: "lost", failed: true });
   app.retryQueued(row.id);
@@ -1136,4 +1140,94 @@ test("switching tabs cannot send a photo ahead of earlier typing", async () => {
   expect(app.pendingInput).toBeUndefined();
   expect(await app.send("", [photo])).toBe(true);
   expect(posts).toHaveLength(2);
+});
+
+test.each(["claude", "codex"])("%s opens once at the latest reply, resumes by sequence and never reuses a replaced session", async (agent) => {
+  const { lanes, reads, state, record, emit, caught, posts } = fixture();
+  Object.assign(lanes[0], { agent, known: true, session: "one" });
+  await app.refresh();
+  app.open("p", "main");
+  expect(reads[0].path).toContain("recent=30");
+  emit("page", { before: "975:0", session: "one" });
+  record(976, "accepted", { id: "live" });
+  record(977, "turn", [{ op: "open", turn: "end", prompt: "last" }]);
+  record(978, "request", { id: "verify", lane: "main" });
+  await vi.advanceTimersByTimeAsync(50);
+  expect(state().view.conv.turns).toHaveLength(0);
+  await caught(true);
+  expect(state().view).toMatchObject({ loaded: true, running: true, cursor: 978, cut: true, asked: [{ id: "verify" }] });
+  const last = state().view.conv.turns[0];
+  app.leave();
+  app.open("p", "main");
+  expect(state().view.conv.turns[0]).toBe(last);
+  expect(reads.at(-1)?.path).toContain("after=978");
+  expect(reads.at(-1)?.path).not.toContain("recent=");
+  record(979, "resolved", { id: "verify" });
+  await caught();
+  expect(state().view.asked).toEqual([]);
+  app.retry();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(reads.at(-1)?.path).toContain("after=979");
+  await caught();
+  app.leave();
+  Object.assign(lanes[0], { session: "two" });
+  await app.refresh();
+  app.open("p", "main");
+  expect(state().view.conv.turns).toHaveLength(0);
+  expect(reads.at(-1)?.path).toContain("after=0");
+  expect(posts).toHaveLength(0);
+});
+
+test("interrupted earlier history retries without replacing live approvals or losing a concurrent answer", async () => {
+  const { state, streams, reads, emit, record, caught, drop, posts } = fixture();
+  await app.refresh();
+  app.open("p", "main");
+  emit("page", { before: "2:0" });
+  const turn = [{ op: "open", turn: "latest", prompt: "continue" }];
+  record(3, "accepted", { id: "last" });
+  record(4, "turn", turn);
+  await caught(true);
+  const last = state().view.conv.turns[0];
+  app.earlier();
+  app.earlier();
+  expect(reads).toHaveLength(2);
+  expect(reads[1].path).toContain("before=2%3A0");
+  expect(state().view.paging).toBe("loading");
+  drop();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(state().view.paging).toBe("failed");
+  expect(state().view.conv.turns[0]).toBe(last);
+  app.earlier();
+  emit("page", {});
+  record(1, "turn", [{ op: "open", turn: "older", prompt: "continue" }]);
+  record(2, "idle");
+  streams[0].enqueue(utf8('event: record\ndata: {"seq":5,"event":"turn","data":[{"op":"text","turn":"latest","kind":"say","step":"s","append":"answer"}]}\n\n' +
+    'event: record\ndata: {"seq":6,"event":"request","data":{"id":"new"}}\n\n'));
+  await vi.advanceTimersByTimeAsync(20);
+  record(3, "accepted", { id: "last" });
+  record(4, "turn", turn);
+  await vi.advanceTimersByTimeAsync(20);
+  expect(state().view).toMatchObject({ cursor: 6, cut: false, asked: [{ id: "new" }], running: true });
+  expect(state().view.conv.turns.map((t) => t.prompt)).toEqual(["continue", "continue"]);
+  expect(state().view.conv.turns[1].id).toBe(last.id);
+  expect(JSON.stringify(state().view.conv.turns[1])).toContain("answer");
+  expect(posts).toHaveLength(0);
+  expect(reads[0].signal.aborted).toBe(false);
+});
+
+test("a direct terminal visit defers the hidden reader while approvals and the PTY stay available", async () => {
+  const { lanes, reads, requests } = fixture();
+  Object.assign(lanes[0], { interface: "terminal", session: "active", follows: true });
+  await app.refresh();
+  app.open("p", "main", true);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(reads).toHaveLength(0);
+  expect(requests.some((r) => r.endsWith("/events"))).toBe(true);
+  app.startHistory?.();
+  app.startHistory?.();
+  expect(reads).toHaveLength(1);
+  expect(reads[0].path).toContain("reader=1");
+  app.leave();
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(reads).toHaveLength(1);
 });
