@@ -36,6 +36,12 @@ function draw(turn: Turn) {
 }
 
 const start = { op: "open", turn: "t", prompt: "Inspect" };
+
+test("a failed turn does not end with a successful Done footer", () => {
+  const [turn] = applyFrames({ turns: [] }, [start, { op: "close", turn: "t", reason: "failed" }]).turns;
+  expect(draw(turn).text).toContain("Failed");
+  expect(draw(turn).text).not.toContain("Done");
+});
 const call = (id: string, tool = "Bash", parent?: string) => ({ op: "call", turn: "t", id, tool, parent, subject: id });
 const ok = (id: string) => ({ op: "result", turn: "t", id, state: "ok" });
 

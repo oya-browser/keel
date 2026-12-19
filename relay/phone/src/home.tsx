@@ -2,7 +2,7 @@
 // lists under a large title, each row a status tile, the lane's name and what it is doing.
 import type { ComponentChildren } from "preact";
 import { useState } from "preact/hooks";
-import { SessionActions } from "./session-picker";
+import { SessionActions } from "./session-actions";
 import { laneLink } from "./sessions";
 import { ago } from "./ago";
 import { closedBecause, laneState, readOnly, type Controller, type LaneInfo, type Project, type State } from "./controller";

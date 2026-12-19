@@ -11,11 +11,13 @@ import { HOME_POLL_MS, type Controller, type State } from "./controller";
 import { HomeScreen } from "./home";
 import { LaneScreen } from "./lane";
 import { looksLikeLink, type Pairing, type Start } from "./link";
-import { PairScreen } from "./pair";
+import { deferred } from "./deferred";
 import { useStore } from "./store";
 import { STILL_TRYING, STILL_TRYING_MS, STOPPED } from "./words";
 
 const LANE = /^#(?:terminal|lane)\/([^/]+)\/(.+)$/;
+
+const PairScreen = deferred("pairing", () => import("./pair").then((m) => m.PairScreen));
 
 /** What the phone calls itself in Settings › Devices on the computer. */
 export function deviceName(): string {

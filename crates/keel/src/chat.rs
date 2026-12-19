@@ -26,6 +26,8 @@ use std::{
 use tokio_stream::wrappers::ReceiverStream;
 
 type Error = (StatusCode, String);
+mod preview;
+mod recent;
 type Journal = Arc<Mutex<History>>;
 /// Weak, so a lane nobody is running or watching gives its journal back. Every events stream
 /// and every running turn holds the `Arc`; the journal on disk is the copy that lasts.
@@ -688,15 +690,19 @@ pub struct Listen {
     session: Option<String>,
     provider: Option<String>,
     wt: Option<String>,
+    recent: Option<usize>,
+    before: Option<String>,
 }
 
+/// Phones can start with a page of complete recent turns. Desktop clients and existing
+/// cursors continue to receive the original, unmodified sequence of records.
 pub async fn events(
     State(state): State<Arc<AppState>>,
     Query(q): Query<Listen>,
 ) -> Result<axum::response::Response, Error> {
-    let h = tokio::task::spawn_blocking(move || {
+    let (h, page) = tokio::task::spawn_blocking(move || {
         let h = history(&state, &q.lane)?;
-        if q.session.is_some() {
+        if q.session.is_some() && q.before.is_none() {
             let query = serde_json::from_value::<ChatQuery>(
                 json!({"prompt":"", "session": q.session, "provider":q.provider, "wt":q.wt}),
             )
@@ -709,7 +715,8 @@ pub async fn events(
                 tracing::debug!("chat events: transcript not read: {e}");
             }
         }
-        Ok::<_, Error>(h)
+        let page = recent::read(&h.locked().records, q.after, q.recent, q.before.as_deref())?;
+        Ok::<_, Error>((h, page))
     })
     .await
     .map_err(internal)??;
@@ -717,6 +724,34 @@ pub async fn events(
     tokio::spawn(async move {
         let mut after = q.after;
         let mut first = true;
+        let end = page.as_ref().and_then(|p| p.end);
+        if let Some(page) = page {
+            let header = json!({"before": page.before, "session": page.session, "context":page.context, "details":page.details});
+            if tx
+                .send(Ok(Event::default()
+                    .event("page")
+                    .json_data(header)
+                    .expect("page")))
+                .await
+                .is_err()
+            {
+                return;
+            }
+            after = page.start;
+            for record in page.initial {
+                after = record.seq;
+                if tx
+                    .send(Ok(Event::default()
+                        .event("record")
+                        .json_data(record)
+                        .expect("record")))
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        }
         loop {
             // The journal's mutex is held across transcript reads and file writes by blocking
             // threads, so taking it here would park an executor thread behind them.
@@ -729,7 +764,7 @@ pub async fn events(
                         h.records
                             .iter()
                             .skip(cursor)
-                            .take(128)
+                            .take(end.unwrap_or(usize::MAX).saturating_sub(cursor).min(128))
                             .cloned()
                             .collect::<Vec<_>>(),
                         h.running,
@@ -767,6 +802,9 @@ pub async fn events(
                 {
                     return;
                 }
+            }
+            if end.is_some() {
+                return;
             }
             tokio::select! { _ = tx.closed() => return, _ = tokio::time::sleep(std::time::Duration::from_millis(32)) => {} }
         }

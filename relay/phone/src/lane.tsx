@@ -6,7 +6,6 @@ import { inspectActivity } from "../../../desktop/src/chat-follow";
 import { Card } from "./cards";
 import { Pictures, type Picture } from "./pictures";
 import { canSteer } from "./steer";
-import { shrink } from "./attach";
 import { deferred } from "./deferred";
 import { emptyChat, laneState, readOnly, typed, waiting, type Controller, type LaneInfo, type Open, type State } from "./controller";
 import { STATE_WORD } from "./home";
@@ -18,11 +17,10 @@ import { hush, unlock } from "./speak";
 import { Waiting } from "./waiting";
 import { awaitingChecks } from "./previews";
 import { hasNewActivity, type LaneView } from "./fold";
+import { RECENT_TURNS } from "./lane-read";
 
 const Changes = deferred("Changes", () => import("./changes").then((m) => m.Changes));
 
-/** Turns drawn at first; the rest are behind "Show earlier". */
-const RECENT_TURNS = 30;
 /** How close to the bottom still counts as being at the bottom, in pixels. */
 const NEAR_BOTTOM = 80;
 /** What a developer says to an agent most often, offered above an empty field. */
@@ -113,6 +111,7 @@ function Composer({ open, app, online, chat, seed, check, lane }: { lane?: LaneI
     setAdding(true);
     setRefused("");
     try {
+      const { shrink } = await import("./attach");
       const bytes = await shrink(file);
       if (!box.current || app.store.get().open?.scope !== open.scope) return;
       const kept = await app.attach(bytes, "photo.jpg");
@@ -224,20 +223,29 @@ function useFollow(view: LaneView, tab: Tab, limit: number, cards: number) {
     const el = scroller.current;
     if (el && !el.hidden) el.scrollTop = el.scrollHeight;
   };
-  // How far from the end the person was when they asked for earlier turns: kept, so what they
-  // were reading stays under their thumb while older turns arrive above it.
-  const held = useRef<number | undefined>(undefined);
-  const hold = () => scroller.current && (held.current = scroller.current.scrollHeight - scroller.current.scrollTop);
+  // Anchor to the first visible message, independent of any reply growing below it.
+  const held = useRef<{ node: Element; top: number; fromEnd: number } | undefined>(undefined);
+  const hold = () => {
+    const el = scroller.current;
+    if (!el) return;
+    const top = el.getBoundingClientRect().top;
+    const turns = Array.from(el.querySelectorAll(".turn"));
+    const i = turns.findIndex((turn) => turn.getBoundingClientRect().bottom > top);
+    if (i >= 0) held.current = { node: turns[i], top: turns[i].getBoundingClientRect().top - top, fromEnd: turns.length - i };
+  };
   // Before paint, so a lane opens at its end rather than being seen scrolling there.
   useLayoutEffect(() => {
     const el = scroller.current;
     if (!el || el.hidden) return;
     const activity = hasNewActivity(visible.current, view);
     visible.current = view;
-    if (held.current !== undefined) {
-      el.scrollTop = el.scrollHeight - held.current;
-      // Let go once the older turns have arrived (the list grew past where it was held).
-      if (el.scrollHeight - held.current > 1) held.current = undefined;
+    if (held.current) {
+      if (view.paging === "loading") return;
+      const { node, top, fromEnd } = held.current;
+      const anchor = el.contains(node) ? node : el.querySelector(`.turn:nth-last-child(${fromEnd})`);
+      if (anchor) el.scrollTop += anchor.getBoundingClientRect().top - el.getBoundingClientRect().top - top;
+      held.current = undefined;
+      atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < NEAR_BOTTOM;
     } else if (atBottom.current) pin();
     else if (activity) setBehind(true);
   }, [view, tab, limit, cards]);
@@ -251,6 +259,7 @@ function useFollow(view: LaneView, tab: Tab, limit: number, cards: number) {
   const scrolled = () => {
     const el = scroller.current;
     if (!el || el.hidden) return;
+    if (held.current) hold();
     atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < NEAR_BOTTOM;
     if (atBottom.current) setBehind(false);
   };
@@ -359,11 +368,20 @@ export function LaneScreen({ state, app, stopped }: { state: State; app: Control
   const [limit, setLimit] = useState(RECENT_TURNS);
   const info = state.projects?.find((p) => p.id === open.project)?.lanes.find((l) => l.id === open.lane);
   const turns = open.view.conv.turns;
-  const shown = turns.slice(-limit);
   const cards = waiting(open);
   const [selected, show] = useState<Tab>(open.terminal ? "terminal" : "chat");
   const available = !!info && open.readState !== "unavailable";
   const tab = !available || (selected === "terminal" && !typed(info)) || (selected === "browser" && !info.browser) ? "chat" : selected;
+  const visited = useRef(false);
+  if (tab === "chat") visited.current = true;
+  useEffect(() => { if (tab === "chat") app.startHistory?.(); }, [tab]);
+  const shown = visited.current ? turns.slice(-limit) : [];
+  const paging = open.view.paging;
+  const earlier = () => {
+    hold();
+    if (!paging) setLimit(limit + RECENT_TURNS);
+    if (paging || turns.length <= limit) app.earlier();
+  };
   const { scroller, scrolled, behind, toBottom, hold, inspect } = useFollow(open.view, tab, limit, cards.length);
   const now = laneState(undefined, undefined, open);
   const terminal = !!info && typed(info);
@@ -431,8 +449,10 @@ export function LaneScreen({ state, app, stopped }: { state: State; app: Control
       {tab === "changes" && info && <Changes app={app} lane={info} counted={setChanged} onBack={(close) => (inner.current = close)} />}
       <div class="turns" ref={scroller} onScroll={scrolled} onClickCapture={inspect} hidden={tab !== "chat"}>
         {online && emptyChat(open) && <p class="dim pad">{watched ? "Nothing here yet. Start it on the computer." : "Nothing here yet. Send a message to start."}</p>}
-        {turns.length > limit && <button class="link" onClick={() => (hold(), setLimit(limit + RECENT_TURNS))}>Show earlier</button>}
-        {online && open.view.cut && turns.length <= limit && <button class="link" onClick={() => (hold(), setLimit(limit + RECENT_TURNS), app.earlier())}>Show earlier</button>}
+        {(turns.length > limit || open.view.cut) && <button class="link" aria-live="polite"
+          disabled={paging === "loading" || (!online && turns.length <= limit)} onClick={earlier}>
+          {paging === "loading" ? "Loading earlier messages…" : paging ? "Retry" : open.view.details && turns.length <= limit ? "Load full details" : "Show earlier"}
+        </button>}
         {shown.map((turn) => <TurnView key={turn.id} turn={turn} />)}
       </div>
       {tab === "chat" && !away && <Reading open={open} retry={app.retry} />}

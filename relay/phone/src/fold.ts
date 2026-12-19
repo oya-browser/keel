@@ -43,6 +43,12 @@ export interface LaneView {
   observed?: boolean;
   /** The lane's start was left out of what was read: there is more to ask for. */
   cut?: boolean;
+  /** Opaque journal boundary. Only an explicit request can expand the current window. */
+  before?: string;
+  /** Compact metadata for transcript matches outside the rendered window. */
+  context?: Conversation["turns"];
+  details?: boolean;
+  paging?: "loading" | "failed";
 }
 
 export const EMPTY: LaneView = { conv: { turns: [] }, cursor: 0, running: false, loaded: false, asked: [] };
@@ -89,17 +95,30 @@ const RECORDS: { [event: string]: Apply | undefined } = {
 
 /** Fold one event from `/api/chat/events` into the lane. */
 export function fold(view: LaneView, event: ServerEvent): LaneView {
+  if (event.event === "page") {
+    const { before, session, context, details } = JSON.parse(event.data);
+    const prior = context?.length ? context.reduce(entry, EMPTY).conv.turns : undefined;
+    return { ...view, context: prior, details, cut: !!before, before: before ?? undefined, session: session ?? view.session };
+  }
   if (event.event === "caught-up") {
     const running = !!(JSON.parse(event.data) as { running?: boolean }).running;
     return { ...view, loaded: true, running };
   }
   if (event.event !== "record") return view;
-  const record = JSON.parse(event.data) as Entry;
+  return entry(view, JSON.parse(event.data));
+}
+
+function entry(view: LaneView, record: Entry): LaneView {
   if (record.seq <= view.cursor) return view;
   // A journal read from its start replaces whatever was drawn.
-  const base = view.cursor === 0 ? { ...view, conv: EMPTY.conv } : view;
+  let base = view.cursor === 0 ? { ...view, conv: EMPTY.conv } : view;
+  const prior = record.event === "snapshot" || record.event === "append" ? view.context : undefined;
+  if (prior) base = { ...base, context: undefined, conv: { ...base.conv, turns: prior.concat(base.conv.turns) } };
   const apply = RECORDS[record.event];
-  return { ...base, steered: undefined, ...apply?.(base, record.data as never), cursor: record.seq };
+  const result = { ...base, steered: undefined, ...apply?.(base, record.data as never), cursor: record.seq };
+  // The reducer reuses unmatched objects. Only matched turns can inherit previous metadata.
+  if (prior) result.conv.turns = result.conv.turns.filter((t) => !prior.includes(t));
+  return result;
 }
 
 const lastOpen = (conv: Conversation) => {

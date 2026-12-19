@@ -58,7 +58,7 @@ export function terminalStream(app: Pick<Controller, "watch" | "term" | "store" 
   }
 
   async function post(act: { raw: string } | { key: string }) {
-    if (!writable()) return false;
+    if (awaitingOutput || !writable()) return false;
     const sent = outstanding = app.term(act);
     try { return await sent; }
     finally { if (outstanding === sent) outstanding = undefined; }
@@ -68,6 +68,7 @@ export function terminalStream(app: Pick<Controller, "watch" | "term" | "store" 
     generation++;
     missing = restoring = false;
     clearTimeout(timer);
+    timer = undefined;
     if (input?.sending) screen.status?.("Input unconfirmed. Check the terminal.");
     input?.close();
     input = undefined;
@@ -99,16 +100,34 @@ export function terminalStream(app: Pick<Controller, "watch" | "term" | "store" 
     }
     let established: number | undefined;
     const decoder = new TextDecoder();
+    let replay: string | undefined;
+    let needsOutput = pending === true;
+    let grid: { cols: number; rows: number; replay?: boolean } | undefined;
+    let revision = 0;
     // A newly spawned CLI can fail after allocating its grid. Wait for output from this
     // watch to reach the emulator before accepting a single key, even after a reconnect.
-    if (awaitingOutput) timer = setTimeout(() => lost("No terminal output yet. Reconnect to check again."), REQUEST_MS);
-    const painted = () => {
-      if (id !== generation || !current() || !awaitingOutput || !input || recovery() !== true) return;
+    const wait = () => {
+      awaitingOutput = true;
+      // A busy PTY can wrap faster than a slow watch drains. Repeated resets must not
+      // postpone the point at which the person can reconnect.
+      timer ??= setTimeout(() => lost("No terminal output yet. Reconnect to check again."), REQUEST_MS);
+    };
+    if (awaitingOutput) wait();
+    const painted = (version: number) => {
+      if (id !== generation || version !== revision || !current() || !awaitingOutput || !input ||
+          recovery() !== (needsOutput ? true : undefined)) return;
       clearTimeout(timer);
+      timer = undefined;
       awaitingOutput = false;
+      needsOutput = false;
       guard();
       screen.ready?.(true);
       screen.state("live");
+    };
+    const output = (text: string) => {
+      const version = revision;
+      if (awaitingOutput && text && input) screen.output(text, () => painted(version));
+      else screen.output(text);
     };
     const each = (event: ServerEvent) => {
       if (id !== generation) return;
@@ -120,22 +139,43 @@ export function terminalStream(app: Pick<Controller, "watch" | "term" | "store" 
         return screen.state("ended");
       }
       if (event.event === "size") {
-        const size = JSON.parse(event.data) as { cols: number; rows: number };
+        grid = JSON.parse(event.data) as NonNullable<typeof grid>;
         if (!input) {
-          screen.reset();
+          if (grid.replay) { replay = ""; wait(); }
+          else screen.reset();
           input = terminalInput(post, lost, screen.status, screen.ready);
           screen.ready?.(!awaitingOutput);
           established = Date.now();
         }
-        screen.size(size.cols, size.rows, awaitingOutput);
+        if (replay === undefined) screen.size(grid.cols, grid.rows, awaitingOutput);
         if (!awaitingOutput) screen.state("live");
       } else if (event.event === "reset") {
+        revision++;
+        if (JSON.parse(event.data).replay) {
+          screen.state("opening");
+          screen.ready?.(false);
+          // A delayed Enter must not submit into a replacement grid. Retire this writer,
+          // report its unsent tail and wait for any in-flight request on a new watch.
+          if (input?.sending || outstanding || app.pendingInput) return start();
+          input?.close();
+          input = terminalInput(post, lost, screen.status, screen.ready);
+          replay = "";
+          wait();
+        }
         decoder.decode();
+        if (replay === undefined) screen.reset();
+      } else if (event.event === "caught-up" && replay !== undefined) {
+        const text = replay;
+        replay = undefined;
+        // Leave the verified grid readable during reconnect until we can replace it.
         screen.reset();
+        if (grid) screen.size(grid.cols, grid.rows, !!text || needsOutput);
+        if (text) output(plain(text));
+        else if (!needsOutput && grid) painted(revision);
       } else if (event.event === "out") {
-        const text = plain(decoder.decode(bytes(event.data), { stream: true }));
-        if (awaitingOutput && text && input) screen.output(text, painted);
-        else screen.output(text);
+        const text = decoder.decode(bytes(event.data), { stream: true });
+        if (replay !== undefined) replay += text;
+        else output(plain(text));
       }
     };
     stop = app.watch(`/api/term/watch?lane=${encodeURIComponent(lane)}`, each, (why, retryable, status) => {

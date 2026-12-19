@@ -112,3 +112,25 @@ test("the page names no agent", () => {
     expect(code, file).not.toMatch(/claude|codex|antigravity|\bagy\b|opencode/i);
   }
 });
+
+test.each(["failed", "stopped", "interrupted"])("overlapping recent transcript retains the %s ending and checks from full replay", (reason) => {
+  const live = [
+    record(1, "turn", [{ op: "open", turn: null, prompt: "continue" }, { op: "text", turn: null, step: "old", kind: "say", append: "" },
+      { op: "failure", turn: null, message: "error" }, { op: "close", turn: null, reason }]),
+    record(2, "fact", { turn: "local", kind: "turn.gate", status: "failed" }),
+    record(3, "idle", null),
+  ];
+  const snapshot = record(4, "snapshot", { frames: [
+    { op: "open", turn: "provider", prompt: "continue" },
+    { op: "text", turn: "provider", step: "s", kind: "say", append: "answer" },
+    { op: "close", turn: "provider", reason: "done" },
+  ] });
+  const page = { event: "page", data: JSON.stringify({ before: "3:0", context: live.map(({ data }) => JSON.parse(data)) }) };
+  const full = all([...live, snapshot]);
+  const recent = all([page, snapshot]);
+  expect(recent.conv.turns).toHaveLength(1);
+  expect(recent.conv.turns[0]).toEqual({ ...full.conv.turns[0], id: expect.any(String) });
+  expect(recent.conv.turns[0]).toMatchObject({ closed: reason, gate: { status: "failed" } });
+  expect(recent.asked).toEqual([]);
+  expect(recent.context).toBeUndefined();
+});
