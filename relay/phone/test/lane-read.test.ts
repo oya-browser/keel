@@ -139,3 +139,16 @@ test("a closed lane cannot read a buffered answer", async () => {
   await vi.runAllTimersAsync();
   expect(heard).toEqual([]);
 });
+
+test.each([false, true])("history recovers startup suggestions without replacing newer capabilities (live %s)", async (live) => {
+  const capabilities = (seq: number, name: string) => journal(seq, { commands: [{ name }] }, "capabilities");
+  const recent = [journal(3, frames("Recent")), ...(live ? [capabilities(4, "new")] : []), ready];
+  const { reader } = lane("codex", false, [event("page", { before: "prev" }), ...recent],
+    [capabilities(1, "first"), journal(2, frames("Earlier")), ...recent]);
+  await vi.runAllTimersAsync();
+  reader.earlier();
+  await vi.runAllTimersAsync();
+  expect(reader.current.conv.turns).toHaveLength(2);
+  expect(reader.current.capabilities?.commands).toEqual([live ? "/new" : "/first"]);
+  reader.close();
+});

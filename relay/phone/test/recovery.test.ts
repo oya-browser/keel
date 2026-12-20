@@ -91,7 +91,8 @@ function fixture(storage?: Storage, deviceId = "phone", token = "fixture") {
     await caught(running);
   };
   const pending = () => events.enqueue(utf8("event: pending\ndata: {}\n\n"));
-  return { requests, streams, drop: () => journal.error(new Error("offline")), desk, posts, lanes, reads, record, emit, caught, open, pending, state: () => app.store.get().open! };
+  const projectEvent = (event: string, wt?: string) => events.enqueue(utf8(`event: ${event}\ndata: ${JSON.stringify({ wt })}\n\n`));
+  return { requests, streams, projectEvent, drop: () => journal.error(new Error("offline")), desk, posts, lanes, reads, record, emit, caught, open, pending, state: () => app.store.get().open! };
 }
 
 test("an unlisted notification cannot construct a request while the project list is loading", async () => {
@@ -1230,4 +1231,87 @@ test("a direct terminal visit defers the hidden reader while approvals and the P
   app.leave();
   await vi.advanceTimersByTimeAsync(2000);
   expect(reads).toHaveLength(1);
+});
+
+test("a queued choice survives a restart, uses the new session once, then retries the identical request", async () => {
+  const storage = new PhoneStorage();
+  const first = fixture(storage);
+  await first.open(true);
+  const options = { model: "custom", effort: "high" as const };
+  expect(app.queue("review", [], options)).toBe(true);
+  options.model = "edited";
+  expect(first.state().queued[0].options?.model).toBe("custom");
+  expect(first.posts).toEqual([]);
+  const stored = [...storage.values.entries()].find(([key]) => key.includes("outbox"))![1];
+  expect(JSON.parse(stored).queued[0]).toMatchObject({ failed: true, pendingOptions: true });
+  app.close();
+  const second = fixture(storage);
+  Object.assign(second.lanes[0], { model: "default", known: true, session: "latest" });
+  second.desk.stallSend = true;
+  await second.open();
+  expect(second.posts).toMatchObject([{ session: "latest", model: "custom", effort: "high" }]);
+  app.close();
+  const third = fixture(storage);
+  Object.assign(third.lanes[0], { model: "new", effort: "low", known: true, session: "latest" });
+  await third.open();
+  expect(third.posts).toEqual([]);
+  app.retryQueued(third.state().queued[0].id);
+  expect(third.posts).toEqual(second.posts);
+});
+
+test("an unsupported effort or full storage never silently substitutes a default send", async () => {
+  const storage = new PhoneStorage();
+  const { open, posts, state } = fixture(storage);
+  await open();
+  expect(app.queue("review", [], { effort: "max" })).toBe(false);
+  storage.full = true;
+  expect(app.queue("review", [], { model: "custom" })).toBe(false);
+  expect(state().queued).toEqual([]);
+  expect(posts).toEqual([]);
+});
+
+test("a queued choice cannot automatically cross a checkout or retry with incompatible effort", async () => {
+  const storage = new PhoneStorage();
+  const first = fixture(storage);
+  first.lanes[0].agent = "agent-b";
+  await first.open(true);
+  expect(app.queue("review", [], { effort: "max" })).toBe(true);
+  app.close();
+  const second = fixture(storage);
+  Object.assign(second.lanes[0], { wt: "next" });
+  await second.open();
+  const [row] = second.state().queued;
+  expect(row).toMatchObject({ changed: true, failed: true });
+  app.retryQueued(row.id);
+  expect(second.posts).toEqual([]);
+  expect(second.state().failed).toContain("options");
+});
+
+test("checkout updates and missed changes invalidate cached paths, unrelated checkouts do not", async () => {
+  const { open, projectEvent, state } = fixture();
+  await open();
+  const revision = state().treeRevision!;
+  projectEvent("tree.changed", "other");
+  await vi.advanceTimersByTimeAsync(20);
+  expect(state().treeRevision).toBe(revision);
+  projectEvent("tree.changed");
+  projectEvent("lagged");
+  projectEvent("connected");
+  await vi.advanceTimersByTimeAsync(20);
+  expect(state().treeRevision).toBe(revision + 3);
+});
+
+test("the queue holds an effort whose required model disappeared before the first POST", async () => {
+  const storage = new PhoneStorage();
+  const first = fixture(storage);
+  Object.assign(first.lanes[0], { agent: "antigravity", model: "chosen" });
+  await first.open(true);
+  expect(app.queue("review", [], { effort: "max" })).toBe(true);
+  app.close();
+  const second = fixture(storage);
+  second.lanes[0].agent = "antigravity";
+  await second.open();
+  expect(second.posts).toEqual([]);
+  expect(second.state().queued[0]).toMatchObject({ failed: true });
+  expect(second.state().failed).toContain("options");
 });

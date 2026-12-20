@@ -1,6 +1,7 @@
 // What the page does: pair, stay connected, list projects and lanes, follow one lane, and send
 // what the person types or answers. The screens draw the store and call these; nothing here
 // touches the document, so all of it runs under test with a pretend computer.
+import { treeChanged, validOptions, type ChatOptions } from "./chat-options";
 import { api, REQUEST_MS, Refused, TERMINAL_REFUSALS, type Api } from "./api";
 import { Connection, type Begun, type Status, type Transport } from "./connection";
 import { Direct } from "./direct";
@@ -97,6 +98,7 @@ export interface Open {
   terminal?: boolean;
   readState: ReadState;
   view: LaneView;
+  treeRevision?: number;
   confirmed?: Draft;
   canQueue?: boolean;
   canRetry?: boolean;
@@ -130,6 +132,7 @@ export interface Queued {
   failed?: boolean;
   changed?: true;
   attempt?: Attempt;
+  options?: ChatOptions;
   steerAfter?: number;
 }
 
@@ -226,7 +229,7 @@ export interface Controller {
   store: Store<State>;
   drafts: Drafts;
   /** A distinct action to save text offline. It cannot carry a terminal command or an approval. */
-  queue(text: string, attachments?: Attached[]): boolean;
+  queue(text: string, attachments?: Attached[], options?: ChatOptions): boolean;
   /** A distinct action for live plain text. Never route an uncertain steer through Chat send. */
   steer(text: string): Promise<SteerResult>;
   retry(): void;
@@ -263,7 +266,7 @@ export interface Controller {
   /** Release deferred transcript work after the live terminal is visible. */
   startHistory?(): void;
   /** Read something of the open lane's project: `path` is the project's own API path. */
-  read<T>(path: string): Promise<T>;
+  read<T>(path: string, signal?: AbortSignal): Promise<T>;
   /** Follow a stream of the open lane's project until the returned function is called. `ended`
    *  says the stream closed for good (the computer refused it, or it finished). */
   watch(path: string, each: (event: { event: string; data: string }) => void, ended: (why?: string, retryable?: boolean, status?: number) => void): () => void;
@@ -637,6 +640,7 @@ export function start(pairing: Pairing | "bad" | undefined, seams: Seams): Contr
     events = follow(calls, {
       path: () => `${base}/events`,
       each(event) {
+        if (!readOnly(initial) && treeChanged(event, initial.wt)) lane((o) => ({ treeRevision: (o.treeRevision ?? 0) + 1 }));
         if (["pending", "connected", "lagged"].includes(event.event)) void cards(id, base, open.lane);
         if (event.event.startsWith("terminal.attention")) {
           const asked = asking(event, open.lane);
@@ -755,7 +759,7 @@ export function start(pairing: Pairing | "bad" | undefined, seams: Seams): Contr
     lane({ sending: box.sending, queued: box.queued, previews: box.previews.rows, failed: box.failed, storageFailed: box.storageFailed });
   }
 
-  function queue(text: string, attachments: Attached[] = []) {
+  function queue(text: string, attachments: Attached[] = [], options?: ChatOptions) {
     const open = store.get().open;
     const l = info();
     const online = store.get().status.kind === "online" && open?.readState === "live";
@@ -765,7 +769,8 @@ export function start(pairing: Pairing | "bad" | undefined, seams: Seams): Contr
     const box = boxes.get(open.scope)!;
     if (attachments.length && !verifiedPhotos()) return false;
     if (!online) holdQueue();
-    const saved = box.enqueue({ id: nextId(), text, attachments });
+    if (options && !validOptions(options, l.agent, l.model)) return false;
+    const saved = box.enqueue({ id: nextId(), text, attachments, options: options && { ...options } });
     publish();
     if (saved && !queueReady && store.get().status.kind === "online") void refresh();
     if (saved && online) drain();
@@ -886,7 +891,14 @@ export function start(pairing: Pairing | "bad" | undefined, seams: Seams): Contr
     const l = info();
     if (!open || !l || readOnly(l) || open.sending || !queueReady || open.readState !== "live" ||
       store.get().status.kind !== "online" || reading !== target(l)) return;
-    boxes.get(open.scope)!.retry(id, nextId);
+    const box = boxes.get(open.scope)!;
+    const head = box.queued[0];
+    const model = head?.attempt && !head.changed ? head.attempt.model : l.model;
+    if (head?.options && !validOptions(head.options, l.agent, model)) {
+      lane({ failed: "These options don’t match the current agent. Remove the message and choose new options." });
+      return;
+    }
+    box.retry(id, nextId);
     publish();
     drain();
   }
@@ -991,9 +1003,9 @@ export function start(pairing: Pairing | "bad" | undefined, seams: Seams): Contr
     retryQueued,
     earlier: () => journal?.earlier(),
     startHistory: () => journal?.start(),
-    read<T>(path: string) {
+    read<T>(path: string, signal?: AbortSignal) {
       const open = store.get().open;
-      return open && info() ? calls.get<T>(`/p/${open.project}${path}`) : Promise.reject(new Error("No lane is open."));
+      return open && info() ? calls.get<T>(`/p/${open.project}${path}`, signal) : Promise.reject(new Error("No lane is open."));
     },
     watch(path, each, ended) {
       const open = store.get().open;

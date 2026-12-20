@@ -5,6 +5,8 @@ All notable changes to Keel are recorded here. Format follows Keep a Changelog.
 ## [Unreleased]
 
 ### Changed
+- Brought desktop Chat’s layout, reasoning disclosures, check results and jump to latest to the phone. Copy replies and code, reuse prompts or draft a fix from reported problems.
+- Added next-message model and effort choices, @ file suggestions and / commands to phone Chat. Queued messages keep their choices across restarts.
 - Fixed Read replies aloud missing quick replies on the phone. Use the speaker in Chat or Terminal to replay the latest answer, stop playback or retry if audio couldn’t start.
 - Kept page load timeouts visible in the Browser tab and available to agents while excluding them from desktop error reports. Fixed installation progress showing as an error after a timeout.
 - Long sessions on the phone now open at the latest messages or current terminal screen. Use Show earlier to load more history without losing your place.

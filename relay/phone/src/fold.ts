@@ -3,7 +3,8 @@
 // The same fold the desktop window does (`desktop/src/store.ts`, `listen`), with the same
 // reducer, so a turn reads the same on both screens. Nothing here knows which agent the lane
 // drives: the journal is `turn` ops and facts for every one of them.
-import { appendTranscript, applyFact, applyFrames, interrupt, restoreTranscript, type Conversation, type Fact, type Frame } from "../../../desktop/src/reduce";
+import { appendTranscript, applyFact, applyFrames, chatIdle, interrupt, restoreTranscript, type Conversation, type Fact, type Frame } from "../../../desktop/src/reduce";
+import { capabilities } from "./chat-options";
 import type { ServerEvent } from "./sse";
 
 /** A card waiting for the person: a permission, a question, or something only the computer can answer. */
@@ -22,6 +23,7 @@ export interface Pending {
 
 export interface LaneView {
   conv: Conversation;
+  capabilities?: ReturnType<typeof capabilities>;
   /** The last journal record folded; a reconnect resumes after it. */
   cursor: number;
   /** Keep the latest receipt even if the turn ended in the same paint. */
@@ -73,6 +75,7 @@ type Apply = (view: LaneView, data: never) => Partial<LaneView>;
 
 /** What each kind of journal record does to the lane. */
 const RECORDS: { [event: string]: Apply | undefined } = {
+  capabilities: (_view, data) => ({ capabilities: capabilities(data) }),
   accepted: (_view, data: { id?: string }) => ({ accepted: data.id, running: true, error: undefined }),
   snapshot: (view, data: { frames: Frame[] }) => ({ conv: restoreTranscript(view.conv, data.frames) }),
   append: (view, data: { frames: Frame[] }) => ({
@@ -90,7 +93,7 @@ const RECORDS: { [event: string]: Apply | undefined } = {
   resolved: (view, done: { id: string }) => ({ asked: view.asked.filter((p) => p.id !== done.id) }),
   fatal: (_view, why: unknown) => ({ error: String(why) }),
   // Idle is the end of every way a turn can end: one the daemon could not close is closed here.
-  idle: (view) => ({ running: false, asked: [], conv: interrupt(view.conv) }),
+  idle: (view) => ({ running: false, asked: [], conv: chatIdle(view.conv) }),
 };
 
 /** Fold one event from `/api/chat/events` into the lane. */
@@ -103,12 +106,12 @@ export function fold(view: LaneView, event: ServerEvent): LaneView {
 export function foldJournal(view: LaneView, event: ServerEvent, onTurn?: (before: Conversation, after: Conversation) => void): LaneView {
   if (event.event === "page") {
     const { before, session, context, details } = JSON.parse(event.data);
-    const prior = context?.length ? context.reduce(entry, EMPTY).conv.turns : undefined;
-    return { ...view, context: prior, details, cut: !!before, before: before ?? undefined, session: session ?? view.session };
+    const prior: LaneView | undefined = context?.length ? context.reduce(entry, EMPTY) : undefined;
+    return { ...view, context: prior?.conv.turns, capabilities: view.capabilities ?? prior?.capabilities, details, cut: !!before, before: before ?? undefined, session: session ?? view.session };
   }
   if (event.event === "caught-up") {
-    const running = !!(JSON.parse(event.data) as { running?: boolean }).running;
-    return { ...view, loaded: true, running };
+    const { running } = JSON.parse(event.data);
+    return { ...view, loaded: true, running: !!running, conv: running === false ? chatIdle(view.conv) : view.conv };
   }
   if (event.event !== "record") return view;
   const record: Entry = JSON.parse(event.data);

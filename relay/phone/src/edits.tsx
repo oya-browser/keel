@@ -1,4 +1,5 @@
-// Load inline edit previews only for conversations that include a file change.
+// Keep recorded input and output alongside the inline edit preview.
+import { CodeHeader } from "./chat-copy";
 import type { ComponentChildren } from "preact";
 import { useMemo, useState } from "preact/hooks";
 import { editPreview, GLANCE_FILES, type FileEdit } from "../../../desktop/src/edit-preview";
@@ -28,7 +29,7 @@ function Recorded({ call, paths }: { call?: Call; paths?: string[] }) {
     {call?.reason && <p>{call.reason}</p>}
     {paths && <pre class="code">{paths.join("\n")}</pre>}
     {call?.input && <pre class="code">{JSON.stringify(call.input, null, 2)}</pre>}
-    {call?.output && <pre class="code">{call.output}</pre>}
+    {call?.output && <><CodeHeader label="Output" text={call.output} /><pre class="code">{call.output}</pre></>}
     {!!call?.cut && <p class="dim small">Output truncated by the agent stream ({call.cut} characters omitted).</p>}
   </div>;
 }

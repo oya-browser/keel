@@ -1,5 +1,6 @@
 // Only a paired phone owns these records. Terminal keystrokes, approvals and image bytes
 // never enter storage. An interrupted POST is restored as unconfirmed, never as unsent.
+import { validOptions } from "./chat-options";
 import { MAX_VISIBLE, type Receipt } from "./previews";
 import type { Attached, Queued } from "./controller";
 
@@ -71,9 +72,24 @@ function message(q: Queued, i: number) {
   if (q.failed !== undefined && typeof q.failed !== "boolean") return false;
   if (q.changed !== undefined && (q.changed !== true || !q.failed)) return false;
   if (!cursor(q.steerAfter) || (q.steerAfter !== undefined && (i !== 0 || q.attachments.length || q.attempt))) return false;
+  if (q.options !== undefined && (q.steerAfter !== undefined || !validOptions(q.options))) return false;
   const a = q.attempt;
   return a === undefined || (i === 0 && typeof a.provider === "string" &&
     [a.wt, a.session, a.model, a.effort].every((s) => s === undefined || typeof s === "string"));
+}
+
+// An older page ignores unknown options. Mark unsent choices as held on disk so it
+// cannot drain them automatically with defaults. Only this page knows how to release them.
+function stored(row: Queued) {
+  if (row.steerAfter !== undefined) return { ...row, failed: true };
+  return row.options && !row.attempt && !row.failed ? { ...row, failed: true, pendingOptions: true } : row;
+}
+
+function restored(row: Queued & { pendingOptions?: boolean }): Queued {
+  const { pendingOptions, ...next } = row;
+  if (next.attempt || next.steerAfter !== undefined) next.failed = true;
+  else if (pendingOptions === true && next.options && !next.changed) delete next.failed;
+  return next;
 }
 
 function decode(raw: string): Saved {
@@ -86,7 +102,7 @@ function decode(raw: string): Saved {
   if (receipts !== undefined && (!Array.isArray(receipts) || receipts.length > MAX_VISIBLE ||
       !receipts.every((r) => typeof r.id === "string" && ID.test(r.id) && typeof r.text === "string" && cursor(r.steerAfter) && !("terminal" in r)) ||
       new Set([...rows, ...receipts].map((r) => r.id)).size !== rows.length + receipts.length)) throw Error();
-  return { target: record.target, receipts, queued: rows.map((q) => q.attempt || q.steerAfter !== undefined ? { ...q, failed: true } : q) };
+  return { target: record.target, receipts, queued: rows.map(restored) };
 }
 
 /** One snapshot per lane. Compare the last read value so a stale tab cannot resurrect
@@ -118,7 +134,7 @@ export class LaneStorage {
     try {
       if (!this.storage || this.storage.getItem(this.key) !== this.previous) return false;
       // Older tabs only understand "failed" and would drain a pending steer as a new turn.
-      const queued = snapshot.queued.map((q) => q.steerAfter === undefined ? q : { ...q, failed: true });
+      const queued = snapshot.queued.map(stored);
       const raw = queued.length || snapshot.receipts?.length ? JSON.stringify({ version: VERSION, ...snapshot, queued }) : null;
       if (raw && (raw.length > MAX_CHARS || !snapshot.queued.every(message))) return false;
       if (raw) this.storage.setItem(this.key, raw);

@@ -23,7 +23,7 @@ import { acceptedReceipt, backToComposer, composerAfterSend, submissionBlock, ty
 import { requestChatFocus } from "./chat-focus";
 import { canDrain, canSteer, queuedMessage, savedQueue, stoppedDraft, type Outgoing } from "./chat-delivery";
 import { shownTool } from "./mcp-display";
-import { READ_RETRY_CEILING_MS, READ_RETRY_FIRST_MS, supportsSteering } from "./chat-constants";
+import { READ_RETRY_CEILING_MS, READ_RETRY_FIRST_MS, supportsSteering, type Effort } from "./chat-constants";
 import { carried } from "./branch-off";
 import { createReferenceActions } from "./reference-actions";
 import { createQuestionActions } from "./question-actions";
@@ -136,9 +136,7 @@ export interface Project {
 }
 
 export type ChatInterface = "chat" | "terminal";
-/** Effort levels both runtimes take; `max` is Claude's, and Codex runs it as `xhigh`. */
-export const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
-export type Effort = (typeof EFFORTS)[number];
+export { EFFORTS, type Effort } from "./chat-constants";
 export type Agent = "claude" | "codex" | "antigravity" | "opencode";
 export { AGENT_NAME } from "./agent-marks";
 import { AGENT_NAME } from "./agent-marks";

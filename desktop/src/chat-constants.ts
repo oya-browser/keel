@@ -16,3 +16,28 @@ export const CHAT_CLOCK_TICK_MS = 1000;
 /** Failed reads can miss the final event. Share the chat reconnect delay and cap across readers. */
 export const READ_RETRY_FIRST_MS = 1500;
 export const READ_RETRY_CEILING_MS = 30_000;
+
+/** Keep the names and wire values identical for the two Chat composers. */
+export const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
+export type Effort = (typeof EFFORTS)[number];
+export const EFFORT_LABEL: Record<Effort, string> = {
+  low: "Quick", medium: "Balanced", high: "Think hard", xhigh: "Think harder", max: "Think hardest",
+};
+
+/** Pass the resolved model (empty for default) to exclude efforts the runner would silently cap. */
+export function effortChoices(agent?: string, model?: string): Effort[] {
+  if (agent === "antigravity" && model === "") return ["low", "medium", "high"];
+  return EFFORTS.filter((level) => agent !== "codex" || level !== "max");
+}
+
+/** Mirror the two CLI runners’ model formats so a bad ID cannot silently select their default. */
+export function modelProblem(model: string, agent?: string): string | undefined {
+  if (!/^[a-z0-9][a-z0-9._:/@+[\]-]{0,127}$/i.test(model)) return "Enter a model ID without spaces, up to 128 characters.";
+  if (agent === "opencode" && !/^[a-z0-9._:@-]+\/[a-z0-9._:@/-]+$/i.test(model)) return "Enter the provider and model as provider/model.";
+  if (agent === "antigravity" && !/^[a-z0-9.-]+$/i.test(model)) return "Use letters, numbers, dots and hyphens for the model ID.";
+}
+
+/** Both file pickers leave agent mentions to people who explicitly type them. */
+export function suggestFile(path: string): boolean {
+  return !/(^|\/)\.claude\/agents\/[^/]+\.md$/i.test(path);
+}

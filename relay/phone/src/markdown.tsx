@@ -2,7 +2,8 @@
 // quotes and code. A small parser of its own because the desktop's renderer is larger than this
 // page's whole budget. It builds elements and never sets HTML, so nothing an agent writes runs.
 import type { ComponentChildren } from "preact";
-import { useMemo, useState } from "preact/hooks";
+import { useMemo } from "preact/hooks";
+import { CodeHeader } from "./chat-copy";
 
 const FENCE = /^\s*(```|~~~)/;
 const HEADING = /^(#{1,6})\s+(.*?)\s*#*\s*$/;
@@ -124,21 +125,12 @@ function blocks(text: string): ComponentChildren[] {
   return out;
 }
 
-/** How long "Copied" stays on the button, in milliseconds. */
-const COPIED_MS = 1400;
-
-/** A block of code with a way to take it: on a phone, selecting code by hand is the slow part. */
+/** Code has its own scroll area and a separate, stationary copy button. */
 function CodeBlock({ code }: { code: string }) {
-  const [copied, setCopied] = useState(false);
-  const copy = () =>
-    void navigator.clipboard?.writeText(code).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), COPIED_MS);
-    }, () => undefined);
   return (
     <div class="codeblock">
-      <pre class="code">{code}</pre>
-      <button class="copy" aria-label="Copy code" onClick={copy}>{copied ? "Copied" : "Copy"}</button>
+      <CodeHeader text={code} label="Code" />
+      <pre class="code" tabIndex={0}>{code}</pre>
     </div>
   );
 }

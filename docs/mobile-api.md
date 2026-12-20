@@ -298,14 +298,25 @@ fresh output before enabling input. Reconnect only reads the screen. On older de
 open the lane on the computer first.
 
 New and History live beside each project, including projects with no open lanes.
-In Chat, the photo picker sits inside the expanding message field. The round microphone
-changes to Send or Queue when a draft is ready. Stop stays beside the working status.
+In Chat, use **Options** to set a model and thinking effort for the next message. **Use lane
+defaults** clears the selection. Type `@` for files in this checkout or `/` for commands the
+agent has advertised. Choosing a suggestion inserts it into the draft. The phone reuses the
+file list in memory until the checkout changes or the connection is refreshed.
+
+**Reuse** adds the words of an earlier prompt to the draft without its pictures. When checks
+fail, **Problems** shows reported locations and **Fix it** drafts a request you can edit before
+sending. **Jump to latest** resumes following replies after you scroll up.
+
+The photo picker sits inside the expanding message field. The microphone changes to Send
+or Queue when a draft is ready. Stop stays beside the working status.
 Send can add plain text to an active Chat turn via `/api/chat/control` with method `steer`.
 A refusal keeps the draft available to queue. An uncertain result waits for a matching
 `steer:*` user block in the journal and is never sent again automatically. During a turn,
-attachments, slash commands and messages following queued work use Queue.
-Queued Chat messages survive a restart on the paired phone. Confirmed Chat receipts remain
-separate until the corresponding prompt appears. Older drafts keyed only by lane require
+attachments, slash commands, messages with custom options and messages following queued
+work use Queue. Queued Chat messages and their selected options survive a restart on the
+paired phone. Retrying in the same lane and checkout uses the original submission even if
+the defaults have changed. Confirmed Chat receipts remain separate until the corresponding
+prompt appears. Older drafts keyed only by lane require
 explicit recovery into an empty chat. A local terminal can receive keys before its first
 transcript. Terminal previews stay in memory and input is never retried automatically.
 

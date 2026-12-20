@@ -3,16 +3,14 @@ import { useMemo, useState } from "preact/hooks";
 import { mcpDisplay } from "../../../desktop/src/mcp-display";
 import { fileCall, previewText, runSummary, toolRuns, visibleSteps } from "../../../desktop/src/tool-runs";
 import type { Call, Turn } from "../../../desktop/src/reduce";
-import { Icon, Spinner, type IconName } from "./icons";
+import { Icon, OyaMark, type IconName } from "./icons";
 import { Markdown } from "./markdown";
-import { deferred } from "./deferred";
-
-const ChatEdit = deferred("file changes", () => import("./edits").then((m) => m.ChatEdit));
+import { ChatEdit } from "./edits";
+import { CodeHeader, Copy } from "./chat-copy";
+import { TurnOutcome } from "./turn-outcome";
 
 /** How many lines of a call's input or output are drawn before "Show all". */
 const GLANCE_LINES = 12;
-const MS_PER_SECOND = 1000;
-const SECONDS_PER_MINUTE = 60;
 /** The path segments kept when a long path is shown by its end. */
 const TAIL_PARTS = 2;
 const GLYPH: Record<Exclude<Call["state"], "running">, IconName> = { ok: "check", failed: "close", interrupted: "pause" };
@@ -34,24 +32,50 @@ export function Clipped({ text, lines = GLANCE_LINES }: { text: string; lines?: 
 /** What an agent's terminal wraps a pasted message in; never something the person wrote. */
 const PASTE_MARK = /<\/?pasted_content[^>]*>\n?/g;
 /** How the computer names uploaded files to the agent, after the person's own words. */
-const ATTACHED = /\s*Attached files in this checkout \(read them\):\s*((?:\.keel\/attachments\/\S+\s*)+)/;
+const ATTACHED = /\s*Attached files in this checkout \((?:read them|already shown to you above)\):\s*((?:\.keel\/attachments\/\S+\s*)+)/;
 
 /** A prompt as the person wrote it: their words, and how many pictures went with them. */
 export function asked(prompt: string): { words: string; pictures: number } {
   const plain = prompt.replace(PASTE_MARK, "");
   const files = ATTACHED.exec(plain);
-  return { words: (files ? plain.replace(files[0], " ") : plain).trim(), pictures: files ? files[1].trim().split(/\s+/).length : 0 };
+  const paths = files?.[1].trim().split(/\s+/) ?? [];
+  const words = plain.replace(ATTACHED, " ")
+    .replace(/\s+Attached file: \.keel\/attachments\/\S+/g, "")
+    .replace(/\n\nReferenced files in this checkout \(JSON paths\):\n\[.*\]\s*$/, "").trim();
+  const images = paths.filter((path) => /\.(?:avif|gif|jpe?g|png|webp)$/i.test(path));
+  return { words, pictures: new Set(images).size };
 }
 
-/** The person's message: their words, with a chip for the pictures they sent. */
-function Prompt({ text }: { text: string }) {
+interface Actions {
+  agent?: string;
+  changes?(): void;
+  draft?(words: string): void;
+}
+
+/** Only the words travel back to the draft. Uploaded files belong to the original message. */
+function Prompt({ text, during, draft }: Actions & { text: string; during?: boolean }) {
   const { words, pictures } = asked(text);
-  return (
-    <div class="prompt">
-      {pictures > 0 && <span class="sent-picture"><Icon name="photo" size={16} />{pictures === 1 ? "Picture" : `${pictures} pictures`}</span>}
-      {words}
+  return <div class="user-message">
+    <div class="speaker">
+      <strong>{during ? "You · while it worked" : "You"}</strong>
+      {words && draft && <button class="reuse" onClick={() => draft(words)}>Reuse</button>}
+      {words && <Copy text={words} label="prompt" />}
     </div>
-  );
+    <p class="prompt">
+      {pictures > 0 && <span class="sent-picture"><Icon name="photo" size={16} />{pictures === 1 ? "Picture" : `${pictures} pictures`}</span>}
+      {words || (!pictures && "Earlier in the conversation")}
+    </p>
+  </div>;
+}
+
+function Reasoning({ text }: { text: string }) {
+  const [open, toggle] = useState(false);
+  return <div class="reasoning">
+    <button aria-expanded={open} onClick={() => toggle(!open)}>
+      <Icon name="forward" size={14} class={open ? "open" : ""} />Reasoning
+    </button>
+    {open && <Markdown cls="dim" text={text} />}
+  </div>;
 }
 
 /** A long path by its end, which is the part that says which file. */
@@ -103,7 +127,7 @@ function CallRow({ turn, call, onSingle }: { turn: Turn; call: Call; onSingle?(o
           {!call.input?.command && !call.input?.cmd && subject && <Clipped text={subject} />}
           {call.input && <Asked input={call.input as Record<string, unknown>} />}
           {children}
-          {call.output ? <Clipped text={call.output} /> : !inside.length && <p class="dim small">{call.state === "running" ? "Still running." : "No output."}</p>}
+          {call.output ? <><CodeHeader label="Output" text={call.output} /><Clipped text={call.output} /></> : !inside.length && <p class="dim small">{call.state === "running" ? "Still running." : "No output."}</p>}
           {!!call.cut && <p class="dim small">Output truncated by the agent stream ({call.cut} characters omitted).</p>}
         </div>
       )}
@@ -136,43 +160,47 @@ function Run({ turn, ids }: { turn: Turn; ids: string[] }) {
   );
 }
 
-function took(ms: number): string {
-  const seconds = Math.round(ms / MS_PER_SECOND);
-  return seconds < SECONDS_PER_MINUTE ? `${seconds}s` : `${Math.floor(seconds / SECONDS_PER_MINUTE)}m ${seconds % SECONDS_PER_MINUTE}s`;
-}
-
-/** The turn's steps in order, with each run of consecutive tool calls drawn as one group. */
-function steps(turn: Turn) {
-  return toolRuns(visibleSteps(turn)).map((step) => {
+/** Label the first reply while preserving the journal order of tool runs, notices and edits. */
+function steps(turn: Turn, { agent, draft }: Actions) {
+  const visible = visibleSteps(turn);
+  const first = visible.find((step) => step.startsWith("b:") && turn.blocks[step.slice(2)]?.kind === "say");
+  const reply = () => visible.flatMap((key) => {
+    const block = key.startsWith("b:") && turn.blocks[key.slice(2)];
+    return block && block.kind === "say" ? [block.text] : [];
+  }).join("\n\n");
+  return toolRuns(visible).map((step) => {
     if (Array.isArray(step)) return <Run key={`g:${step[0]}`} ids={step} turn={turn} />;
     const id = step.slice(2);
     if (step.startsWith("w:")) return <ChatEdit key={step} paths={turn.written?.[id]} />;
     if (step.startsWith("e:")) return <CallRow key={step} turn={turn} call={turn.calls[id]} />;
     const block = turn.blocks[id];
-    return block.kind === "you" ? <Prompt key={step} text={block.text} /> : <Markdown key={step} text={block.text} cls={block.kind === "say" ? "" : "dim"} />;
+    if (block.kind === "you") return <Prompt key={step} text={block.text} draft={draft} during />;
+    if (block.kind === "notice") return <p key={step} class="chat-notice" role="note">{block.text}</p>;
+    if (block.kind === "think") return <Reasoning key={step} text={block.text} />;
+    return <div key={step} class="reply">
+      {step === first && <div class="speaker">
+        <strong><OyaMark size={18} />{agent || "Agent"}</strong>
+        <Copy text={reply} label="reply" />
+      </div>}
+      <Markdown text={block.text} />
+    </div>;
   });
 }
 
-/** One turn. Drawn again only when that turn changed: the reducer keeps every other turn's
- *  object as it was, so a reply streaming into the last turn costs nothing for the rest. */
-export function TurnView({ turn }: { turn: Turn }) {
-  return useMemo(() => <TurnBody turn={turn} />, [turn]);
+/** Preserve unchanged turn objects while the last reply grows. */
+export function TurnView({ turn, agent, draft, changes }: Actions & { turn: Turn }) {
+  return useMemo(() => (
+    <article class="turn">
+      {turn.prompt && <Prompt text={turn.prompt} draft={draft} />}
+      {steps(turn, { agent, draft })}
+      {turn.failures.filter((f) => !f.history).map((failure, i) =>
+        <p key={i} class="failure" role="alert">{failure.message}</p>)}
+      <TurnOutcome turn={turn} changes={changes} draft={draft} />
+    </article>
+  ), [turn, agent, draft, changes]);
 }
 
-function TurnBody({ turn }: { turn: Turn }) {
-  const failed = turn.closed === "failed";
-  const stopped = failed || turn.closed === "interrupted" || turn.closed === "stopped";
-  return (
-    <article class="turn">
-      {turn.prompt && <Prompt text={turn.prompt} />}
-      {steps(turn)}
-      {turn.failures.map((failure, i) => <p key={i} class="failure" role="alert">The turn failed. {failure.message}</p>)}
-      {turn.closed && (
-        <p class={`turn-end${stopped ? " stopped" : ""}`}>
-          <Icon name={stopped ? "stop" : "check"} size={12} />
-          {failed ? "Failed" : stopped ? "Stopped" : "Done"}{turn.ms ? ` · ${took(turn.ms)}` : ""}
-        </p>
-      )}
-    </article>
-  );
+/** Load the transcript once for the whole lane, including any inline edit previews. */
+export function TurnList({ turns, ...actions }: Actions & { turns: Turn[] }) {
+  return <>{turns.map((turn) => <TurnView key={turn.id} turn={turn} {...actions} />)}</>;
 }
