@@ -1,6 +1,7 @@
 // A visible, ordered list with one retryable head. Removing a message is a deliberate action.
 import { useState } from "preact/hooks";
 import type { Open, Controller, Queued } from "./controller";
+import { optionLabel } from "./chat-options";
 import { Icon } from "./icons";
 
 function label(item: Queued, first: boolean, sending: boolean) {
@@ -32,7 +33,7 @@ export function Waiting({ open, app, online, chat }: { open: Open; app: Controll
         ))}
         {open.queued.map((m, i) => (
           <li key={m.id}>
-            <span class="queued-text"><b>{label(m, i === 0, open.sending)}</b>{m.text || (m.attachments.length === 1 ? "Picture" : "Pictures")}</span>
+            <span class="queued-text"><b>{label(m, i === 0, open.sending)}</b>{m.text || (m.attachments.length === 1 ? "Picture" : "Pictures")}{m.options && <small>{optionLabel(m.options)}</small>}</span>
             {m.id === removing ? (
               <>
                 <button class="link" onClick={() => remove(undefined)}>Cancel</button>

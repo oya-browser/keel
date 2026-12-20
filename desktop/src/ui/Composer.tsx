@@ -1,7 +1,8 @@
 // Native chat composition keeps file references, uploads, and queued messages as separate intent.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { get, url } from "../api";
-import { AGENT_NAME, EFFORTS, rememberedCommands, useStore, type Attachment, type Effort, type Lane } from "../store";
+import { effortChoices, EFFORT_LABEL, suggestFile } from "../chat-constants";
+import { AGENT_NAME, rememberedCommands, useStore, type Attachment, type Lane } from "../store";
 import { canSteer, memberInstructions } from "../chat-delivery";
 import { LaneDock } from "./PreReview";
 import { Working } from "./Working";
@@ -187,13 +188,11 @@ function ComposerSettings({ lane, model, models, busy }: { lane: string; model: 
       <datalist id="chat-models">{models?.map((m) => <option key={m.value ?? m.id} value={m.value ?? m.id}>{m.displayName ?? m.display_name ?? m.name}</option>)}</datalist>
       {/* Every agent takes it: Claude's session flag, Codex's turn option, agy's `--effort`. */}
       {<select aria-label="How hard it thinks" title={`How hard it thinks${next}`} value={effort} onChange={(e) => patchLane(lane, { effort: (e.target.value || undefined) as Lane["effort"] })}>
-        <option value="">Normal thinking</option>{EFFORTS.filter((level) => agent !== "codex" || level !== "max").map((level) => <option key={level} value={level}>{EFFORT_LABEL[level]}</option>)}
+        <option value="">Normal thinking</option>{effortChoices(agent).map((level) => <option key={level} value={level}>{EFFORT_LABEL[level]}</option>)}
       </select>}
     </>}
   </>;
 }
-const EFFORT_LABEL: Record<Effort, string> = { low: "Quick", medium: "Balanced", high: "Think hard", xhigh: "Think harder", max: "Think hardest" };
-
 async function readSubagents(lane: string) {
   const current = useStore.getState().lanes[lane];
   if (!current) return [];
@@ -209,7 +208,7 @@ function suggestions(token: string | undefined, files: string[], commands: strin
     // Typing `@pm` by hand still tags one (`send` reads the mentions); it is just not offered.
     void subagents;
     const paths = files
-      .filter((f) => !/(^|\/)\.claude\/agents\/[^/]+\.md$/i.test(f))
+      .filter(suggestFile)
       .map((f) => `@${f}`)
       .filter(matches);
     return paths.slice(0, 8);

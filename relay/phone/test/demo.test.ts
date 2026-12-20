@@ -27,6 +27,9 @@ test("the demo lists sample lanes, shows a turn, takes an answer and replies to 
   app.open("shop", "checkout");
   await until(() => state().open?.view.loaded);
   const turn = state().open!.view.conv.turns[0];
+  expect(turn.closed).toBe("done");
+  expect(state().open!.view.capabilities?.commands).toContain("/review");
+  expect(await app.read("/api/tree")).toContainEqual({ dir: false, path: "src/cart/total.ts" });
   expect(turn.prompt).toContain("checkout total");
   expect(Object.values(turn.calls).map((call) => call.state)).toEqual(["ok", "ok", "ok", "ok"]);
 

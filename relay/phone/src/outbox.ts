@@ -1,5 +1,6 @@
 // One ordered list per lane. Write the exact submission before POST so a lost response,
 // page reload or background suspension can never turn that request into a second turn.
+import { validOptions } from "./chat-options";
 import { steerTurn, type SteerResult } from "./steer";
 import { Previews } from "./previews";
 import type { Api } from "./api";
@@ -23,9 +24,9 @@ interface Delivery {
   running: boolean;
 }
 
-function options(open: Open, lane: LaneInfo): Attempt {
+function options(open: Open, lane: LaneInfo, choice: Queued["options"]): Attempt {
   const session = open.view.session ?? (lane.known ? lane.session : undefined);
-  return { provider: lane.agent, wt: lane.wt, model: lane.model, effort: lane.effort, session };
+  return { provider: lane.agent, wt: lane.wt, model: choice?.model ?? lane.model, effort: choice?.effort ?? lane.effort, session };
 }
 
 function body(item: Queued, lane: string, a: Attempt) {
@@ -179,9 +180,14 @@ export class Outbox {
   /** Persist a prepared request before sending. On restart any attempted request requires
    * an explicit retry with the original options, even if defaults have since changed. */
   async submit(api: Api, open: Open, lane: LaneInfo, item: Queued) {
-    const attempt = item.attempt ?? options(open, lane);
+    const attempt = item.attempt ?? options(open, lane, item.options);
     const first = { ...item, attempt };
     const rest = this.queued.filter((q) => q.id !== first.id);
+    if (item.options && !validOptions(item.options, lane.agent, attempt.model)) {
+      this.failed = "These options no longer match the lane. Remove the message and choose new options.";
+      this.update([{ ...item, failed: true }, ...rest], true);
+      return false;
+    }
     if (!this.update([first, ...rest])) return false;
     this.waiting = first.id;
     let acknowledged = false;

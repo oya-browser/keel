@@ -134,3 +134,22 @@ test.each(["failed", "stopped", "interrupted"])("overlapping recent transcript r
   expect(recent.asked).toEqual([]);
   expect(recent.context).toBeUndefined();
 });
+
+test("only the current runtime's valid choices reach the composer", () => {
+  const view = fold(EMPTY, record(1, "capabilities", {
+    models: [{ value: "base", displayName: "Base" }, null, { id: "bad id" }],
+    commands: [{ name: "plan" }, "plan", null, { name: "fix\nthis" }],
+  }));
+  expect(view.capabilities).toEqual({ models: [["base", "Base"]], commands: ["/plan"] });
+  expect(fold(view, record(2, "capabilities", {})).capabilities).toEqual({ models: [], commands: [] });
+});
+
+test.each([record(3, "idle", null), { event: "caught-up", data: '{"running":false}' }])(
+  "a missing check verdict settles at $event and a later fact wins", (idle) => {
+    const gate = { kind: "turn.gate", turn: "t", status: "running" };
+    const check = all([record(1, "turn", [{ op: "open", turn: "t", prompt: "check" }, { op: "close", turn: "t", reason: "done" }]), record(2, "fact", gate)]);
+    expect(fold(check, { event: "caught-up", data: "{}" }).conv.turns[0].gate?.status).toBe("running");
+    const quiet = fold(check, idle);
+    expect(quiet.conv.turns[0].gate?.status).toBe("unavailable");
+    expect(fold(quiet, record(4, "fact", { ...gate, status: "failed" })).conv.turns[0].gate?.status).toBe("failed");
+  });

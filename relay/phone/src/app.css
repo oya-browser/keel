@@ -254,19 +254,32 @@ button.group-row { background: none; border-radius: 0; }
 
 /* Lane: the conversation, iMessage-shaped. */
 .lane { display: flex; flex-direction: column; flex: 1; min-height: 0; position: relative; }
-.turns { flex: 1; overflow-y: auto; padding: 16px 16px 20px; overscroll-behavior: contain; }
-.turn { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
-.turn + .turn { margin-top: 28px; }
-.prompt {
-  justify-self: end; max-width: 82%;
-  background: var(--raised); color: var(--text);
-  border-radius: 20px 20px 6px 20px;
-  padding: 9px 14px;
-  white-space: pre-wrap;
+/* Match the desktop reading order, with the full width available to both speakers. */
+.turns { flex: 1; overflow-y: auto; padding: 8px 16px 16px; overscroll-behavior: contain; overflow-anchor: none; }
+.conversation { min-height: 100%; }
+.conversation:has(.chat-empty) { display: grid; align-content: center; }
+.chat-empty { display: grid; gap: 10px; color: var(--dim); padding: 20px 4px; }
+.chat-empty .icon { color: var(--accent); }
+.chat-empty h2 { font: var(--title2); color: var(--text); }
+.chat-empty span { font: var(--footnote); }
+.turn { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
+.turn + .turn { margin-top: 22px; }
+.speaker, .code-heading, .turn-end, .check-problems {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px;
+  font: var(--footnote); color: var(--dim);
 }
+.speaker strong, .turn-end strong { display: flex; align-items: center; gap: 6px; min-height: var(--row); }
+.speaker strong { margin-right: auto; color: var(--text); }
+.prompt { background: var(--e2); border-radius: 12px; padding: 10px 14px; white-space: pre-wrap; }
+.chat-notice { font: var(--footnote); color: var(--dim); padding-block: 10px; border-block: 1px solid var(--separator); white-space: pre-wrap; }
+.reasoning button, .reuse, .chat-copy, .options {
+  color: var(--dim); font: 600 .875rem/1.3 var(--font); background: none; padding: 0 6px; min-width: var(--row);
+}
+.reasoning .open { transform: rotate(90deg); }
+.reasoning > .prose { color: var(--dim); padding-left: 12px; border-left: 2px solid var(--separator); }
 .prose { min-width: 0; max-width: 65ch; grid-template-columns: minmax(0, 1fr); display: grid; gap: 10px; }
 /* Replies follow the activity rows. Approval plans keep the shared reading width. */
-.turn > .prose { max-width: none; }
+.reply > .prose, .reasoning > .prose { max-width: none; }
 .prose p { white-space: pre-wrap; overflow-wrap: anywhere; }
 .prose .h { font: var(--headline); letter-spacing: -0.015em; margin-top: 6px; }
 .prose .h1 { font-size: 1.375rem; line-height: 1.25; }
@@ -325,13 +338,18 @@ button.group-row { background: none; border-radius: 0; }
 .diff .del { color: var(--del); }
 .diff .add { color: var(--accent); }
 .failure { color: var(--del); font: var(--subhead); }
-.turn-end { justify-self: center; font: 600 0.75rem/1.2 var(--font); color: var(--dim); display: inline-flex; align-items: center; gap: 4px; }
-.turn-end .icon { color: var(--dim); }
-.turn-end.stopped .icon { color: var(--warn); }
+.turn-end { column-gap: 12px; border-top: 1px solid var(--separator); }
+.turn-end .passed .icon { color: var(--accent); }
+.turn-end .failed { color: var(--del); }
+.turn-end button.link { font: 600 .875rem/1.3 var(--font); }
+.turn-end code, .check-problems ul { width: 100%; }
+.check-problems { display: contents; }
+.check-problems ul { padding-left: 16px; font: .8125rem/1.5 var(--mono); color: var(--text); margin: 0; }
 .lane-foot { position: relative; display: flex; flex-direction: column; min-height: 0; flex: 0 1 auto; }
+.jump svg { transform: rotate(180deg); }
 .jump {
   position: absolute; left: 50%; bottom: calc(100% + 12px); transform: translateX(-50%);
-  min-height: 34px; padding: 0 14px; border-radius: 17px;
+  white-space: nowrap; z-index: 1; padding: 0 14px; border-radius: 22px;
   background: color-mix(in srgb, var(--raised) 90%, transparent);
   -webkit-backdrop-filter: blur(20px); backdrop-filter: blur(20px);
   box-shadow: var(--shadow); font: var(--headline); font-size: 1.0625rem;
@@ -359,7 +377,7 @@ button.group-row { background: none; border-radius: 0; }
 .card fieldset button.wide { color: var(--text); }
 .more { font: var(--footnote); color: var(--dim); padding: 0 16px 14px; text-align: center; }
 
-/* The composer: a capsule field with the round button inside it, as in Messages. */
+/* Requests and queued work stay above the message field. */
 .composer {
   padding: 8px 10px calc(8px + env(safe-area-inset-bottom));
   background: color-mix(in srgb, var(--surface) 78%, transparent);
@@ -427,24 +445,31 @@ textarea::placeholder { color: var(--dim); }
 .lane-status .halt { padding: 0; color: var(--del); border-radius: 50%; }
 
 /* One expanding message field. The photo and the primary action have separate hit areas. */
-.message-composer { padding-inline: 8px; }
-.message-row { display: flex; align-items: flex-end; gap: 8px; min-width: 0; }
-.message-row .message-field {
-  gap: 0; padding: 2px 14px 2px 2px; min-height: 48px; border-radius: 24px;
-  background: var(--e2); box-shadow: var(--edge);
+.message-composer { padding-inline: 10px; }
+.message-field {
+  min-width: 0; position: sticky; bottom: 0; padding: 4px 6px 6px;
+  border-radius: 16px; background: var(--e2); box-shadow: var(--edge);
 }
-.message-row .message-field:focus-within { box-shadow: inset 0 0 0 1px var(--separator); }
-.message-field .attach { padding: 0; color: var(--dim); }
+.message-field:focus-within { box-shadow: inset 0 0 0 1px var(--accent); }
 .message-field textarea {
-  width: 100%; min-height: 44px; padding: 11px 0; font: 400 1.0625rem/1.294 var(--font);
+  display: block; width: 100%; min-height: var(--row); padding: 9px 8px;
+  max-height: min(8.5rem, calc(var(--tall, 100dvh) * .24)); field-sizing: content;
+  background: none; resize: none; border: 0; outline: none; box-shadow: none;
   caret-color: var(--accent); overflow-wrap: anywhere; overscroll-behavior: contain;
 }
-.message-row .mic, .message-action {
-  flex: none; width: 48px; min-height: 48px; padding: 0; border-radius: 50%;
-  color: var(--on-accent); background: var(--accent-fill); touch-action: manipulation;
-}
-.message-row .mic.listening { color: var(--del); background: var(--e2); box-shadow: var(--edge); }
-.message-row .enqueue { width: auto; border-radius: 24px; padding-inline: 14px; font: 600 .875rem/1.25 var(--font); }
+.message-row { display: flex; align-items: center; gap: 4px; }
+.message-row .attach { padding: 0; }
+.message-row .mic, .message-action { margin-inline-start: auto; border-radius: 12px; }
+.message-row .mic { padding: 0; width: var(--row); color: var(--text); background: var(--fill); }
+.message-row .mic.listening { color: var(--del); }
+.message-action { padding-inline: 14px; color: var(--on-accent); background: var(--accent-fill); font: 600 .9375rem/1.25 var(--font); }
+.queued-text small { display: block; font: var(--footnote); color: var(--dim); }
+.suggestions { overflow-y: auto; max-height: min(9rem, calc(var(--tall, 100dvh) * .2)); }
+.suggestions button { width: 100%; justify-content: flex-start; text-align: left; font: .875rem/1.4 var(--mono); background: none; }
+.suggestions .chosen { background: var(--e2); color: var(--accent); }
+.next-message[open] { display: grid; gap: 14px; max-height: calc(var(--tall, 100dvh) * .9); }
+.next-message label { display: grid; gap: 6px; font: var(--footnote); color: var(--dim); }
+.next-message .field { font: var(--body); color: var(--text); min-width: 0; }
 .message-action:disabled { background: var(--e2); color: var(--dim); opacity: 1; }
 .message-action[aria-busy="true"] { color: var(--accent); }
 
@@ -644,7 +669,6 @@ a.lane-row:active { transform: scale(0.985); background: var(--e2); }
 .kb .lane-tabs { display: none; }
 .kb .lane .composer, .kb .lane .term-keys { padding-bottom: 6px; }
 /* Content: your words in a quiet bubble, the agent's flat on the ground, code a step up. */
-.prompt { background: var(--e2); }
 .code, .prose code { background: var(--e2); }
 .calls { background: var(--surface); }
 .compose { background: var(--e2); box-shadow: none; }
@@ -759,18 +783,9 @@ a.lane-row:active { transform: scale(0.985); background: var(--e2); }
 .call + .call, .fold + .call { box-shadow: inset 0 0.5px 0 var(--separator); }
 .glyph .pulse { width: 7px; height: 7px; }
 .calls.inside { margin: 4px 0; background: var(--bg); }
-/* Code: a step up from the ground, with Copy where a thumb finds it. */
-.codeblock { position: relative; }
-.codeblock .code { padding-right: 64px; }
-.copy { position: absolute; top: 6px; right: 6px; min-height: 28px; padding: 0 10px; border-radius: 8px; background: var(--raised); color: var(--dim); font: 600 0.75rem/1 var(--mono); }
-.copy::after { content: ""; position: absolute; inset: -8px; }
-.copy:active { color: var(--text); transform: scale(0.96); }
-/* Saved prompts: a row that scrolls sideways above an empty field. */
-.prompts { display: flex; gap: 6px; overflow-x: auto; padding: 0 4px; scrollbar-width: none; }
-.prompts::-webkit-scrollbar { display: none; }
-.prompts button { flex: none; min-height: 34px; padding: 0 12px; border-radius: 17px; background: var(--surface); color: var(--dim); font: 0.8125rem/1 var(--font); white-space: nowrap; position: relative; box-shadow: inset 0 0 0 0.5px var(--separator); }
-.prompts button::after { content: ""; position: absolute; inset: -5px 0; }
-.prompts button:active { color: var(--text); background: var(--e2); }
+/* Keep Copy separate from horizontally scrolling code. */
+.code-heading > :first-child { margin-right: auto; }
+.copy-result { color: var(--text); }
 /* The approval: a sheet above the field, the decision in thumb reach, Deny as quiet red text. */
 .card { background: var(--raised); border-radius: 20px; box-shadow: var(--edge), 0 -8px 28px rgb(0 0 0 / 0.45); animation: rise .16s cubic-bezier(0.2, 0.9, 0.25, 1); }
 @keyframes rise { from { transform: translateY(18px); opacity: 0; } to { transform: none; opacity: 1; } }
@@ -856,7 +871,6 @@ a.lane-row:active { transform: scale(0.985); background: var(--e2); }
 .lane-tabs button { min-width: 48px; }
 .lane-tabs button span { white-space: nowrap; }
 .term-bar { min-height: 44px; }
-.kb .prompts { display: none; }
 @media (max-width: 360px) {
   .lane-tabs .home-link { min-width: 44px; margin-right: 2px; padding-inline: 2px; }
   .chip { padding-inline: 7px; }
@@ -951,3 +965,27 @@ a.lane-row:active { transform: scale(0.985); background: var(--e2); }
 .edit-scroll { overflow: auto; max-height: 50vh; }
 .edit .diff-lines { font-size: 0.8125rem; }
 .edit .call-detail { padding: 12px; }
+
+/* With both the keyboard and an approval open, reserve room to read the command before
+   deciding. Keep the draft, its actions and the queued messages mounted. */
+.kb .lane:has(.dock) .bar-title h1 { -webkit-line-clamp: 1; }
+.kb .lane:has(.dock) .turns { padding-block: 0; }
+.kb .lane-foot:has(.dock) .jump { display: none; }
+.kb .dock { margin-bottom: 0; }
+.kb .card-head p, .kb .dock + .message-composer .queue-note:has(+ .queued):not([role]) { display: none; }
+.kb .card-body { padding: 8px 12px 0; gap: 6px; }
+.kb .card-body .code { padding-block: 6px; }
+.kb .card-actions { padding: 4px 12px 8px; }
+.kb .card-actions button.wide { min-height: var(--row); }
+.kb .dock + .message-composer {
+  padding-block: 4px;
+  /* Reserve the lane header, a two-line title, the command and both decisions. */
+  --approval-space: 210px;
+  max-height: clamp(68px, calc(var(--tall, 100dvh) - var(--approval-space)), calc(var(--tall, 100dvh) * .44));
+}
+.kb .dock + .message-composer .message-field { display: flex; align-items: center; padding-block: 4px; }
+.kb .dock + .message-composer textarea {
+  flex: 1; min-width: 0;
+  max-height: clamp(var(--row), calc(var(--tall, 100dvh) - 340px), 6rem);
+}
+.kb .dock + .message-composer .options { font-size: 0; gap: 0; }

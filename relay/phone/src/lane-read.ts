@@ -117,12 +117,13 @@ export function readLane(api: Api, options: Options) {
         if (expansion !== page) return;
         older = fold(older, event);
         if (older.cursor === through) {
-          const { conv, cut, before } = concurrent.reduce(fold, older);
+          const { conv, cut, before, capabilities } = concurrent.reduce(fold, older);
           // Keep stable keys on the already mounted suffix, including repeated prompts.
           const prior = view.conv.turns;
           const offset = conv.turns.length - prior.length;
           for (let i = 0; i < prior.length && offset >= 0; i++) conv.turns[offset + i].id = prior[i].id;
-          view = { ...view, conv, cut, before, details: false, paging: undefined };
+          // Startup may be the only time models are advertised. Never overwrite a newer live list.
+          view = { ...view, conv, cut, before, capabilities: view.capabilities ?? capabilities, details: false, paging: undefined };
           return;
         }
         if (older.cursor > through || ready(event)) break;

@@ -5,7 +5,7 @@
 // approving something that is waiting.
 import { build } from "esbuild";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join, relative } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 
@@ -63,10 +63,20 @@ function atLaunch(file, seen = new Set()) {
   for (const imported of result.metafile.outputs[file].imports) if (imported.kind === "import-statement") atLaunch(imported.path, seen);
   return seen;
 }
+// A failed import can poison its URL in the module registry. Keep only the names of
+// retriable Chat assets in the page, without downloading their code at launch.
+const chatAssets = ["chat-views", "suggestions", "next-message"].map((name) => {
+  const file = outputs.find((f) => result.metafile.outputs[f].entryPoint?.match(new RegExp(`^phone/src/${name}\\.tsx?$`)));
+  if (!file) throw new Error("Missing Chat chunk " + name);
+  const initial = atLaunch(entry(".js"));
+  if ([...atLaunch(file)].some((dep) => dep !== file && !initial.has(dep)))
+    throw new Error("Retry needs a single deferred asset for " + name);
+  return `<meta name="${name}" content="${basename(file)}">`;
+}).join("\n");
 // The app is an app: a tap is never a zoom, as in any native one. The web page keeps pinch-zoom,
 // which a browser reader may need and expects.
 const viewport = app ? "width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" : "width=device-width, initial-scale=1, viewport-fit=cover";
-const page = readFileSync(join(here, "pair.html"), "utf8").replace("__JS__", named(".js")).replace("__CSS__", named(".css")).replace(/(<meta name="viewport" content=")[^"]*/, `$1${viewport}`);
+const page = readFileSync(join(here, "pair.html"), "utf8").replace("</head>", chatAssets + "\n</head>").replace("__JS__", named(".js")).replace("__CSS__", named(".css")).replace(/(<meta name="viewport" content=")[^"]*/, `$1${viewport}`);
 writeFileSync(join(out, app ? "index.html" : "pair.html"), page);
 // How new the app's own copy is: a signed page from the relay replaces it only if newer
 // (`publish-app.mjs`, `mobile/src-tauri/src/page.rs`).

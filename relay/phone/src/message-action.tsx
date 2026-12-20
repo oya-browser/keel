@@ -40,7 +40,7 @@ export function MessageAction({ mic, online, composed, ready, sending, queue, ad
     <button type="button" class={`message-action${queue && !busy ? " enqueue" : ""}`}
       aria-label={name} aria-busy={busy} disabled={busy || !ready}
       onPointerDown={(e) => e.preventDefault()} onClick={send}>
-      {busy ? <Spinner /> : queue ? "Queue" : <Icon name="send" size={24} />}
+      {busy ? <Spinner /> : queue ? "Queue" : <>Send <Icon name="up" size={16} /></>}
     </button>
   );
 }

@@ -17,7 +17,7 @@ const KEEP_ALIVE_MS = 15 * MS;
 const REPLY_MS = 900;
 const now = () => Math.floor(Date.now() / MS);
 
-const lane = (id: string, title: string, more: object = {}) => ({ id, title, agent: "demo", interface: "chat", session: `s-${id}`, known: true, isolated: false, elsewhere: false, running: false, ...more });
+const lane = (id: string, title: string, more: object = {}) => ({ id, title, agent: "demo", runs: "Demo agent", interface: "chat", session: `s-${id}`, known: true, isolated: false, elsewhere: false, running: false, ...more });
 
 const PROJECTS = [
   { id: "shop", name: "shop" },
@@ -37,7 +37,7 @@ const ran = (id: string, tool: string, subject: string, output: string, more: ob
   { turn: null, op: "call", id, tool, subject, ...more },
   { turn: null, op: "result", id, state: "ok", output },
 ];
-const turn = (prompt: string, steps: Op[]): Op[] => [{ turn: null, op: "open", prompt }, ...steps, { turn: null, op: "close" }];
+const turn = (prompt: string, steps: Op[]): Op[] => [{ turn: null, op: "open", prompt }, ...steps, { turn: null, op: "close", reason: "done" }];
 
 const TURNS: Record<string, Op[]> = {
   checkout: turn("The checkout total is wrong when a discount code is applied. Find it and fix it.", [
@@ -59,7 +59,8 @@ const journals = new Map<string, { records: { seq: number; event: string; data: 
 function journal(id: string) {
   let kept = journals.get(id);
   if (!kept) {
-    kept = { records: [{ seq: 1, event: "turn", data: TURNS[id] ?? [] }], running: id === "deps", readers: new Set() };
+    const tools = { models: [{ value: "demo", displayName: "Demo model" }], commands: [{ name: "review" }, { name: "plan" }] };
+    kept = { records: [{ seq: 1, event: "capabilities", data: tools }, { seq: 2, event: "turn", data: TURNS[id] ?? [] }], running: id === "deps", readers: new Set() };
     journals.set(id, kept);
   }
   return kept;
@@ -108,7 +109,7 @@ function reply(id: string, prompt: string, submission: string) {
   record(id, "accepted", { id: submission });
   record(id, "turn", [{ turn: null, op: "open", prompt }]);
   setTimeout(() => {
-    record(id, "turn", [said(`r${kept.records.length}`, "This is a demo, so nothing ran. Paired with your computer, this message would have gone to the agent in this lane, and you would watch it work here."), { turn: null, op: "close" }]);
+    record(id, "turn", [said(`r${kept.records.length}`, "This is a demo, so nothing ran. Paired with your computer, this message would have gone to the agent in this lane, and you would watch it work here."), { turn: null, op: "close", reason: "done" }]);
     kept.running = false;
     record(id, "idle", null);
   }, REPLY_MS);
@@ -137,7 +138,7 @@ export const demoFetch: typeof fetch = async (input, init = {}) => {
   if (path === "/api/approve/open") return json(waiting.filter((card) => !id || (card as { lane: string }).lane === id));
   if (path === "/api/approve/answer") {
     waiting = [];
-    record("deps", "turn", [{ turn: null, op: "result", id: "d2", state: body.decision === "deny" ? "failed" : "ok", output: body.decision === "deny" ? "Not run: you said no." : "Updated 6 packages." }, said("d3", body.decision === "deny" ? "I left the dependencies as they are." : "Six packages updated, and the checks pass."), { turn: null, op: "close" }]);
+    record("deps", "turn", [{ turn: null, op: "result", id: "d2", state: body.decision === "deny" ? "failed" : "ok", output: body.decision === "deny" ? "Not run: you said no." : "Updated 6 packages." }, said("d3", body.decision === "deny" ? "I left the dependencies as they are." : "Six packages updated, and the checks pass."), { turn: null, op: "close", reason: "done" }]);
     journal("deps").running = false;
     record("deps", "idle", null);
     return json({ ok: true });
@@ -152,6 +153,10 @@ export const demoFetch: typeof fetch = async (input, init = {}) => {
     });
   if (path === "/api/events") return stream((write) => (write(frame("connected", {})), () => undefined));
   if (path === "/api/chat/send") return reply(body.lane, body.prompt, body.id), json({ id: body.id, accepted: true, running: true });
+  if (path === "/api/tree") {
+    const paths = project === "shop" ? ["src/cart/total.ts", "src/cart/total.test.ts"] : ["src/search.ts"];
+    return json(paths.map((path) => ({ path, dir: false })));
+  }
   if (path === "/api/git/status") return json({ is_repo: true, branch: "main", changes: project === "shop" ? [{ path: DIFF.path, status: "M", label: "modified" }] : [] });
   if (path === "/api/git/log") return json([{ sha: "4f2a9c1", subject: "Apply the discount before tax", when: now() - 2 * MINUTE }, { sha: "9be0d37", subject: "Add the cart page", when: now() - 26 * HOUR }]);
   if (path === "/api/git/diff") return json(DIFF);

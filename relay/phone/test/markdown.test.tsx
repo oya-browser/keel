@@ -141,3 +141,11 @@ test("a terminal's emoji-drawn symbols become their plain forms, one for one", a
   expect(plain("\u23FA\uFE0F x")).toBe("\u25CF x");
   expect(plain("plain text stays")).toBe("plain text stays");
 });
+
+test("shown pictures stay visible in the prompt count and a literal attachment label remains reusable", () => {
+  const words = "The dialog says Attached file: foo. Keep the label.";
+  const photo = "\n\nAttached files in this checkout (already shown to you above):\n.keel/attachments/1-x.jpg";
+  const refs = '\n\nReferenced files in this checkout (JSON paths):\n["cart.ts"]';
+  expect(asked(words + refs + photo)).toEqual({ words, pictures: 1 });
+  expect(asked(words)).toEqual({ words, pictures: 0 });
+});

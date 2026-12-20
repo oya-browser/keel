@@ -1,6 +1,8 @@
 // Requests as streams over a sealed session: order, credit, endings and the heartbeat.
 import { afterEach, expect, test, vi } from "vitest";
 import { text, utf8 } from "../src/bytes";
+import { api } from "../src/api";
+import { fileList, type PathCache } from "../src/suggestions";
 import { Kind } from "../src/frame";
 import { Cut, HELLO_MS, PING_MS, PONG_MS, Session, STREAMS } from "../src/session";
 import { computer, Wire } from "./computer";
@@ -160,4 +162,29 @@ test("an end without response headers fails the pending request", async () => {
   await far.send(Kind.End, open.stream);
   await expect(pending).rejects.toThrow("headers");
   session.close();
+});
+
+test("slow file reads leave room for Stop even after more refreshes than available relay slots", async () => {
+  const { session, far } = await started();
+  const calls = api({ request: (ask) => session.request(ask), status: { kind: "online" }, retry() {}, close() {} },
+    () => undefined, () => {});
+  const cache: PathCache = {};
+  const feeds = ["/p/shop/api/events", "/p/shop/api/chat/events?lane=main"];
+  const pending: Promise<unknown>[] = feeds.map((path) => session.request({ method: "GET", path }).catch(() => undefined));
+  try {
+    for (let i = 0; i < STREAMS; i++) pending.push(fileList(cache, { read: calls.get }, String(i)).catch(() => []));
+    const stop = calls.post("/p/shop/api/chat/stop?lane=main");
+    // Each superseded GET sends Open, End, Reset. The final GET has no Reset, Stop has three frames.
+    const frames = await far.got(feeds.length * 2 + (STREAMS - 1) * 3 + 2 + 3);
+    const open = frames.at(-3)!;
+    expect(JSON.parse(text(open.payload))).toMatchObject({ method: "POST", path: "/p/shop/api/chat/stop?lane=main" });
+    expect(frames.filter((f) => f.kind === Kind.Reset)).toHaveLength(STREAMS - 1);
+    await far.send(Kind.Head, open.stream, JSON.stringify({ status: 200, headers: [] }));
+    await far.send(Kind.End, open.stream);
+    await stop;
+  } finally {
+    cache.current?.request.abort();
+    session.close();
+    await Promise.all(pending);
+  }
 });

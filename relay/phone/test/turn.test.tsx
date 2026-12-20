@@ -7,6 +7,8 @@ import { TurnView } from "../src/turn";
 // Each disclosure has one boolean hook. Keep it by component key during streamed rerenders.
 const state = vi.hoisted(() => ({ key: "", values: new Map<string, boolean>() }));
 vi.mock("preact/hooks", () => ({
+  useRef: (current: unknown) => ({ current }),
+  useEffect: () => {},
   useMemo: (read: () => unknown) => read(),
   useState: (initial: boolean) => {
     const key = state.key;
@@ -17,7 +19,8 @@ beforeEach(() => state.values.clear());
 
 type Props = { children?: ComponentChildren; class?: string; "aria-expanded"?: boolean; onClick?(): void };
 
-function draw(turn: Turn) {
+function draw(turn: Turn, draft?: (text: string) => void, changes?: () => void) {
+  const actions = new Map<string, () => void>();
   const buttons: Props[] = [];
   function visit(node: ComponentChildren): string {
     if (Array.isArray(node)) return node.map(visit).join("");
@@ -29,10 +32,12 @@ function draw(turn: Turn) {
       return visit((type as (p: Props) => ComponentChildren)(props));
     }
     if (type === "button" && props["aria-expanded"] !== undefined) buttons.push(props);
-    return visit(props.children);
+    const text = visit(props.children);
+    if (type === "button" && props.onClick) actions.set(text.trim(), props.onClick);
+    return text;
   }
-  const text = visit(<TurnView turn={turn} />);
-  return { text, buttons };
+  const text = visit(<TurnView turn={turn} agent="Agent" draft={draft} changes={changes} />);
+  return { text, buttons, actions };
 }
 
 const start = { op: "open", turn: "t", prompt: "Inspect" };
@@ -82,12 +87,6 @@ test("a tapped single call stays open as a group forms and deeper child work rem
   expect(draw(turn).text).toContain("Check output");
 });
 
-// Exercise the same disclosure after its lazy module has loaded.
-vi.mock("../src/deferred", async () => {
-  const { ChatEdit } = await import("../src/edits");
-  return { deferred: () => ChatEdit };
-});
-
 test("tap reveals the rest of an edit, raw data and output between two command groups", () => {
   const change = { path: "a.txt", kind: { type: "add" }, diff: "one\ntwo\nthree\nfour" };
   const [turn] = applyFrames({ turns: [] }, [start, call("1"), call("2"),
@@ -114,4 +113,40 @@ test("nested Claude and Antigravity patches stay inside their parent with their 
   expect(view.text).not.toContain("written");
   view.buttons[0].onClick!();
   expect(draw(turn).text).toMatch(/Wrote.*written.*Edit failed.*Proposed changes.*14−old.*14\+new/);
+});
+
+test("the agent speaks once under its name, with notices visible and reasoning initially closed", () => {
+  const text = (kind: string, append: string) => ({ op: "text", turn: "t", step: append, kind, append });
+  const [turn] = applyFrames({ turns: [] }, [start, text("think", "private"), text("say", "answer"),
+    text("notice", "notice"), text("you", "follow up"), text("say", "again")]).turns;
+  const view = draw(turn);
+  expect(view.text).toMatch(/You.*Inspect.*Reasoning.*Agent.*answer.*notice.*You · while it worked.*follow up.*again/);
+  expect(view.text.match(/Agent/g)).toHaveLength(1);
+  expect(view.text).not.toContain("private");
+  view.actions.get("Reasoning")!();
+  expect(draw(turn).text).toContain("private");
+});
+
+test("reuse and repair prepare only editable text, and read-only views expose neither action", () => {
+  const [turn] = applyFrames({ turns: [] }, [
+    { ...start, prompt: "Help\nAttached files in this checkout (read them):\n.keel/attachments/1-photo.jpg" },
+    { op: "close", turn: "t", reason: "done" },
+  ]).turns;
+  turn.gate = { status: "failed", problems: [{ file: "a.ts", line: 9, message: "missing" }] };
+  turn.files = ["a.ts", "a.ts"];
+  turn.ms = 98000;
+  const draft = vi.fn();
+  const changes = vi.fn();
+  const view = draw(turn, draft, changes);
+  expect(view.text).toMatch(/Checks failed.*1m 38s.*1 file changed/);
+  expect(view.text).not.toContain("missing");
+  view.actions.get("Reuse")!();
+  expect(draft).toHaveBeenCalledWith("Help");
+  view.actions.get("Problems (1)")!();
+  expect(draw(turn).text).toContain("a.ts:9 missing");
+  view.actions.get("Fix it")!();
+  expect(draft).toHaveBeenLastCalledWith(expect.stringContaining("a.ts:9 missing"));
+  view.actions.get("See changes")!();
+  expect(changes).toHaveBeenCalledOnce();
+  expect(draw(turn).text).not.toMatch(/Fix it|Reuse/);
 });
