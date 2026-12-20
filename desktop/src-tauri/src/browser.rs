@@ -283,6 +283,17 @@ async fn readable(app: &tauri::AppHandle, label: &str) -> bool {
         )
 }
 
+/// The agent still needs the failure. Only the Browser status needs to distinguish a page
+/// missing its deadline from a failure in the app, without guessing from the host or message.
+fn load_timeout(lane: &str, host: &str) -> (String, serde_json::Value) {
+    let message = format!(
+        "{host} did not finish loading within {} s.",
+        LOAD_WAIT.as_secs()
+    );
+    let event = serde_json::json!({ "lane": lane, "error": message, "errorKind": "load-timeout" });
+    (message, event)
+}
+
 /// Run a script op and return its text, or why it could not be done.
 async fn script(view: &tauri::Webview, op: &serde_json::Value) -> Result<String, String> {
     #[cfg(target_os = "macos")]
@@ -416,12 +427,8 @@ async fn perform(
                 if made {
                     let _ = close(&app, &label);
                 }
-                let said = format!("{host} did not finish loading within 30 s.");
-                let _ = app.emit_to(
-                    "main",
-                    "browser-page",
-                    serde_json::json!({ "lane": lane, "error": said }),
-                );
+                let (said, event) = load_timeout(lane, &host);
+                let _ = app.emit_to("main", "browser-page", event);
                 Err(said)
             }
         };
@@ -522,6 +529,20 @@ fn close(app: &tauri::AppHandle, label: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn load_timeout_marks_only_the_browser_event_and_keeps_the_agent_message() {
+        let (message, event) = load_timeout("lane-1", "localhost");
+        assert_eq!(message, "localhost did not finish loading within 30 s.");
+        assert_eq!(
+            event,
+            serde_json::json!({
+                "lane": "lane-1",
+                "error": message,
+                "errorKind": "load-timeout"
+            })
+        );
+    }
 
     #[test]
     fn bundle_renames_preserve_existing_windows_project_browser_profiles() {

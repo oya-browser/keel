@@ -23,6 +23,18 @@ export interface Op {
   settings?: { width?: number; height?: number; deviceScaleFactor?: number; mobile?: boolean; reset?: boolean };
 }
 
+// A retry or a different error must discard the old reason with its message.
+type TabError = { message: string; kind?: "load-timeout" };
+type PageEvent = {
+  lane: string;
+  url?: string;
+  loading?: boolean;
+  closed?: string;
+  error?: string;
+  errorKind?: TabError["kind"];
+};
+
+/** Lane-local page and activity state shared by the Browser tab and its lane indicator. */
 export interface Tab {
   url?: string;
   loading?: boolean;
@@ -37,7 +49,7 @@ export interface Tab {
   browsing?: boolean;
   /// Closed by Oya Factory to make room for another lane's page.
   room?: boolean;
-  error?: string;
+  error?: TabError;
   preview?: { data: string; mime_type: string };
   fixed?: boolean;
   previewError?: string;
@@ -148,9 +160,11 @@ export function listenPages() {
   void listen<{lane: string; image?: Tab["preview"]; fixed: boolean; error?: string}>("browser-preview", ({payload}) => {
     if (tabs.has(payload.lane)) put(payload.lane, {preview:payload.image, fixed:payload.fixed, previewError:payload.error});
   });
-  void listen<{ lane: string; url?: string; loading?: boolean; closed?: string; error?: string }>("browser-page", ({ payload }) => {
-    if (payload.error) put(payload.lane, { url: undefined, loading: false, error: payload.error });
-    else if (payload.closed) put(payload.lane, { url: undefined, loading: false, room: true, fixed: false, preview: undefined, previewError: undefined });
+  void listen<PageEvent>("browser-page", ({ payload }) => {
+    if (payload.error) {
+      const error = { message: payload.error, kind: payload.errorKind };
+      put(payload.lane, { url: undefined, loading: false, error });
+    } else if (payload.closed) put(payload.lane, { url: undefined, loading: false, room: true, fixed: false, preview: undefined, previewError: undefined });
     else put(payload.lane, { url: payload.url, loading: !!payload.loading });
   });
 }
@@ -165,6 +179,7 @@ export function address(typed: string): string {
 
 export { shownTool } from "./mcp-display";
 
+/** A manual command clears the previous page's failure before trying, even if its own error has the same text. */
 export function setError(lane: string, error?: string) {
-  put(lane, { error });
+  put(lane, { error: error ? { message: error } : undefined });
 }

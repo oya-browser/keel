@@ -125,5 +125,9 @@ export function watchShownErrors(): void {
     if (queued) return;
     queued = true;
     setTimeout(scan, SHOWN_EVERY_MS);
-  }).observe(document.body, { childList: true, subtree: true, characterData: true });
+  }).observe(document.body, {
+    childList: true, subtree: true, characterData: true,
+    // A different failure can replace a marked warning without changing its text.
+    attributes: true, attributeFilter: ["data-not-ours"],
+  });
 }

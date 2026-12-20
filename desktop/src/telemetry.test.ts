@@ -26,35 +26,61 @@ afterEach(() => {
 });
 
 const sleepWarning = "API Error: Your computer went to sleep mid-response. The response above may be incomplete.";
+const pageTimeout = "localhost did not finish loading within 30 s.";
 
-test("the shown-error watcher skips only marked elements and still reports a neighbouring failure", () => {
+function alert(textContent: string, marked: boolean) {
+  return {
+    className: "error",
+    marked,
+    closest(selector: string) { return selector === "[data-not-ours]" && this.marked; },
+    cloneNode: () => ({ textContent, querySelectorAll: () => [] }),
+  };
+}
+
+function watchAlerts(elements: ReturnType<typeof alert>[]) {
   vi.useFakeTimers();
   let changed: () => void;
+  const observe = vi.fn();
   vi.stubGlobal("MutationObserver", class {
     constructor(callback: () => void) { changed = callback; }
-    observe() {}
+    observe = observe;
   });
-  const alert = (textContent: string, marked: boolean) => ({
-    className: "error",
-    closest: (selector: string) => selector === "[data-not-ours]" && marked,
-    cloneNode: () => ({ textContent, querySelectorAll: () => [] }),
-  });
-  const elements = [alert(sleepWarning, true), alert("Failed", true), alert("API Error: Service unavailable", false)];
   vi.stubGlobal("document", { body: {}, querySelectorAll: () => elements });
   watchShownErrors();
-  changed!();
-  vi.runOnlyPendingTimers();
+  return { observe, scan() { changed(); vi.runOnlyPendingTimers(); } };
+}
+
+test("the shown-error watcher skips only marked elements and still reports a neighbouring failure", () => {
+  const { scan } = watchAlerts([alert(sleepWarning, true), alert("Failed", true), alert("API Error: Service unavailable", false)]);
+  scan();
   expect(invoke).toHaveBeenCalledTimes(1);
   expect(invoke).toHaveBeenCalledWith("telemetry_report", expect.objectContaining({
     message: "API Error: Service unavailable", tags: { kind: "shown", shown_in: "error" },
   }));
 });
 
-test("an uncaught exception is still reported even if its text matches the sleep warning", () => {
-  start();
-  window.dispatchEvent(Object.assign(new Event("error"), { error: new Error(sleepWarning) }));
+test("removing just the exclusion marker reports the same words once", () => {
+  const row = alert(pageTimeout, true);
+  const { observe, scan } = watchAlerts([row]);
+  expect(observe).toHaveBeenCalledWith(document.body, expect.objectContaining({
+    attributes: true, attributeFilter: ["data-not-ours"],
+  }));
+  scan();
+  expect(invoke).not.toHaveBeenCalled();
+  row.marked = false;
+  scan();
+  scan();
+  expect(invoke).toHaveBeenCalledTimes(1);
   expect(invoke).toHaveBeenCalledWith("telemetry_report", expect.objectContaining({
-    message: `Error: ${sleepWarning}`, tags: { kind: "uncaught" },
+    message: pageTimeout, tags: { kind: "shown", shown_in: "error" },
+  }));
+});
+
+test.each([sleepWarning, pageTimeout])("an uncaught exception still reports the same text as a marked warning: %s", (message) => {
+  start();
+  window.dispatchEvent(Object.assign(new Event("error"), { error: new Error(message) }));
+  expect(invoke).toHaveBeenCalledWith("telemetry_report", expect.objectContaining({
+    message: `Error: ${message}`, tags: { kind: "uncaught" },
   }));
 });
 

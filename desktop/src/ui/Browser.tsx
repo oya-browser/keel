@@ -121,20 +121,27 @@ const hostOf = (url?: string) => {
   }
 };
 
+// Select the style, words and reporting marker together so an install can't inherit a page error.
+function statusMessage(tab: Tab | undefined, working: boolean, install: Lane["browserInstall"]) {
+  if (install && !install.done) return {
+    status: "working",
+    text: <><strong>Installing Oya Browser</strong>{install.line && <span className="faint"> · {install.line}</span>}</>,
+  };
+  if (install?.error) return { status: "error", text: `Couldn't install Oya Browser: ${install.error}` };
+  if (tab?.error) return { status: "error", text: tab.error.message, loadTimeout: tab.error.kind === "load-timeout" };
+  if (working) return {
+    status: "working",
+    text: <><strong>Agent is browsing</strong>{tab?.activity && <span className={tab.acting ? undefined : "faint"}> · {tab.activity}</span>}</>,
+  };
+  if (tab?.loading) return { status: "loading", text: `Loading ${hostOf(tab.url)}…` };
+  return { status: "idle", text: tab?.url ? "Agent's browser · logins here stay with this project" : "No page open" };
+}
+
 /// What is happening in the tab, in a row that is always there.
 function Status({ tab, working, install, children }: { tab?: Tab; working: boolean; install?: Lane["browserInstall"]; children?: React.ReactNode }) {
-  const installing = install && !install.done;
-  const status = tab?.error || install?.error ? "error" : working || installing ? "working" : tab?.loading ? "loading" : "idle";
-  const text =
-    installing ? <><strong>Installing Oya Browser</strong>{install.line && <span className="faint"> · {install.line}</span>}</>
-    : install?.error ? `Couldn't install Oya Browser: ${install.error}`
-    : status === "error" ? tab?.error
-    : status === "working" ? <><strong>Agent is browsing</strong>{tab?.activity && <span className={tab.acting ? undefined : "faint"}> · {tab.activity}</span>}</>
-    : status === "loading" ? `Loading ${hostOf(tab?.url)}…`
-    : tab?.url ? "Agent's browser · logins here stay with this project"
-    : "No page open";
+  const { status, text, loadTimeout } = statusMessage(tab, working, install);
   return (
-    <div className={`browser-status ${status}`} role="status" aria-live="polite">
+    <div className={`browser-status ${status}`} role="status" aria-live="polite" data-not-ours={loadTimeout || undefined}>
       {status === "working" ? <span className="busy-dot" aria-hidden="true" /> : <span className={`browser-status-dot ${status}`} aria-hidden="true" />}
       <span className="browser-status-text">{text}</span>
       {children}
