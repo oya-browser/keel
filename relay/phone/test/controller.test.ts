@@ -7,6 +7,7 @@ import { load, save, type Pairing } from "../src/link";
 import { PhoneStorage } from "./storage";
 import { desk, type Asked, type Desk, type Reply } from "./desk";
 import { terminalStream } from "../src/terminal-stream";
+import { isSpeaking } from "../src/speak";
 
 const LANE: LaneInfo = { id: "lane-1", title: "Checkout", agent: "agent-b", interface: "chat", session: "s-1", known: true, isolated: false, elsewhere: false, running: false, model: "m" };
 const SECRET = "ab".repeat(16);
@@ -63,6 +64,31 @@ async function begin(pairing: Partial<Pairing>, change: Partial<World> = {}) {
 }
 
 const record = (seq: number, event: string, data: unknown) => ({ seq, event, data });
+
+test("replacing a session in the same lane ends speech from the previous conversation", async () => {
+  const { far, state, world, app } = await begin({ token: "tok", confirmed: true });
+  const journal = "/p/p1/api/chat/events";
+  await far.until(() => state().projects);
+  app.open("p1", "lane-1");
+  await far.until(() => far.asked.some((a) => a.path.startsWith(journal)));
+  vi.stubGlobal("localStorage", { getItem: (key: string) => key === "oya-factory.read-aloud" ? "on" : null });
+  vi.stubGlobal("speechSynthesis", { cancel() {}, speak() {} });
+  vi.stubGlobal("SpeechSynthesisUtterance", class {});
+  try {
+    await far.push(journal, "caught-up", {});
+    await far.push(journal, "record", record(1, "turn", [
+      { op: "open", turn: "1", prompt: "Hi" },
+      { op: "text", turn: "1", kind: "say", step: "a", append: "Hello" },
+      { op: "close", turn: "1", reason: "done" },
+    ]));
+    await far.until(() => state().open?.view.cursor === 1);
+    expect(isSpeaking()).toBe(true);
+    world.lane = { session: "other" };
+    await app.refresh();
+    expect(state().open?.readState).toBe("unavailable");
+    expect(isSpeaking()).toBe(false);
+  } finally { vi.unstubAllGlobals(); }
+});
 
 test("a redeemed link shows its code and waits; confirming on the computer lets the phone in", async () => {
   const { world, far, state, kept } = await begin({ secret: SECRET }, { confirmed: false });

@@ -1,9 +1,11 @@
 // Dictation in the phone's message box: the mic beside the photo button, on the shared
 // recognizer (`desktop/src/voice/dictation.ts`). It writes the box and never sends.
-import { useEffect, useRef, useState } from "preact/hooks";
+import type { ComponentChildren } from "preact";
+import { useLayoutEffect, useEffect, useRef, useState } from "preact/hooks";
+import type { Turn } from "../../../desktop/src/reduce";
 import { available, said, start, type Ended, type Listening } from "../../../desktop/src/voice/dictation";
-import { Icon } from "./icons";
-import { canSpeak, hush, isSpeaking, onReadAloud, readAloud, setReadAloud } from "./speak";
+import { Icon, Spinner } from "./icons";
+import { canSpeak, hush, isSpeaking, latestReply, onReadAloud, readAloud, reading, setReadAloud, speak } from "./speak";
 
 export interface Mic { supported: boolean; listening: boolean; ended?: Ended; toggle(): void; stop(): void; abort(): void }
 
@@ -50,34 +52,48 @@ export function MicNote({ mic }: { mic: Mic }) {
   );
 }
 
-/** Redraw on read-aloud's changes: the switch and the speaking pill. */
-function useReadAloud(): { on: boolean; speaking: boolean } {
+/** Subscribe before the stream can complete, even on the first frame of a lane. */
+function useReadAloud() {
   const [, tick] = useState(0);
-  useEffect(() => onReadAloud(() => tick((n) => n + 1)), []);
-  return { on: readAloud(), speaking: isSpeaking() };
+  useLayoutEffect(() => onReadAloud(() => tick((n) => n + 1)), []);
+  return readAloud();
 }
 
-/** Above the composer while a reply is read: one tap stops it. */
-export function Speaking() {
-  const { speaking } = useReadAloud();
-  if (!speaking) return null;
-  return (
-    <button class="speaking" aria-live="polite" onClick={hush}>
-      <Icon name="speaker" size={16} />Reading the reply aloud · Tap to stop
-    </button>
-  );
+/** Keep the same accessible control on the live grid and in Chat. Retry runs directly
+ * from the tap so a phone that declined automatic audio gets a user gesture. */
+export function Speaking({ turns, title, children }: { turns: Turn[]; title: string; children: ComponentChildren }) {
+  const enabled = useReadAloud() && canSpeak();
+  const latest = enabled && latestReply(turns);
+  const phase = reading();
+  const busy = isSpeaking();
+  const blocked = phase === "blocked" && latest;
+  const label = busy ? "Stop reading" : "Read latest reply";
+  const hint = phase === "starting" ? "Starting…" : busy ? "Reading…" : "";
+  const toggle = () => busy ? hush() : latest && speak(latest);
+  return <>
+    <div class={enabled ? "bar-title audio" : "bar-title"}>
+      <h1 class={blocked ? "sr" : ""} tabIndex={-1}>{title}</h1>
+      <div aria-live="polite">
+        {blocked ? <button class="read-help" onClick={toggle}>Couldn’t start audio. Tap to read.</button> :
+          <p>{hint || children}</p>}
+      </div>
+    </div>
+    {(latest || busy) && <button class={`attach listen ${phase}`} aria-label={label} title={label} onClick={toggle}>
+      {phase === "starting" ? <Spinner /> : <Icon name="speaker" size={22} />}
+    </button>}
+  </>;
 }
 
-/** The "This phone" group in Settings: the read-aloud switch, where the phone can speak. */
+/** Keep the reason visible on phones without a speech engine. */
 export function ThisPhone() {
-  const { on } = useReadAloud();
-  if (!canSpeak()) return null;
+  const on = useReadAloud();
+  const available = canSpeak();
   return (
     <section class="group" aria-label="This phone">
       <label class="group-row">
         <span class="tile"><Icon name="speaker" size={18} /></span>
-        <p class="notice-text"><b>Read replies aloud</b><span>Speaks a finished reply in the lane you’re looking at.</span></p>
-        <input type="checkbox" role="switch" class="switch-toggle" checked={on} onChange={(e) => setReadAloud((e.target as HTMLInputElement).checked)} />
+        <p class="notice-text"><b>Read replies aloud</b><span>{available ? "Automatically reads new replies in Chat and Terminal." : "Read aloud is unavailable on this phone."}</span></p>
+        {available && <input type="checkbox" role="switch" class="switch-toggle" checked={on} onChange={(e) => setReadAloud((e.target as HTMLInputElement).checked)} />}
       </label>
     </section>
   );

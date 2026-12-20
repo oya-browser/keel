@@ -118,3 +118,22 @@ test("photo submission cannot pass earlier typing or send twice during the Enter
   expect(submit).toHaveBeenCalledOnce();
   expect(sent.map((s) => s.data)).toEqual(["a"]);
 });
+
+test.each(["toolbar", "return", "photo"])("%s submission interrupts speech immediately, ordinary keys do not", async (action) => {
+  const cancel = vi.fn();
+  vi.stubGlobal("SpeechSynthesisUtterance", class {});
+  vi.stubGlobal("speechSynthesis", { cancel });
+  vi.stubGlobal("localStorage", { getItem: () => "off" });
+  try {
+    const { queue, type } = setup();
+    type("x");
+    expect(cancel).not.toHaveBeenCalled();
+    await vi.runAllTimersAsync();
+    if (action === "toolbar") queue.push({ key: "enter" });
+    if (action === "return") type("\r");
+    if (action === "photo") expect(await queue.message(async () => true)).toBe(true);
+    expect(cancel).toHaveBeenCalledOnce();
+    queue.close();
+    await vi.runAllTimersAsync();
+  } finally { vi.unstubAllGlobals(); }
+});

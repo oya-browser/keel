@@ -2,9 +2,9 @@
 // bounded window with reader=1, so only the desktop runs lifecycle actions for that transcript.
 import { type Api } from "./api";
 import type { LaneInfo } from "./controller";
-import { EMPTY, fold, followed, type LaneView } from "./fold";
+import { EMPTY, fold, foldJournal, followed, type LaneView } from "./fold";
 import { follow } from "./follow";
-import { speak, watcher } from "./speak";
+import { refreshReply, watcher } from "./speak";
 import type { ServerEvent } from "./sse";
 
 const RECENT_BYTES = 600_000;
@@ -58,7 +58,7 @@ export function readLane(api: Api, options: Options) {
   let bytes = RECENT_BYTES;
   let state: ReadState = view.loaded ? "reconnecting" : "opening";
   let due: ReturnType<typeof setTimeout> | undefined;
-  let finished = watcher();
+  const finished = watcher();
   const base = `/p/${options.project}/api/`;
   let expansion: ReturnType<Api["stream"]> | undefined;
   let concurrent: ServerEvent[] = [];
@@ -67,18 +67,14 @@ export function readLane(api: Api, options: Options) {
     clearTimeout(due);
     due = undefined;
     options.draw(view.cut && bytes >= MOST_BYTES ? { ...view, cut: false } : view, state);
-    const done = state === "live" && finished(view);
-    if (done) speak(done);
   };
   const path = () => {
     const lane = options.info();
-    if (transcript) {
-      replay = EMPTY;
-      finished = watcher();
-    }
+    if (transcript) replay = EMPTY;
     return base + (transcript ? tail(lane, bytes) : journal(lane, view, !options.reconcile));
   };
   function each(event: ServerEvent) {
+    const replacing = replay && view.conv;
     if (replay) {
       replay = followed(replay, event);
       if (ready(event)) {
@@ -86,17 +82,21 @@ export function readLane(api: Api, options: Options) {
         else if (view.paging) view = { ...view, paging: "failed" };
         replay = undefined;
       }
-    } else if (transcript) view = followed(view, event);
-    else {
+    } else if (transcript) {
+      const before = view.conv;
+      view = followed(view, event);
+      if (state === "live" && event.event === "turn") finished(before, view.conv);
+    } else {
       const before = view.accepted;
       const shown = view.shown;
       const cursor = view.cursor;
-      view = fold(view, event);
+      view = foldJournal(view, event, state === "live" ? finished : undefined);
       if (expansion && view.cursor > cursor) concurrent.push(event);
       if (view.cursor > cursor) for (const text of view.steered ?? []) options.steered?.(view.cursor, text);
       if (view.accepted && view.accepted !== before) options.accepted(view.accepted);
       if (view.shown && view.shown !== shown) options.shown(view.shown);
     }
+    if (event.event === "caught-up") refreshReply(view.conv, replacing);
     if (ready(event)) state = "live";
     if (state === "live" && !replay) due ??= setTimeout(flush, FRAME_MS);
   }

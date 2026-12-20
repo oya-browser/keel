@@ -95,6 +95,12 @@ const RECORDS: { [event: string]: Apply | undefined } = {
 
 /** Fold one event from `/api/chat/events` into the lane. */
 export function fold(view: LaneView, event: ServerEvent): LaneView {
+  return foldJournal(view, event);
+}
+
+/** Notify the live reader only for new turn records. Snapshots can restore completed
+ * replies too, but they do not represent new speech or a new delivery. */
+export function foldJournal(view: LaneView, event: ServerEvent, onTurn?: (before: Conversation, after: Conversation) => void): LaneView {
   if (event.event === "page") {
     const { before, session, context, details } = JSON.parse(event.data);
     const prior = context?.length ? context.reduce(entry, EMPTY).conv.turns : undefined;
@@ -105,7 +111,10 @@ export function fold(view: LaneView, event: ServerEvent): LaneView {
     return { ...view, loaded: true, running };
   }
   if (event.event !== "record") return view;
-  return entry(view, JSON.parse(event.data));
+  const record: Entry = JSON.parse(event.data);
+  const next = entry(view, record);
+  if (record.event === "turn" && next.cursor > view.cursor) onTurn?.(view.conv, next.conv);
+  return next;
 }
 
 function entry(view: LaneView, record: Entry): LaneView {
