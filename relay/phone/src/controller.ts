@@ -541,6 +541,8 @@ export function start(pairing: Pairing | "bad" | undefined, seams: Seams): Contr
   }
 
   function cancelReads() {
+    // A replacement session can retire the reader without navigating away.
+    hush();
     clearTimeout(deadline);
     cancelCards();
     journal?.close();
@@ -618,6 +620,7 @@ export function start(pairing: Pairing | "bad" | undefined, seams: Seams): Contr
       },
       draw(view, readState) {
         if (id !== watching) return;
+        if (readState === "unavailable") hush();
         box.painted();
         const previous = store.get().open?.readState;
         if (previous === "live" && readState !== "live") holdQueue();
@@ -697,7 +700,6 @@ export function start(pairing: Pairing | "bad" | undefined, seams: Seams): Contr
   }
 
   function leave() {
-    hush();
     const open = store.get().open;
     if (open?.readState === "live" && reading && open.view.cursor && !open.view.paging) {
       recent = { scope: open.scope, target: reading, view: open.view };

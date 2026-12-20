@@ -1,6 +1,7 @@
 // One writer owns the PTY. Never replay input. The most recent small wheel batch is
 // replaceable, while a message with photos is exclusive through the desktop's Enter.
 import { utf8 } from "./bytes";
+import { beforeSend } from "./speak";
 
 type Input = { raw: string } | { key: string };
 type Item = { input: Input; wheels: number; bytes: number; direction: number };
@@ -29,6 +30,7 @@ export function terminalInput(send: (input: Input) => Promise<boolean>, failed: 
   let gap: ReturnType<typeof setTimeout> | undefined;
 
   function submitting() {
+    beforeSend();
     clearTimeout(timer);
     sending = true;
     timer = setTimeout(() => status?.("Sending…"), SLOW_MS);
@@ -102,6 +104,7 @@ export function terminalInput(send: (input: Input) => Promise<boolean>, failed: 
   /** A picture must not race earlier typing or let another Enter join its submission. */
   async function message(submit: () => Promise<boolean>) {
     if (closed || busy || pending.length || locked) return false;
+    beforeSend();
     locked = true;
     ready?.(false);
     try { return await submit(); }

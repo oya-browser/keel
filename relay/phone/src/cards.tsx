@@ -1,7 +1,7 @@
 // The cards that hold a turn until the person answers: a permission, a question, where a lane
 // browses, a plan to approve. Only a form the computer's window has to draw is left to it.
 import type { ComponentChildren } from "preact";
-import { useState } from "preact/hooks";
+import { useEffect, useState } from "preact/hooks";
 import type { Pending } from "./fold";
 import { Icon } from "./icons";
 import { Markdown } from "./markdown";
@@ -170,7 +170,13 @@ function Body({ head, main, actions }: { head: ComponentChildren; main: Componen
   );
 }
 
+/** Announce the pending request once its deferred controls have actually mounted. */
 export function Card({ card, answer, send }: { card: Pending; answer: Answer; send?: Send }) {
+  useEffect(() => {
+    // Wait for the actual heading to mount and never take focus from someone typing.
+    if (document.activeElement instanceof HTMLTextAreaElement) return;
+    document.getElementById(`card-${card.id}`)?.focus({ preventScroll: true });
+  }, [card.id]);
   const question = card.tool === QUESTION || card.kind === "question";
   const head = (
     <div class="card-head">

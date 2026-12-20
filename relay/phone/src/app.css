@@ -126,25 +126,19 @@ button.link { min-height: var(--row); padding: 0 4px; background: none; color: v
 }
 /* Row one: back, the lane's name over where it is, its state, and Stop while it works. The
    title takes the room the rest leaves, so a long name is cut last and never by a centred grid. */
-.bar-row { display: flex; align-items: center; gap: 4px; min-height: 52px; padding-right: 8px; }
+.bar-row { display: flex; align-items: center; gap: 10px; min-height: 56px; padding: 4px 12px 6px 0; }
 .bar-title { flex: 1; min-width: 0; padding: 6px 0; }
 .bar-title h1 { font: var(--headline); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .bar-title p { font: var(--footnote); color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-height: 18px; }
 .bar-title button.link { min-height: 18px; padding: 0; font: var(--footnote); font-weight: 600; position: relative; }
 .bar-title button.link::after { content: ""; position: absolute; inset: -13px -8px; }
-.bar .status-word { flex: none; font: 600 0.8125rem/1.2 var(--font); display: inline-flex; align-items: center; gap: 5px; padding: 0 4px; }
-.bar-stop {
-  flex: none; width: 44px; height: 44px; display: grid; place-items: center; background: none; position: relative; color: var(--bg);
-}
-.bar-stop::before { content: ""; position: absolute; width: 30px; height: 30px; border-radius: 50%; background: var(--text); }
-.bar-stop .icon { position: relative; }
 .back {
   flex: none; display: grid; place-items: center; width: 44px; height: 44px;
   color: var(--text); text-decoration: none;
 }
 .back:active { opacity: 0.55; }
 
-/* What a lane is doing: an icon tile on home, a coloured word under the lane's title. */
+/* The lane status tile on Home. */
 .tile { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 8px; flex-shrink: 0; color: var(--bg); background: var(--faint); }
 .tile.working { background: var(--raised); color: var(--text); }
 .tile.working .spinner { color: var(--text); }
@@ -152,10 +146,6 @@ button.link { min-height: var(--row); padding: 0 4px; background: none; color: v
 .tile.needs { background: var(--warn); }
 .tile.closed { background: var(--raised); color: var(--dim); }
 .tile .spinner { color: var(--bg); }
-.status-word { color: var(--dim); }
-.status-word.working { color: var(--text); }
-.status-word.needs { color: var(--warn); }
-.status-word::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 
 /* Home: a large title, then each project as an inset grouped list. */
 .home { flex: 1; overflow-y: auto; padding-bottom: calc(env(safe-area-inset-bottom) + 32px); }
@@ -260,7 +250,6 @@ button.group-row { background: none; border-radius: 0; }
 .switch-toggle::after { content: ""; position: absolute; top: 2px; left: 2px; width: 27px; height: 27px; border-radius: 50%; background: var(--text); transition: transform 0.2s; }
 .switch-toggle:checked { background: var(--accent); }
 .switch-toggle:checked::after { transform: translateX(20px); background: var(--bg); }
-.speaking { display: flex; align-items: center; gap: 8px; margin: 0 4px 6px; min-height: 36px; padding: 0 14px; border-radius: 18px; background: var(--surface); color: var(--text); font: var(--subhead); }
 .denied { margin: 16px 0 0; font: var(--footnote); color: var(--dim); }
 
 /* Lane: the conversation, iMessage-shaped. */
@@ -387,6 +376,12 @@ button.group-row { background: none; border-radius: 0; }
 }
 .attach:active { background: var(--fill); }
 .attach:disabled { opacity: 0.4; }
+.listen { background: var(--e2); border-radius: 50%; color: var(--text); }
+.listen.playing, .listen.starting { background: var(--accent-fill); color: var(--on-accent); }
+.listen.blocked, .read-help { color: var(--warn); }
+.bar-title:has(.read-help) { padding: 0; }
+.read-help { display: block; background: none; padding: 0; font: 600 .8125rem/1.2 var(--font); text-align: left; min-height: calc(1.25rem + 30px); }
+.bar-title.audio h1 { -webkit-line-clamp: 1; }
 .mic.listening { background: var(--accent-fill, var(--accent)); color: var(--on-accent, var(--bg)); animation: dictating 1.6s ease-in-out infinite; }
 @keyframes dictating { 50% { box-shadow: 0 0 0 5px rgb(213 255 64 / 0.25); } }
 @media (prefers-reduced-motion: reduce) { .mic.listening { animation: none; } }
@@ -639,10 +634,6 @@ a.lane-row:active { transform: scale(0.985); background: var(--e2); }
 
 /* Lane: a slim glass header, content, and at the bottom the field over the switch between views. */
 .bar.glass { background: linear-gradient(rgb(26 29 32 / 0.72), rgb(18 20 22 / 0.82)); box-shadow: inset 0 -0.5px 0 rgb(247 245 240 / 0.1); }
-.bar-row { min-height: 48px; }
-.bar-title p { font: 0.75rem/1.3 var(--mono); }
-.bar .status-word { font: 600 0.75rem/1 var(--mono); padding: 5px 9px; border-radius: 99px; background: var(--e2); }
-.bar .status-word.working { color: var(--accent); }
 .lane-tabs { flex: none; display: flex; gap: 2px; padding: 6px 8px calc(env(safe-area-inset-bottom) + 6px); border-radius: 22px 22px 0 0; }
 .lane-tabs button { flex: 1; min-height: 46px; padding: 4px 2px; border-radius: 14px; background: none; color: var(--faint); display: grid; justify-items: center; align-content: center; gap: 3px; font: 600 0.75rem/1 var(--font); }
 .lane-tabs button[aria-selected="true"] { color: var(--text); background: var(--key-face); box-shadow: var(--edge); }
@@ -703,7 +694,6 @@ a.lane-row:active { transform: scale(0.985); background: var(--e2); }
 
 /* The lane's header: back, the mark of what drives it, its name over where it runs, and its
    state as a chip with a light in it. */
-.bar-row { gap: 10px; min-height: 56px; padding: 4px 12px 6px 0; }
 .back { width: 44px; margin-right: -6px; }
 .mark { flex: none; width: 34px; height: 34px; border-radius: 10px; display: grid; place-items: center; background: var(--e2); color: var(--text); box-shadow: inset 0 0 0 0.5px rgb(247 245 240 / 0.1); }
 .bar-title h1 { font: 600 1.0625rem/1.2 var(--font); letter-spacing: -0.01em; }
@@ -922,8 +912,9 @@ a.lane-row:active { transform: scale(0.985); background: var(--e2); }
 /* Reflow when larger type leaves too little room for a single row. */
 .term-pane, .lane, .home, .settings { container-type: inline-size; }
 @container (width < 24rem) {
-  .bar-row:has(.halt) .mark { display: none; }
-  .bar-row:has(.halt) { gap: 6px; }
+  .bar-row:has(.halt, .listen) .mark { display: none; }
+  .bar-row:has(.halt, .listen) { gap: 6px; }
+  .bar-row:has(.listen) .lane-status:has(.halt) .chip { font-size: 0; gap: 0; }
 }
 @container (width < 20rem) {
   .term-keys, .term-extra { grid-template-columns: repeat(3,minmax(44px,1fr)); }

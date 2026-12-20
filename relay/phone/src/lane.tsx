@@ -3,7 +3,6 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { inspectActivity } from "../../../desktop/src/chat-follow";
-import { Card } from "./cards";
 import { Pictures, type Picture } from "./pictures";
 import { canSteer } from "./steer";
 import { deferred } from "./deferred";
@@ -13,13 +12,14 @@ import { Icon, Mark, Spinner, type IconName } from "./icons";
 import { TurnView } from "./turn";
 import { MicNote, Speaking, useMic } from "./voice";
 import { composerTaps, MessageAction } from "./message-action";
-import { hush, unlock } from "./speak";
+import { beforeSend } from "./speak";
 import { Waiting } from "./waiting";
 import { awaitingChecks } from "./previews";
 import { hasNewActivity, type LaneView } from "./fold";
 import { RECENT_TURNS } from "./lane-read";
 
 const Changes = deferred("Changes", () => import("./changes").then((m) => m.Changes));
+const Card = deferred("request", () => import("./cards").then((m) => m.Card));
 
 /** How close to the bottom still counts as being at the bottom, in pixels. */
 const NEAR_BOTTOM = 80;
@@ -76,8 +76,7 @@ function Composer({ open, app, online, chat, seed, check, lane }: { lane?: LaneI
   const send = async () => {
     if (!ready || !box.current || box.current.value !== text || !taps.begin()) return;
     mic.abort();
-    hush();
-    unlock();
+    beforeSend();
     setRefused("");
     const files = pictures.map(({ path, name, mime }) => ({ path, name, mime }));
     try {
@@ -147,7 +146,6 @@ function Composer({ open, app, online, chat, seed, check, lane }: { lane?: LaneI
       )}
       {declined && <p class="queue-note" role="status">Couldn’t join this turn. {open.view.running ? "Queue it for the next one." : "Send as a new message."}</p>}
       {online && deferred && ready && !declined && <p class="queue-note">{open.queued.length ? "Follows earlier messages." : "Sends when this turn finishes."}</p>}
-      <Speaking />
       <MicNote mic={mic} />
       <Waiting open={open} app={app} online={online} chat={chat} />
       {/* With nothing typed and nothing running: the things said most often, one tap from the
@@ -197,11 +195,6 @@ function Watching({ open, lane, app }: { open: Open; lane: LaneInfo; app: Contro
 function Dock({ open, app, online }: { open: Open; app: Controller; online: boolean }) {
   const cards = waiting(open);
   const first = cards[0];
-  useEffect(() => {
-    // A new card says so to a screen reader, but never takes the keyboard from someone typing.
-    if (!first || document.activeElement instanceof HTMLTextAreaElement) return;
-    document.getElementById(`card-${first.id}`)?.focus({ preventScroll: true });
-  }, [first?.id]);
   if (!first) return null;
   return (
     <fieldset class="dock" disabled={!online}>
@@ -430,10 +423,9 @@ export function LaneScreen({ state, app, stopped }: { state: State; app: Control
         <div class="bar-row">
           <a class="back" href="#home" aria-label="Back" onClick={back}><Icon name="back" size={24} /></a>
           <Mark mark={info?.mark} />
-          <div class="bar-title">
-            <h1 tabIndex={-1}>{info?.title || "Lane"}</h1>
-            <p>{state.status.kind === "reconnecting" ? <button class="link" onClick={app.retry}>Try now</button> : where}</p>
-          </div>
+          <Speaking turns={available && open.readState !== "opening" ? turns : []} title={info?.title || "Lane"}>
+            {state.status.kind === "reconnecting" ? <button class="link" onClick={app.retry}>Try now</button> : where}
+          </Speaking>
           <div class="lane-status">
             <p class={`chip ${online ? now : "offline"}`} role="status"><span class="light" />{status}</p>
             {tab === "chat" && !watched && open.view.running && (
