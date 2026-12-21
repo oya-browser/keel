@@ -14,7 +14,7 @@ import { DocumentImage } from "./MarkdownPreview";
 import { promptAttachments } from "../prompt-attachments";
 import { Working } from "./Working";
 import type { Call, Turn } from "../reduce";
-import { duration, isSleepWarning, turnFacts } from "../turn-facts";
+import { duration, isAgentWarning, turnFacts } from "../turn-facts";
 
 import { ChatEdit } from "./ChatEdit";
 import { describe, toolView, STATE_WORDS, type ToolView } from "../tool-view";
@@ -240,8 +240,8 @@ function Outcome({ turn }: { turn: Turn }) {
   if (state === "failed" || state === "agent-failed" || turn.closed === "failed") {
     // The shown-error watcher also reads this status independently of the alert above it.
     const visible = turn.failures.filter((f) => !f.history);
-    const sleepOnly = state !== "failed" && visible.length > 0 && visible.every((f) => isSleepWarning(f.message));
-    return <strong className="chat-outcome error" data-not-ours={sleepOnly || undefined}>
+    const warningsOnly = state !== "failed" && visible.length > 0 && visible.every((f) => isAgentWarning(f.message));
+    return <strong className="chat-outcome error" data-not-ours={warningsOnly || undefined}>
       <Icon name="x-circle" />{state === "failed" ? "Checks failed" : "Failed"}
     </strong>;
   }
@@ -290,7 +290,7 @@ function TurnFooter({ lane, index, turn, signedOutOnly }: { lane: string; index:
  *  in the lane's terminal, since `/login` is not a command a chat turn can run. */
 function Failure({ lane, message }: { lane: string; message: string }) {
   const agent = useStore((s) => s.lanes[lane]?.agent ?? "claude");
-  if (!signedOut(message)) return <p role="alert" className="error" data-not-ours={isSleepWarning(message) || undefined}>{message}</p>;
+  if (!signedOut(message)) return <p role="alert" className="error" data-not-ours={isAgentWarning(message) || undefined}>{message}</p>;
   return <div className="chat-signin" data-not-ours>
     <p role="alert" className="error">{AGENT_NAME[agent]} is signed out on this computer.</p>
     <button className="primary" onClick={() => signIn(lane, agent)}>Sign in to {AGENT_NAME[agent]}</button>

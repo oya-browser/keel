@@ -26,6 +26,7 @@ afterEach(() => {
 });
 
 const sleepWarning = "API Error: Your computer went to sleep mid-response. The response above may be incomplete.";
+const modelWarning = "There's an issue with the selected model (astr). It may not exist or you may not have access to it.";
 const pageTimeout = "localhost did not finish loading within 30 s.";
 
 function alert(textContent: string, marked: boolean) {
@@ -50,8 +51,8 @@ function watchAlerts(elements: ReturnType<typeof alert>[]) {
   return { observe, scan() { changed(); vi.runOnlyPendingTimers(); } };
 }
 
-test("the shown-error watcher skips only marked elements and still reports a neighbouring failure", () => {
-  const { scan } = watchAlerts([alert(sleepWarning, true), alert("Failed", true), alert("API Error: Service unavailable", false)]);
+test.each([sleepWarning, modelWarning])("reports a neighbouring failure alongside the marked warning: %s", (warning) => {
+  const { scan } = watchAlerts([alert(warning, true), alert("Failed", true), alert("API Error: Service unavailable", false)]);
   scan();
   expect(invoke).toHaveBeenCalledTimes(1);
   expect(invoke).toHaveBeenCalledWith("telemetry_report", expect.objectContaining({
@@ -59,8 +60,8 @@ test("the shown-error watcher skips only marked elements and still reports a nei
   }));
 });
 
-test("removing just the exclusion marker reports the same words once", () => {
-  const row = alert(pageTimeout, true);
+test.each([pageTimeout, modelWarning])("removing just the exclusion marker reports the same words once: %s", (message) => {
+  const row = alert(message, true);
   const { observe, scan } = watchAlerts([row]);
   expect(observe).toHaveBeenCalledWith(document.body, expect.objectContaining({
     attributes: true, attributeFilter: ["data-not-ours"],
@@ -72,11 +73,11 @@ test("removing just the exclusion marker reports the same words once", () => {
   scan();
   expect(invoke).toHaveBeenCalledTimes(1);
   expect(invoke).toHaveBeenCalledWith("telemetry_report", expect.objectContaining({
-    message: pageTimeout, tags: { kind: "shown", shown_in: "error" },
+    message, tags: { kind: "shown", shown_in: "error" },
   }));
 });
 
-test.each([sleepWarning, pageTimeout])("an uncaught exception still reports the same text as a marked warning: %s", (message) => {
+test.each([sleepWarning, modelWarning, pageTimeout])("an uncaught exception still reports the same text as a marked warning: %s", (message) => {
   start();
   window.dispatchEvent(Object.assign(new Event("error"), { error: new Error(message) }));
   expect(invoke).toHaveBeenCalledWith("telemetry_report", expect.objectContaining({

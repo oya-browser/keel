@@ -177,6 +177,7 @@ it("keeps sign-in recovery without a duplicate failure footer", () => {
 });
 
 const sleepWarning = "API Error: Your computer went to sleep mid-response. The response above may be incomplete.";
+const modelWarning = "There's an issue with the selected model (astr). It may not exist or you may not have access to it.";
 
 function failAfterPartial(messages: string[], history = false) {
   const lane = fixture.lanes.chat;
@@ -188,19 +189,25 @@ function failAfterPartial(messages: string[], history = false) {
   endTurn("failed");
 }
 
-it("shows the incomplete reply and Failed without reporting the sleep warning or its status", () => {
-  failAfterPartial([sleepWarning, sleepWarning]);
+it.each([sleepWarning, modelWarning])("keeps a repeated warning and Failed visible without reporting either: %s", (warning) => {
+  failAfterPartial([warning, warning]);
+  const text = renderToStaticMarkup(<>{warning}</>);
   const chat = renderChat();
   expect(chat).toContain("A partial reply");
-  expect(chat.split(sleepWarning)).toHaveLength(2);
-  expect(chat).toMatch(/<p role="alert" class="error" data-not-ours[^>]*>API Error:/);
+  expect(chat.split(text)).toHaveLength(2);
+  expect(chat).toContain(`<p role="alert" class="error" data-not-ours="true">${text}</p>`);
   expect(chat).toMatch(/class="chat-outcome error" data-not-ours[^>]*>.*Failed<\/strong>/);
   const turns = renderToStaticMarkup(<TurnView lane="chat" index={0} />);
-  expect(turns.match(/class="note error" data-not-ours[^>]*>API Error:/g)).toHaveLength(2);
+  expect(turns.split(`class="note error" data-not-ours="true">${text}`)).toHaveLength(3);
 });
 
-it("keeps another API failure and the mixed turn's outcome reportable in both views", () => {
-  failAfterPartial([sleepWarning, "API Error: Service unavailable"]);
+it("excludes Failed when a model warning and a sleep warning explain the whole failure", () => {
+  failAfterPartial([modelWarning, sleepWarning]);
+  expect(renderChat()).toMatch(/class="chat-outcome error" data-not-ours[^>]*>.*Failed<\/strong>/);
+});
+
+it.each([sleepWarning, modelWarning])("keeps another API failure and the mixed outcome reportable alongside %s", (warning) => {
+  failAfterPartial([warning, "API Error: Service unavailable"]);
   const chat = renderChat();
   expect(chat).toContain('class="error">API Error: Service unavailable');
   expect(chat).toMatch(/class="chat-outcome error">.*Failed<\/strong>/);
@@ -209,15 +216,15 @@ it("keeps another API failure and the mixed turn's outcome reportable in both vi
   for (const html of [chat, turns]) expect(html.match(/data-not-ours/g)).toHaveLength(1);
 });
 
-it("does not excuse an unexplained failure because a historical sleep warning exists", () => {
-  failAfterPartial([sleepWarning], true);
+it.each([sleepWarning, modelWarning])("keeps an unexplained failure reportable after a historical warning: %s", (warning) => {
+  failAfterPartial([warning], true);
   const chat = renderChat();
-  expect(chat).not.toContain(sleepWarning);
+  expect(chat).not.toContain(renderToStaticMarkup(<>{warning}</>));
   expect(chat).toMatch(/class="chat-outcome error">.*Failed<\/strong>/);
 });
 
-it("keeps a failed project check reportable even when the response was interrupted", () => {
-  failAfterPartial([sleepWarning]);
+it.each([sleepWarning, modelWarning])("keeps a failed project check reportable alongside %s", (warning) => {
+  failAfterPartial([warning]);
   fact("turn.gate", { status: "failed" });
   expect(renderChat()).toMatch(/class="chat-outcome error">.*Checks failed<\/strong>/);
 });

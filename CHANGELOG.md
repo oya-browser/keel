@@ -5,6 +5,7 @@ All notable changes to Keel are recorded here. Format follows Keep a Changelog.
 ## [Unreleased]
 
 ### Changed
+- Kept the warning about an unavailable or inaccessible model visible in Chat and Turns while excluding it from desktop error reports.
 - Brought desktop Chat’s layout, reasoning disclosures, check results and jump to latest to the phone. Copy replies and code, reuse prompts or draft a fix from reported problems.
 - Added next-message model and effort choices, @ file suggestions and / commands to phone Chat. Queued messages keep their choices across restarts.
 - Fixed Read replies aloud missing quick replies on the phone. Use the speaker in Chat or Terminal to replay the latest answer, stop playback or retry if audio couldn’t start.
