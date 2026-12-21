@@ -2,11 +2,18 @@
 import type { Usage } from "./reduce";
 
 const SLEEP_WARNING = "API Error: Your computer went to sleep mid-response. The response above may be incomplete.";
+const MODEL_WARNING = /^There's an issue with the selected model \((?<model>[^()\r\n\u2028\u2029]+)\)\. It may not exist or you may not have access to it\.$/u;
 
 /** Claude can repeat this interruption in its assistant and result frames. Match the whole
  * warning so a different API failure or any added diagnostic remains reportable. */
 export function isSleepWarning(message: string): boolean {
   return message.trim() === SLEEP_WARNING;
+}
+
+/** Keep provider warnings visible without counting them as desktop failures. Only the
+ * model name may vary so a second diagnostic in the same message still gets reported. */
+export function isAgentWarning(message: string): boolean {
+  return isSleepWarning(message) || Boolean(MODEL_WARNING.exec(message.trim())?.groups?.model.trim());
 }
 
 /** The turn's footer as `/cost` and the status line say it: how long, how much was read and
