@@ -36,6 +36,7 @@ $ErrorActionPreference = 'Continue'
 $app.CloseMainWindow() | Out-Null; Start-Sleep 12
 "still running after closing the window: " + ((Get-Process keel*,claude*,codex*,agy*,opencode* -ErrorAction SilentlyContinue | ForEach-Object { $_.Name }) -join ' ')
 Get-ChildItem "$env:USERPROFILE\.keel\tools" -Recurse -Depth 1 -ErrorAction SilentlyContinue | ForEach-Object FullName
-$git = "$env:USERPROFILE\.keel\tools\last\git\cmd\git.exe"
-if (Test-Path $git) { Get-ChildItem "$env:USERPROFILE\Dev\KeelWorkspace" -Directory | ForEach-Object { "== $($_.Name)"; & $git -C $_.FullName log --format='%h <%ae> %s'; & $git -C $_.FullName status --short } } else { 'no git of ours' }
+$git = Get-ChildItem $env:USERPROFILE -Recurse -Force -Filter git.exe -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match '\\cmd\\git.exe$' } | Select-Object -First 1 -ExpandProperty FullName
+"git used: $git"
+if ($git) { Get-ChildItem "$env:USERPROFILE\Dev\KeelWorkspace" -Directory | ForEach-Object { "== $($_.Name)"; & $git -C $_.FullName log --format='%h <%ae> %s'; & $git -C $_.FullName status --short } } else { 'no git of ours' }
 exit $code

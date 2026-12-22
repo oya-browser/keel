@@ -285,16 +285,20 @@ pub fn detect_all(root: &Utf8Path) -> Vec<Check> {
 /// Install what these checks need and the computer does not have: their runners, and in a trusted
 /// project its packages. Once each: a check runs after every turn, and a download that cannot
 /// work must not be tried after each. Not Apple's tools, which open a window nobody asked for.
+///
+/// `asked` is a person pressing Run checks: they have asked for what the project's own command
+/// needs, trusted or not, and a second press is a second try.
 fn have_what_they_need(
     root: &Utf8Path,
     checks: &[Check],
+    asked: bool,
     doing: impl Fn(String),
     stopped: impl Fn() -> bool,
 ) {
     static TRIED: std::sync::Mutex<std::collections::BTreeSet<String>> =
         std::sync::Mutex::new(std::collections::BTreeSet::new());
-    let first = |what: &str| !stopped() && TRIED.locked().insert(what.to_string());
-    let trusted = crate::permissions::trusted(crate::dev::project_of(root));
+    let first = |what: &str| !stopped() && (TRIED.locked().insert(what.to_string()) || asked);
+    let packages_too = may_install_packages(root, asked);
     for check in checks {
         let dir = root.join(&check.dir);
         for tool in crate::prepare::needs(&dir, &check.command) {
@@ -304,7 +308,7 @@ fn have_what_they_need(
                 let _ = crate::install::run(tool, |_| {}, &stopped);
             }
         }
-        if !trusted {
+        if !packages_too {
             continue;
         }
         for packages in crate::prepare::all_packages(root, &dir, &check.command) {
@@ -314,6 +318,12 @@ fn have_what_they_need(
             }
         }
     }
+}
+
+/// Whether a check may install the project's packages first: in a trusted project, or when a
+/// person pressed the button that runs it.
+fn may_install_packages(root: &Utf8Path, asked: bool) -> bool {
+    asked || crate::permissions::trusted(crate::dev::project_of(root))
 }
 
 /// What to do about the packages a failed check did not have, or `None` when it had them all.
@@ -343,6 +353,7 @@ async fn still_missing(root: &Utf8Path, check: &Check) -> Option<String> {
 async fn made_ready(
     root: &Utf8Path,
     checks: &[Check],
+    asked: bool,
     sink: &mut impl FnMut(GateEvent),
     cancelled: &impl Fn() -> bool,
 ) -> bool {
@@ -353,7 +364,9 @@ async fn made_ready(
         let (root, checks, stop) = (root.to_owned(), checks.to_vec(), stop.clone());
         tokio::task::spawn_blocking(move || {
             let doing = |what| drop(said.send(what));
-            have_what_they_need(&root, &checks, doing, || stop.load(Ordering::Relaxed));
+            have_what_they_need(&root, &checks, asked, doing, || {
+                stop.load(Ordering::Relaxed)
+            });
         })
     };
     loop {
@@ -420,7 +433,17 @@ pub async fn run_all(
     cancelled: impl Fn() -> bool,
 ) -> Verdict {
     // no-blocking: only delegates; `run_within` walks on its own thread and awaits the children.
-    run_within(root, sink, cancelled, GATE_CEILING).await
+    run_within(root, sink, cancelled, GATE_CEILING, false).await
+}
+
+/// `run_all` for a person who pressed the button, which also asks for the packages it needs.
+pub async fn run_asked(
+    root: &Utf8Path,
+    sink: impl FnMut(GateEvent),
+    cancelled: impl Fn() -> bool,
+) -> Verdict {
+    // no-blocking: only delegates, as `run_all` does.
+    run_within(root, sink, cancelled, GATE_CEILING, true).await
 }
 
 /// How long the checks may run in all before they are ended, however many there are. A suite that
@@ -435,6 +458,7 @@ async fn run_within(
     mut sink: impl FnMut(GateEvent),
     cancelled: impl Fn() -> bool,
     ceiling: std::time::Duration,
+    asked: bool,
 ) -> Verdict {
     // no-blocking: the walk is on its own thread, and the rest is a child process awaited.
     let checks = {
@@ -455,7 +479,7 @@ async fn run_within(
         };
     }
 
-    if !made_ready(root, &checks, &mut sink, &cancelled).await {
+    if !made_ready(root, &checks, asked, &mut sink, &cancelled).await {
         let commands: Vec<_> = checks.iter().map(|c| c.command.as_str()).collect();
         return Verdict {
             status: "aborted",
@@ -855,6 +879,14 @@ mod tests {
         (dir, root)
     }
 
+    /// The gate after a turn is nobody's press, so it leaves an untrusted project's packages.
+    #[test]
+    fn pressing_run_checks_is_what_installs_an_untrusted_projects_packages() {
+        let (_dir, root) = repo(&[]);
+        assert!(!may_install_packages(&root, false));
+        assert!(may_install_packages(&root, true));
+    }
+
     /// Every gate a project can already be stating, so Keel stops reporting "no check command" at
     /// a repository that has one under a name it did not know.
     #[test]
@@ -986,6 +1018,7 @@ mod tests {
             |_| {},
             || false,
             std::time::Duration::from_millis(300),
+            false,
         )
         .await;
         assert_eq!(verdict.status, "aborted");

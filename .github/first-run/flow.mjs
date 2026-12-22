@@ -21,7 +21,7 @@ async function windows() {
   const at = (pick) => run(`(()=>{const e=${pick}; if(!e) return null; e.scrollIntoView({block:'nearest'}); const r=e.getBoundingClientRect(); return [r.x+r.width/2,r.y+r.height/2]})()`);
   return {
     text: () => run("document.body.innerText"),
-    click: async (words) => { const p = await at(`[...document.querySelectorAll('button,[role=radio],[role=menuitem],[role=tab]')].filter(e=>!e.disabled&&e.offsetParent&&(e.innerText.trim().startsWith(${JSON.stringify(words)})||(e.ariaLabel??"").startsWith(${JSON.stringify(words)}))).at(-1)`); if (p) await press(p); return !!p; },
+    click: async (words, first) => { const p = await at(`[...document.querySelectorAll('button,[role=radio],[role=menuitem],[role=tab]')].filter(e=>!e.disabled&&e.offsetParent&&(e.innerText.trim().startsWith(${JSON.stringify(words)})||(e.ariaLabel??"").startsWith(${JSON.stringify(words)}))).at(${first ? 0 : -1})`); if (p) await press(p); return !!p; },
     type: async (words) => { const p = await at("[...document.querySelectorAll('textarea')].filter(e=>e.offsetParent).at(-1)"); if (!p) return false; await press(p); await send("Input.insertText", { text: words }); await sleep(300); for (const type of ["keyDown", "keyUp"]) await send("Input.dispatchKeyEvent", { type, key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: type === "keyDown" ? "\r" : undefined }); return true; },
     shot: async (file) => writeFileSync(file, Buffer.from((await send("Page.captureScreenshot")).data, "base64")),
   };
@@ -29,7 +29,7 @@ async function windows() {
 /** WKWebView, through accessibility, as a screen reader would. */
 function mac() {
   const ax = (...a) => { try { return execFileSync("/tmp/drv/ax", a, { encoding: "utf8", timeout: 30_000 }).trim(); } catch (e) { return String(e.stdout ?? "").trim() || "FAILED"; } };
-  return { text: async () => ax("text"), click: async (w) => ax("click", w) === "OK", type: async (w) => ax("type", w) === "OK", shot: async (f) => { try { execFileSync("screencapture", ["-x", f]); } catch { say("no picture"); } } };
+  return { text: async () => ax("text"), click: async (w, first) => ax("click", w, ...(first ? ["--first"] : [])) === "OK", type: async (w) => ax("type", w) === "OK", shot: async (f) => { try { execFileSync("screencapture", ["-x", f]); } catch { say("no picture"); } } };
 }
 const ui = system === "mac" ? mac() : await windows();
 const shot = (name) => ui.shot(`${shots}/${String(++n).padStart(2, "0")}-${name}.png`);
@@ -38,7 +38,7 @@ async function until(words, seconds) {
   while (Date.now() < end) { text = (await ui.text()) ?? ""; const hit = words.find((w) => text.includes(w)); if (hit) return hit; await sleep(1000); }
   say("waited for", words.join(" | "), "and saw:", text.replace(/\s+/g, " ").slice(-700));
 }
-async function click(words, wait = 1500) { for (let i = 0; i < 8; i++) { for (const w of [words].flat()) if (await ui.click(w)) { await sleep(wait); return true; } await sleep(1000); } say("no button:", words); await shot("no-button"); return false; }
+async function click(words, wait = 1500, first = false) { for (let i = 0; i < 8; i++) { for (const w of [words].flat()) if (await ui.click(w, first)) { await sleep(wait); return true; } await sleep(1000); } say("no button:", words); await shot("no-button"); return false; }
 const fail = (why) => { bad.push(why); say("PROBLEM:", why); };
 const line = async (re) => ((await ui.text()) ?? "").split("\n").filter((l) => re.test(l)).slice(0, 4).join(" / ");
 
@@ -74,7 +74,7 @@ say("first message →", ended, "| questions asked:", cards, "|", await line(/No
 if (ended !== "See changes" || /Not saved|was not committed/.test(await ui.text())) fail(`first message: ${ended} ${await line(/Not saved|was not committed/)}`);
 if (cards) fail(`${cards} questions before a new file`);
 // Claude signed out: the message has to end in a way to sign in.
-await click("New lane in"); await click("In the project"); await until(["What are we building"], 15);
+await click("New lane in"); await click("In the project", 1500, true); await until(["What are we building"], 15);
 await ui.type("Say hello"); const out = await until(["Sign in", "Did not finish", "Failed"], 90);
 await sleep(2000); await shot("claude-signed-out"); say("signed-out Claude →", await line(/sign|log ?in|missing|Failed/i));
 if (out !== "Sign in" && !/Sign in/.test(await ui.text())) fail("signed-out Claude offers no sign-in");

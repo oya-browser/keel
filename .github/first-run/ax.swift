@@ -22,7 +22,7 @@ case "text": print(all.map(words).filter { !$0.isEmpty }.joined(separator: "\n")
 case "click":
   app.activate()
   let hits = all.filter { press.contains((get($0, "AXRole") as? String) ?? "") && deep($0).hasPrefix(args[2]) }
-  guard let hit = hits.last, let p = centre(hit) else { print("NOTFOUND"); exit(3) }
+  guard let hit = args.contains("--first") ? hits.first : hits.last, let p = centre(hit) else { print("NOTFOUND"); exit(3) }
   mouse(p); print("OK")
 case "type":
   app.activate()

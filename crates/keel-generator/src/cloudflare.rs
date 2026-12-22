@@ -287,7 +287,7 @@ Promotion to production is a separate, gated step — see `infra/README.md`.
 
 /// The app's own build output, after the shared baseline (`crate::gitignore`): Next.js, OpenNext
 /// and Wrangler's local state.
-const APP_GITIGNORE: &str = ".next/\n.open-next/\n.wrangler/\n";
+const APP_GITIGNORE: &str = ".next/\n.open-next/\n.wrangler/\nnext-env.d.ts\n*.tsbuildinfo\n";
 
 // Recipes need real tabs, so this one is not a raw string.
 const MAKEFILE: &str = "# The gate. Keel and CI both run `make check`, so there is exactly one\n\
@@ -496,7 +496,7 @@ const FRONT_TSCONFIG: &str = r#"{
     "lib": ["ES2022", "DOM", "DOM.Iterable"],
     "module": "ESNext",
     "moduleResolution": "Bundler",
-    "jsx": "preserve",
+    "jsx": "react-jsx",
     "strict": true,
     "noEmit": true,
     "allowJs": true,
@@ -510,7 +510,7 @@ const FRONT_TSCONFIG: &str = r#"{
     // `import type`, so it is erased before anything is bundled — no backend code ships here.
     "paths": { "@/*": ["./*"], "@backend/*": ["../backend/src/*"] }
   },
-  "include": ["next-env.d.ts", "cloudflare-env.d.ts", "**/*.ts", "**/*.tsx", ".next/types/**/*.ts"],
+  "include": ["next-env.d.ts", "cloudflare-env.d.ts", "**/*.ts", "**/*.tsx", ".next/types/**/*.ts", ".next/dev/types/**/*.ts"],
   "exclude": ["node_modules", ".open-next"]
 }
 "#;
@@ -526,6 +526,8 @@ const config: NextConfig = {
   // Fail the build on a type error rather than shipping one. The default already does this; it is
   // written down because turning it off is a tempting five-second fix under deadline.
   typescript: { ignoreBuildErrors: false },
+  // Next would write an AGENTS.md of its own here each time it starts; the project has one.
+  agentRules: false,
 };
 
 export default config;
@@ -601,7 +603,7 @@ export default async function Home() {
   return (
     <main>
       <p className="eyebrow">{{NAME}}</p>
-      <h1>The frontend is talking to the backend.</h1>
+      <h1>{data ? "The frontend is talking to the backend." : "The frontend is running."}</h1>
       <p className="lede">
         This page is a React server component running in a Cloudflare Worker. It called the API
         Worker next to it over a service binding — an internal call with no public route, no CORS
@@ -833,6 +835,23 @@ mod tests {
             .unwrap_or_else(|| panic!("scaffold is missing {name}"))
             .1
             .clone()
+    }
+
+    /// Next rewrites a config that lacks these and leaves these files behind, so a new project
+    /// showed changes nobody made after its first preview and its first check.
+    #[test]
+    fn starting_and_checking_a_new_app_changes_nothing_git_sees() {
+        for template in [Template::App, Template::Stack] {
+            let files = files(template);
+            let config = get(&files, "frontend/tsconfig.json");
+            assert!(config.contains(r#""jsx": "react-jsx""#), "{template:?}");
+            assert!(config.contains(".next/dev/types/**/*.ts"), "{template:?}");
+            assert!(get(&files, "frontend/next.config.ts").contains("agentRules: false"));
+            let ignore = get(&files, ".gitignore");
+            for made in [".next/", "next-env.d.ts", "*.tsbuildinfo"] {
+                assert!(ignore.lines().any(|l| l == made), "{template:?}: {made}");
+            }
+        }
     }
 
     /// Every template starts from the shared baseline, and only the app adds web build output.

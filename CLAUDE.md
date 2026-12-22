@@ -815,7 +815,7 @@ one place that knows how, and a caller asks `install::missing(program)` then `in
   Apple's window, which opens only for a button somebody pressed.
 - **A repository only picks from that table** (`prepare.rs`). Its lockfile and scripts say which
   tools and which package install; never a URL, a version or a command of its own. Its packages are
-  installed unasked only in a trusted project, only with the lockfile frozen, and never where git
+  installed unasked only in a trusted project (pressing Run checks is asking), only with the lockfile frozen, and never where git
   does not ignore `node_modules`.
 - **An install is said, can be stopped and ends.** It joins one already running in another
   daemon, and it never spends the time limit of what waits on it.

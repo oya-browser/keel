@@ -259,6 +259,8 @@ http {
 /// what is committed, so it is un-ignored after the baseline's `.env.*`; the plaintext env, the
 /// rendered secrets and the age key never are.
 const STACK_GITIGNORE: &str = r#".next/
+next-env.d.ts
+*.tsbuildinfo
 !backend/.env.age
 backend/.env
 k8s/secrets.yaml
@@ -548,7 +550,7 @@ const FRONT_TSCONFIG: &str = r#"{
     "noEmit": true,
     "module": "esnext",
     "moduleResolution": "bundler",
-    "jsx": "preserve",
+    "jsx": "react-jsx",
     "incremental": true,
     "skipLibCheck": true,
     "esModuleInterop": true,
@@ -557,7 +559,7 @@ const FRONT_TSCONFIG: &str = r#"{
     "plugins": [{ "name": "next" }],
     "paths": { "@/*": ["./*"], "@backend/*": ["../backend/src/*"] }
   },
-  "include": ["next-env.d.ts", "**/*.ts", "**/*.tsx", ".next/types/**/*.ts"],
+  "include": ["next-env.d.ts", "**/*.ts", "**/*.tsx", ".next/types/**/*.ts", ".next/dev/types/**/*.ts"],
   "exclude": ["node_modules"]
 }
 "#;
@@ -572,6 +574,8 @@ const inDocker = process.env.DOCKER_BUILD === "true";
 const nextConfig: NextConfig = {
   output: inDocker ? "standalone" : undefined,
   typescript: { ignoreBuildErrors: inDocker },
+  // Next would write an AGENTS.md of its own here each time it starts; the project has one.
+  agentRules: false,
   // The API is reached through the same origin in every environment: nginx or the ingress
   // routes /api. In dev, Next proxies it to the local backend.
   async rewrites() {
