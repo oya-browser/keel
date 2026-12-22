@@ -956,7 +956,12 @@ mod tests {
         };
         let write = call("write", json!({"path": "src/a.txt", "content": "x"}));
         assert_eq!(decide(&write, &vars("acceptEdits"), &ask).decision, "allow");
-        assert_eq!(seen.into_inner().unwrap(), "/work/src/a.txt");
+        let seen = seen.into_inner().unwrap();
+        // As paths: Windows joins with its own separator.
+        assert_eq!(
+            camino::Utf8Path::new(seen.as_str().unwrap()),
+            camino::Utf8Path::new("/work/src/a.txt")
+        );
         // OpenCode expands `~`: joined to the checkout it passed as a file inside the project.
         let home = call("write", json!({"path": "~/.zshrc", "content": "x"}));
         assert_eq!(decide(&home, &vars("acceptEdits"), &yes).reason, HOME);

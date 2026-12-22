@@ -215,7 +215,10 @@ mod tests {
         let said = decide(&app);
         assert_eq!(
             (said.trust, said.folder),
-            (Trust::Inherited, Some(all.clone()))
+            (
+                Trust::Inherited,
+                keel_workspace::Real::real(all.as_path()).ok()
+            )
         );
         assert!(trusted(&app) && load(&app).is_empty());
         let later = all.join("later/deep");

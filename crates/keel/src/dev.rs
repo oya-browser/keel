@@ -557,10 +557,13 @@ fn packages(
 
 /// The project a checkout belongs to: trust is the project's, never a lane's.
 pub(crate) fn project_of(checkout: &Utf8Path) -> &Utf8Path {
+    // By path parts, not text: Windows separates them with `\`.
     checkout
-        .as_str()
-        .rsplit_once(&format!("/{}/", crate::worktree::DIR))
-        .map_or(checkout, |(root, _)| Utf8Path::new(root))
+        .ancestors()
+        .skip(1)
+        .find(|at| at.ends_with(crate::worktree::DIR))
+        .and_then(|lanes| lanes.parent()?.parent())
+        .unwrap_or(checkout)
 }
 
 /// Add a line to the log the preview shows.
