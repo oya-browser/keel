@@ -1,11 +1,11 @@
 // Signing an agent's CLI back in from a chat lane. A chat turn runs through the SDK, where
 // `/login` is not a command ("isn't available in this environment"), so the sign-in runs in the
 // lane's own terminal instead: a real PTY, where the CLI can open the browser and wait for it.
-import type { Agent } from "./store";
+import type { Agent, Lane } from "./store";
 import { runQuickCommand } from "./quick-commands";
 
-/// Each agent's own sign-in command. Antigravity has no login subcommand (agy 1.4.4): running
-/// `agy` itself starts its Google sign-in, which is what the daemon's own message tells people.
+/// Each agent's own sign-in command. Antigravity's is `agy` itself, which takes a typed code: the
+/// way in for an agy from before `agy login`, and for a browser that cannot come back here.
 const SIGN_IN: Record<Agent, string> = {
   claude: "claude auth login",
   codex: "codex login",
@@ -23,6 +23,27 @@ export function signedOut(message: string): boolean {
   return SIGNED_OUT.test(message);
 }
 
+/// What a failure says about the agent's sign-in: `out`, `unsure` when the agent stopped without
+/// a reason, or nothing. The daemon names it; the wording is read for journals from before it did.
+export function signInTrouble(f: { kind: string; message: string }): "out" | "unsure" | undefined {
+  if (["authentication_failed", "oauth_org_not_allowed"].includes(f.kind) || signedOut(f.message)) return "out";
+  return f.kind === "auth_unsure" ? "unsure" : undefined;
+}
+
+/// Whether the lane's last message was refused for being signed out. What is queued behind it waits:
+/// each would fail the same way, and the last of them would be the one kept to send again.
+export function awaitsSignIn(l: Lane): boolean {
+  const last = l.conv.turns.at(-1);
+  return !!l.sent && last?.closed === "failed" && last.failures.some((f) => !f.history && signInTrouble(f) === "out");
+}
+
+/// A turn's own failures, with being signed out said once: Claude Code says it twice a turn.
+export function oncePerCause<F extends { kind: string; message: string; history: boolean }>(failures: F[]): F[] {
+  const own = failures.filter((f) => !f.history);
+  const first = own.findIndex(signInTrouble);
+  return own.filter((f, i) => i === first || !signInTrouble(f));
+}
+
 /// A turn's failures as they are drawn: a signed-out agent says so more than once in one turn
 /// (the CLI's "Not logged in", then the result that carries it again), and each became its own
 /// sign-in button. One sign-in however many times it was said, and no message twice.
@@ -34,6 +55,9 @@ export function distinct(messages: string[]): string[] {
     return (offered = true);
   });
 }
+
+/// Whether `agent`'s sign-in finishes in the browser alone. OpenCode asks which provider first.
+export const signsInHere = (agent: Agent) => agent !== "opencode";
 
 /// The command that signs `agent` in.
 export function signInCommand(agent: Agent): string {

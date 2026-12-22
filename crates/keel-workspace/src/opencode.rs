@@ -18,6 +18,9 @@ use serde_json::{Value, json};
 
 use crate::Kind;
 
+mod two;
+pub use two::{known_as, normal};
+
 /// Parts sent in one read, and when catching up on a session that was already long.
 pub(crate) const MAX_PARTS: u64 = 1_500;
 /// A part larger than this is sent as a stub: one image attached to a prompt is 1.5 MB.
@@ -63,6 +66,15 @@ pub(crate) fn open(db: &Utf8Path) -> Option<rusqlite::Connection> {
     Some(c)
 }
 
+/// The table holding session `id`: OpenCode 2 keeps its own beside OpenCode 1's.
+pub(crate) fn table_of(c: &rusqlite::Connection, id: &str) -> &'static str {
+    if two::has(c, id) {
+        "session_v2"
+    } else {
+        "session"
+    }
+}
+
 /// Whether session `id` ran in `cwd`. The id alone would let any request read any conversation
 /// on the machine.
 pub fn session_in(db: &Utf8Path, cwd: &Utf8Path, id: &str) -> bool {
@@ -70,10 +82,13 @@ pub fn session_in(db: &Utf8Path, cwd: &Utf8Path, id: &str) -> bool {
         return false;
     }
     let Some(c) = open(db) else { return false };
+    let table = table_of(&c, id);
     let dir: Option<String> = c
-        .query_row("SELECT directory FROM session WHERE id = ?1", [id], |r| {
-            r.get(0)
-        })
+        .query_row(
+            &format!("SELECT directory FROM {table} WHERE id = ?1"),
+            [id],
+            |r| r.get(0),
+        )
         .ok();
     dir.is_some_and(|d| crate::moved::same_place(Utf8Path::new(&d), cwd))
 }
@@ -89,11 +104,23 @@ pub fn started(
     taken: fn(&str) -> bool,
 ) -> Option<String> {
     let c = open(db)?;
+    ["session_v2", "session"]
+        .into_iter()
+        .find_map(|table| started_in(&c, table, cwd, since, taken))
+}
+
+fn started_in(
+    c: &rusqlite::Connection,
+    table: &str,
+    cwd: &Utf8Path,
+    since: i64,
+    taken: fn(&str) -> bool,
+) -> Option<String> {
     let mut q = c
-        .prepare(
-            "SELECT id, directory FROM session WHERE parent_id IS NULL AND time_created >= ?1 \
-             ORDER BY time_created LIMIT 64",
-        )
+        .prepare(&format!(
+            "SELECT id, directory FROM {table} WHERE parent_id IS NULL AND time_created >= ?1 \
+             ORDER BY time_created LIMIT 64"
+        ))
         .ok()?;
     let found = q
         .query_map([since], |r| {
@@ -136,6 +163,9 @@ pub(crate) fn parts(
     max: u64,
 ) -> Option<(Vec<String>, u64)> {
     let c = open(db)?;
+    if two::has(&c, session) {
+        return two::parts(&c, session, from, max);
+    }
     let last_user = last_user(&c, session);
     let rows = rows(&c, session, from, max)?;
     let whole = (rows.len() as u64) < max;
@@ -299,6 +329,9 @@ fn ended(id: &str, msg: &Value) -> Option<String> {
 /// Where to start so that a replay sends the last [`MAX_PARTS`] parts and no more.
 pub(crate) fn replay_start(db: &Utf8Path, session: &str) -> Option<u64> {
     let c = open(db)?;
+    if two::has(&c, session) {
+        return Some(two::replay_start(&c, session, MAX_PARTS));
+    }
     let id: Option<String> = c
         .query_row(
             "SELECT id FROM part WHERE session_id = ?1 ORDER BY id DESC LIMIT 1 OFFSET ?2",
@@ -323,6 +356,9 @@ pub(crate) struct Child {
 /// The sessions `parent` started, oldest first.
 pub(crate) fn children(db: &Utf8Path, parent: &str, max: usize) -> Option<Vec<Child>> {
     let c = open(db)?;
+    if two::has(&c, parent) {
+        return two::children(&c, parent, max);
+    }
     let mut q = c
         .prepare(
             "SELECT s.id, s.agent, s.time_created, s.time_updated, \
@@ -351,7 +387,10 @@ pub(crate) fn children(db: &Utf8Path, parent: &str, max: usize) -> Option<Vec<Ch
 pub(crate) fn child_of(db: &Utf8Path, parent: &str, child: &str) -> bool {
     open(db).is_some_and(|c| {
         c.query_row(
-            "SELECT 1 FROM session WHERE id = ?1 AND parent_id = ?2",
+            &format!(
+                "SELECT 1 FROM {} WHERE id = ?1 AND parent_id = ?2",
+                table_of(&c, child)
+            ),
             [child, parent],
             |_| Ok(()),
         )

@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { type Endpoint, isRejected } from "./api";
 import { useStore } from "./store";
+import { ensureTool, MissingGit } from "./tools";
 
 /** Temporary daemons exist only for the operation; late completion still releases them. */
 export async function projectScratch(): Promise<{ ep: Endpoint; done: () => void }> {
@@ -22,13 +23,15 @@ type Rejected = (error: unknown) => void;
 interface Progress {
   active: () => boolean;
   setBusy: (what?: string) => void;
+  /** What the operation waits on first, in words: "Installing Git…". */
+  setDoing: (what?: string) => void;
   setError: (message?: string) => void;
   setCreated: (path: string) => void;
 }
 
 /** Reserve synchronously before React can render a second submit. Once creation succeeds,
  * subsequent attempts can only open the existing folder, even after a failed handoff. */
-export function projectActions({ active, setBusy, setCreated, setError }: Progress) {
+export function projectActions({ active, setBusy, setDoing, setCreated, setError }: Progress) {
   let pending = false;
   let created: string | undefined;
   // A transport error may have lost a successful reply. Reuse its key for the same
@@ -50,6 +53,10 @@ export function projectActions({ active, setBusy, setCreated, setError }: Progre
     let done = () => {};
     try {
       const scratch = await projectScratch(); done = scratch.done;
+      if (!active()) return;
+      // A new project is made without Git when it cannot be had, and gets its repository later.
+      await ensureTool(scratch.ep, "git", (what) => { if (active()) setDoing(what); })
+        .catch((e) => { if (what !== "create") throw new MissingGit(String((e as Error).message)); });
       if (!active()) return;
       const operation = attempts.get(request) ?? crypto.randomUUID();
       attempts.set(request, operation);
@@ -82,10 +89,11 @@ export function projectActions({ active, setBusy, setCreated, setError }: Progre
 export function useProjectCreation() {
   const [parent, setParent] = useState<string>();
   const [busy, setBusy] = useState<string>();
+  const [doing, setDoing] = useState<string>();
   const [error, setError] = useState<string>();
   const [created, setCreated] = useState<string>();
   const alive = useRef(true);
-  const [actions] = useState(() => projectActions({ active: () => alive.current, setBusy, setCreated, setError }));
+  const [actions] = useState(() => projectActions({ active: () => alive.current, setBusy, setDoing, setCreated, setError }));
   useEffect(() => {
     alive.current = true;
     void invoke<string>("projects_dir").then(
@@ -97,7 +105,7 @@ export function useProjectCreation() {
   async function run(what: string, act: Creation, rejected?: Rejected) {
     if (parent) await actions.run(what, act, rejected, parent);
   }
-  return { parent, setParent, busy, error, setError, created, run, reopen: actions.reopen, resetOperation: actions.resetOperation };
+  return { parent, setParent, busy, doing, error, setError, created, run, reopen: actions.reopen, resetOperation: actions.resetOperation };
 }
 
 /** Preview the effective path using the resolved platform’s separators without reserving a name. */

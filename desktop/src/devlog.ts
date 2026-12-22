@@ -15,7 +15,10 @@ export const urlIn = (lines: string[]) => {
 /// Why a dev server that was started is not running, in the words someone would act on.
 export function whyStopped(log: string[]): string | undefined {
   const text = log.slice(-40).join("\n");
-  if (/command not found|Cannot find module|ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND|not recognized as an internal/.test(text)) return "Its dependencies are not installed.";
+  // Our own words for an install that failed, which already say what and why.
+  const ours = /^Couldn't install .*$/m.exec(text);
+  if (ours) return ours[0];
+  if (/command not found|Cannot find module|ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND|not recognized as an internal/.test(text)) return "Its packages are not installed.";
   if (/EADDRINUSE|address already in use/.test(text)) return "Its port is already taken by another process.";
   if (log.length) return "It exited.";
   return undefined;

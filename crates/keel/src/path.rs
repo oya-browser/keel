@@ -122,6 +122,10 @@ pub fn adopt_shell_path() {
         .map(|p| std::env::split_paths(&p).collect())
         .unwrap_or_default();
     // Where Claude Code, Codex, Antigravity and OpenCode install, each read from its installer.
+    let (first, last) = crate::install::owned::bin_dirs();
+    // Once each: a `keel` started by a daemon inherits a PATH that already has them.
+    dirs.retain(|dir| !first.contains(dir) && !last.contains(dir));
+    dirs.splice(0..0, first);
     let home = std::env::var_os("USERPROFILE").map(std::path::PathBuf::from);
     let app_data = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from);
     let installs = [
@@ -140,6 +144,7 @@ pub fn adopt_shell_path() {
     if let Some(programs) = std::env::var_os("ProgramFiles") {
         include_git_tools(&mut dirs, std::path::Path::new(&programs));
     }
+    dirs.extend(last);
     if let Ok(joined) = std::env::join_paths(dirs) {
         // Safety: called once, at the top of main, before any thread is spawned.
         unsafe { std::env::set_var("PATH", joined) };
@@ -161,6 +166,11 @@ pub fn adopt_shell_path() {
         }
     };
 
+    // Ours go first only where the person's own copy does not run; see `install::owned`.
+    let (first, last) = crate::install::owned::bin_dirs();
+    for dir in &first {
+        push(&dir.to_string_lossy());
+    }
     if let Some(from_shell) = shell_path() {
         for dir in from_shell.split(':') {
             push(dir);
@@ -172,10 +182,18 @@ pub fn adopt_shell_path() {
     for dir in well_known() {
         push(&dir);
     }
+    for dir in &last {
+        push(&dir.to_string_lossy());
+    }
 
     if !parts.is_empty() {
         // Safety: called once, at the top of main, before any thread is spawned.
         unsafe { std::env::set_var("PATH", parts.join(":")) };
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(dir) = crate::install::owned::developer_dir() {
+        // Safety: as above.
+        unsafe { std::env::set_var("DEVELOPER_DIR", dir) };
     }
 }
 

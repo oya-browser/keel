@@ -24,6 +24,7 @@ vi.mock("../store", () => ({
   AGENT_NAME: { codex: "Codex", claude: "Claude Code" }, JOB_PREFIX: "Background job ", rememberedCommands: () => [], oneShot: () => false,
   useStore: (select: (state: typeof fixture) => unknown) => select(fixture),
 }));
+vi.mock("../streams", () => ({ open: vi.fn() }));
 vi.mock("./PreReview", () => ({ LaneDock: () => null }));
 vi.mock("./StatusBar", () => import("../activity"));
 vi.mock("react-virtuoso", () => ({

@@ -5,6 +5,13 @@ All notable changes to Keel are recorded here. Format follows Keep a Changelog.
 ## [Unreleased]
 
 ### Changed
+- Oya Factory now installs what a new computer is missing: Git, Node, the GitHub CLI, pnpm, Yarn, Bun, Wrangler and the coding agents. A Mac no longer needs Apple's developer tools or Homebrew to start.
+- A signed-out agent shows a sign-in button on the message that failed. Claude Code, Codex and Antigravity finish in the browser and the message is sent again. Antigravity no longer opens a Google page by itself.
+- Preview and checks install a project's tools and packages first. A project you haven't trusted asks before installing packages.
+- Trusting a folder now covers the folders inside it, and trust can be stopped for one of them. Folders trusted before cover only themselves until they are trusted again.
+- Added a default workspace in Settings.
+- Fixed OpenCode hanging at its first message, and put its commands and edits behind the same approvals as the other agents.
+- Fixed new Cloudflare projects failing to load in the preview.
 - Added cloning by GitHub HTTPS URL so public repositories open without signing in. Added Git setup help, GitHub CLI sign-in and retries that keep the chosen repository and folder.
 - Kept the warning about an unavailable or inaccessible model visible in Chat and Turns while excluding it from desktop error reports.
 - Brought desktop Chat’s layout, reasoning disclosures, check results and jump to latest to the phone. Copy replies and code, reuse prompts or draft a fix from reported problems.

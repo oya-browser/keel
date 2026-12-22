@@ -1,6 +1,6 @@
 // The chat offers a sign-in for exactly the agents' signed-out wording, and every agent has a command.
 import { expect, it } from "vitest";
-import { distinct, signedOut, signInCommand } from "./sign-in";
+import { distinct, signedOut, signInCommand, signInTrouble } from "./sign-in";
 
 it("a turn that says it is signed out twice offers one sign-in, and no failure is drawn twice", () => {
   expect(distinct(["Not logged in · Please run /login", "Invalid API key · Please run /login"])).toEqual(["Not logged in · Please run /login"]);
@@ -14,6 +14,13 @@ it("reads Claude's and Codex's signed-out messages as signed out, and nothing el
   expect(signedOut("Antigravity isn't signed in. Run agy in a terminal and finish signing in with your Google account, then send again.")).toBe(true);
   expect(signedOut("OpenCode has no provider signed in. Run opencode auth login in a terminal")).toBe(true);
   expect(signedOut("Credit balance is too low")).toBe(false);
+});
+
+it("the daemon's word for a failure decides, whatever the provider wrote", () => {
+  expect(signInTrouble({ kind: "authentication_failed", message: "Incorrect API key provided" })).toBe("out");
+  expect(signInTrouble({ kind: "auth_unsure", message: "Antigravity ended without finishing the turn." })).toBe("unsure");
+  expect(signInTrouble({ kind: "api_error", message: "Not logged in · Please run /login" })).toBe("out");
+  expect(signInTrouble({ kind: "rate_limit", message: "Out of quota" })).toBeUndefined();
 });
 
 it("every agent signs in with its own command", () => {

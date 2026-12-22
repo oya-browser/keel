@@ -6,6 +6,8 @@ const shell = vi.hoisted(() => ({ openProject: vi.fn(), setState: vi.fn() }));
 vi.mock("./store", () => ({ useStore: { getState: () => shell, setState: shell.setState } }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("./telemetry", () => ({ report: vi.fn() }));
+const tool = vi.hoisted(() => vi.fn());
+vi.mock("./tools", () => ({ ensureTool: tool, MissingGit: class extends Error {} }));
 import { projectActions, projectDestination, projectScratch } from "./project-creation";
 it("preserves Windows home paths, spaces and Unicode", () => {
   expect(projectDestination("C:\\Users\\A Person\\Dev\\KeelWorkspace", "backend")).toBe("C:\\Users\\A Person\\Dev\\KeelWorkspace\\backend");
@@ -18,8 +20,9 @@ it("preserves macOS paths and avoids duplicate separators", () => {
 const path = "/projects/demo";
 function setup() {
   vi.resetAllMocks();
+  tool.mockResolvedValue(undefined);
   vi.mocked(invoke).mockResolvedValue({ port: 1234, token: "fixture" }).mockResolvedValueOnce("/scratch");
-  const ui = { active: () => true, setBusy: vi.fn(), setCreated: vi.fn(), setError: vi.fn() };
+  const ui = { active: () => true, setBusy: vi.fn(), setDoing: vi.fn(), setCreated: vi.fn(), setError: vi.fn() };
   return { ui, make: vi.fn().mockResolvedValue({ path }), ...projectActions(ui) };
 }
 
@@ -55,12 +58,24 @@ it("allows a new attempt after a failed checkout without opening a missing folde
 it("releases scratch and skips checkout if the user leaves during startup", async () => {
   const { make } = setup();
   let active = true;
-  const action = projectActions({ active: () => active, setBusy: vi.fn(), setCreated: vi.fn(), setError: vi.fn() });
+  const action = projectActions({ active: () => active, setBusy: vi.fn(), setDoing: vi.fn(), setCreated: vi.fn(), setError: vi.fn() });
   const pending = action.run("repo", make);
   active = false;
   await pending;
   expect(make).not.toHaveBeenCalled();
   expect(invoke).toHaveBeenLastCalledWith("close_project", { path: "/scratch" });
+});
+
+it("a computer that cannot get Git still makes a project, and says so for a clone", async () => {
+  const { run, make } = setup();
+  const reject = vi.fn();
+  tool.mockRejectedValue(new Error("no connection"));
+  await run("repo", make, reject);
+  expect(reject.mock.calls[0][0].message).toBe("no connection");
+  expect(make).not.toHaveBeenCalled();
+  vi.mocked(invoke).mockResolvedValueOnce("/scratch");
+  await run("create", make);
+  expect(make).toHaveBeenCalledOnce();
 });
 
 it("closes the scratch project when the daemon fails to start", async () => {

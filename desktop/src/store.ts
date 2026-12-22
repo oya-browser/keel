@@ -4,6 +4,7 @@
 // streamed token re-renders the one block it landed in. Updates arrive one batch per frame from
 // the stream worker, never one per event.
 
+import { readTrustAgain, trustedThrough, type Trusted } from "./trust-from";
 import { readSetup, readSetupRecord, SKILLS_CHANGED, type Readiness, type SetupRecord, type Warning } from "./setup";
 import { childScope, disconnectedChildren, type ChildSnapshot } from "./subagents";
 import { create } from "zustand";
@@ -14,12 +15,12 @@ import { decline, declined, momentary, rekey, rekeyDrafts, structural, type Move
 import { useEditorFiles } from "./editor-files";
 import { applyFact, applyFrames, chatIdle, interrupt, appendTranscript, restoreTranscript, type Conversation, type Fact, type Frame } from "./reduce";
 import { open as openStream, type Stream } from "./streams";
-import { signIn } from "./sign-in";
+import { awaitsSignIn, signIn } from "./sign-in";
 import { endBanner, needsYou, notify } from "./notify";
 import type { Observation } from "./session-usage";
 import { sessionEnded } from "./activity";
 import { createLaneNames, restoredNaming, sessionForLane, type Naming } from "./lane-names";
-import { acceptedReceipt, backToComposer, composerAfterSend, submissionBlock, type FileReference } from "./chat-files";
+import { acceptedReceipt, fatalPatch, backToComposer, composerAfterSend, submissionBlock, type FileReference } from "./chat-files";
 import { requestChatFocus } from "./chat-focus";
 import { canDrain, canSteer, queuedMessage, savedQueue, stoppedDraft, type Outgoing } from "./chat-delivery";
 import { shownTool } from "./mcp-display";
@@ -114,6 +115,12 @@ export interface Dev {
   elsewhere: boolean;
   owner: string;
   detected?: string | null;
+  /// Tools the detected command needs that this computer does not have.
+  missing?: string[];
+  /// The command that installs the project's packages, when they are not there.
+  packages?: string | null;
+  /// What a start is installing right now.
+  doing?: string | null;
   log: string[];
 }
 
@@ -158,7 +165,7 @@ export function rememberedCommands(agent: Agent | undefined): string[] | undefin
   try { const saved = JSON.parse(localStorage.getItem(COMMANDS_KEY + (agent ?? "claude")) ?? "null"); return Array.isArray(saved) ? saved.filter((c) => typeof c === "string") : undefined; } catch { return undefined; }
 }
 
-function makeReceipt(lane: Lane, prompt: string, attachments: Attachment[], wt?: string, system?: string, references?: FileReference[]): NonNullable<Lane["receipt"]> {
+export function makeReceipt(lane: Lane, prompt: string, attachments: Attachment[], wt?: string, system?: string, references?: FileReference[]): NonNullable<Lane["receipt"]> {
   if (lane.continuation) system = [system, lane.continuation].filter(Boolean).join("\n\n");
   return { id: crypto.randomUUID(), prompt, session: lane.known ? lane.session : undefined, mode: lane.mode ?? "acceptEdits", model: lane.model, effort: lane.effort, wt, system, references, attachments: attachments.map(({ path, name, mime }) => ({ path, name, mime })) };
 }
@@ -271,6 +278,12 @@ export interface Lane {
   /// composer says it (`writerName`) — a lane's title, or `terminal` for one outside Keel.
   waiting?: string;
   receipt?: { id: string; prompt: string; session?: string; mode: string; model?: string; effort?: Effort; wt?: string; system?: string; attachments?: Attachment[]; references?: FileReference[] };
+  /// The last message the daemon accepted, kept so a signed-out agent can be sent it again.
+  sent?: Lane["receipt"];
+  /// The last message the daemon accepted from any screen. Never saved: a replay says it again.
+  acceptedId?: string;
+  /// What the turn waits on before the agent speaks, in words.
+  doing?: string;
   /// A receipt the person discarded as unconfirmed. The daemon may still have accepted it, and its
   /// `accepted` record then arrives: the prompt is running, so it must not stay in the composer.
   discarded?: { id: string; prompt: string; paths?: string[] };
@@ -301,6 +314,8 @@ interface State {
   extensionsSection?: "agents";
   /// Whether each project is trusted, for the marker that says so while it holds.
   trusted: Record<string, boolean>;
+  /// The folder above a project that its trust comes from, when it does.
+  trustFrom: Record<string, string | undefined>;
   /** An unsaved, project-bound trust decision; never persisted with the workspace. */
   trustRequest: TrustRequest | null;
   /// What is missing from each project's agent setup, for the warning that says so.
@@ -360,7 +375,8 @@ interface State {
   refreshJobs(lane: string): Promise<void>;
   stopJob(lane: string, id: string): Promise<void>;
   refreshDev(lane: string): Promise<void>;
-  dev(lane: string, start: boolean): Promise<void>;
+  /// `install`: the person pressed a button that says what will be installed.
+  dev(lane: string, start: boolean, install?: boolean): Promise<void>;
   resume(project: string, session: Session): void;
   discard(lane: string, force: boolean): Promise<void>;
   select(lane: string): void;
@@ -388,7 +404,7 @@ const watchers = new Map<string, Stream>();
 interface Saved {
   order: string[];
   projects: { path: string; lanes: string[]; collapsed?: boolean }[];
-  lanes: { id: string; project: string; title: string; naming?: Naming; session?: string; isolated?: boolean; wt?: string; agent?: Agent; known?: boolean; queued?: QueuedMessage[]; continuation?: string; attachments?: Attachment[]; references?: FileReference[]; questionDrafts?: QuestionDrafts; shipDismissed?: string; interface?: ChatInterface; draft?: string; model?: string; effort?: Effort; mode?: "plan" | "acceptEdits"; managed?: boolean; receipt?: Lane["receipt"]; discarded?: Lane["discarded"] }[];
+  lanes: { id: string; project: string; title: string; naming?: Naming; session?: string; isolated?: boolean; wt?: string; agent?: Agent; known?: boolean; queued?: QueuedMessage[]; continuation?: string; attachments?: Attachment[]; references?: FileReference[]; questionDrafts?: QuestionDrafts; shipDismissed?: string; interface?: ChatInterface; draft?: string; model?: string; effort?: Effort; mode?: "plan" | "acceptEdits"; managed?: boolean; receipt?: Lane["receipt"]; sent?: Lane["receipt"]; discarded?: Lane["discarded"] }[];
   active?: string;
 }
 
@@ -414,7 +430,7 @@ function save(s: State): boolean {
   const out: Saved = {
     order: s.order,
     projects: s.order.map((p) => ({ path: p, lanes: s.projects[p].lanes, collapsed: s.projects[p].collapsed })),
-    lanes: Object.values(s.lanes).map(({ id, project, title, naming, session, isolated, wt, agent, known, interface: surface, attachments, references, questionDrafts, shipDismissed, queued, preparing, continuation, draft, model, effort, mode, managed, receipt, discarded }) => ({ id, project, title, naming, session, isolated, wt, agent, known, interface: surface, queued: savedQueue(queued, preparing), attachments: attachments?.map(({ path, name, mime }) => ({ path, name, mime })), references, questionDrafts, shipDismissed, continuation, draft, model, effort, mode, managed, receipt, discarded })),
+    lanes: Object.values(s.lanes).map(({ id, project, title, naming, session, isolated, wt, agent, known, interface: surface, attachments, references, questionDrafts, shipDismissed, queued, preparing, continuation, draft, model, effort, mode, managed, receipt, sent, discarded }) => ({ id, project, title, naming, session, isolated, wt, agent, known, interface: surface, queued: savedQueue(queued, preparing), attachments: attachments?.map(({ path, name, mime }) => ({ path, name, mime })), references, questionDrafts, shipDismissed, continuation, draft, model, effort, mode, managed, receipt, sent, discarded })),
     active: s.active,
   };
   try {
@@ -501,13 +517,12 @@ export const useStore = create<State>()((set, getState, api) => {
   }
 
   const trust = (path: string, ep: Endpoint) =>
-    void get<{ trusted: boolean }>(ep, "/api/permissions")
-      .then((v) => set((s) => ({ trusted: { ...s.trusted, [path]: v.trusted } })))
+    void get<Trusted>(ep, "/api/permissions")
+      .then((v) => set((s) => ({ trusted: { ...s.trusted, [path]: v.trusted }, trustFrom: { ...s.trustFrom, [path]: trustedThrough(v) } })))
       .catch(() => undefined);
   const setup = (path: string, ep: Endpoint) =>
     soon(`setup:${path}`, () =>
-      // Ask about `claude` only for a project that runs it: a lane with no agent yet starts as Claude.
-      readSetup(ep, !lanesOf(path).length || lanesOf(path).some((id) => getState().lanes[id]?.agent === "claude")).then(
+      readSetup(ep).then(
         ({ warnings, readiness }) =>
           set((s) => ({ setup: { ...s.setup, [path]: warnings }, readiness: readiness ? { ...s.readiness, [path]: readiness } : s.readiness })),
         () => undefined,
@@ -821,8 +836,10 @@ export const useStore = create<State>()((set, getState, api) => {
     // Stopped in any chat of the project counts: there is one dev server, and the person said no.
     if ((s.projects[l.project]?.lanes ?? []).some((other) => s.lanes[other]?.devStopped)) return;
     if (!l.dev || l.dev.running || l.dev.elsewhere || !l.dev.detected) return;
+    // Apple's developer tools come through a macOS window, which only a press may open.
+    if (l.dev.missing?.includes("make")) return;
     startedOnItsOwn.add(lid);
-    void getState().dev(lid, true);
+    void getState().dev(lid, true, false);
   }
   /// The first time a chat lane's app is up, the panel opens on it: the app is what a builder came
   /// to see. Once per lane, so closing it is not undone by the next status.
@@ -934,7 +951,7 @@ export const useStore = create<State>()((set, getState, api) => {
       // automatic commit still applies — passing checks, only this turn's files, no hooks.
       const delivery = await post<{ accepted: boolean; running: boolean }>(ready.ep, "/api/chat/send", { ...receipt, lane: lid, provider: l.agent, auto_commit: true });
       track("turn_started", { agent: l.agent ?? "claude", isolated: !!l.isolated, attachments: attachments?.length ?? 0 });
-      lane(lid, (now) => ({ managed: true, receipt: undefined, continuation: undefined, running: (now.cursor ?? 0) > (l.cursor ?? 0) ? now.running : delivery.running, ...composerAfterSend(now, l, ownsDraft, receipt ?? message) }));
+      lane(lid, (now) => ({ managed: true, receipt: undefined, sent: receipt, continuation: undefined, running: (now.cursor ?? 0) > (l.cursor ?? 0) ? now.running : delivery.running, ...composerAfterSend(now, l, ownsDraft, receipt ?? message) }));
       follows.get(lid)?.close();
       follows.delete(lid);
       void listen(lid);
@@ -947,7 +964,7 @@ export const useStore = create<State>()((set, getState, api) => {
   /** Reserve one entry before the first await. The saved queue still owns it until receipt creation. */
   function drain(lid: string) {
     const l = getState().lanes[lid];
-    if (!l || !canDrain(l)) return;
+    if (!l || !canDrain(l) || awaitsSignIn(l)) return;
     const [next, ...rest] = l.queued;
     if (l.interface === "terminal") {
       lane(lid, { queued: rest });
@@ -1325,7 +1342,7 @@ export const useStore = create<State>()((set, getState, api) => {
               patch.running = true;
               patch.error = undefined;
               const id = (e.data as { id: string }).id;
-              Object.assign(patch, acceptedReceipt(current, id));
+              Object.assign(patch, acceptedReceipt(current, id), { acceptedId: id });
             } else if (e.event === "snapshot") {
               conv = restoreTranscript(conv, (e.data as { frames: Frame[] }).frames);
             } else if (e.event === "append") {
@@ -1351,11 +1368,13 @@ export const useStore = create<State>()((set, getState, api) => {
               conv = applyFact(conv, e.data as Fact);
               seen.push({ live: caughtUp, fact: e.data as Fact });
             } else if (e.event === "fatal") {
-              patch.error = String(e.data);
+              Object.assign(patch, fatalPatch(conv, String(e.data)));
               seen.push({ live: caughtUp, fatal: String(e.data) });
             }
+            else if (e.event === "doing") patch.doing = String(e.data);
             else if (e.event === "idle") {
               patch.running = false;
+              patch.doing = undefined;
               patch.pending = [];
               idle = true;
               // Idle is the end of every way a turn can end; one the daemon could not close (an
@@ -1477,6 +1496,7 @@ export const useStore = create<State>()((set, getState, api) => {
     shortcuts: false,
     extensions: false,
     trusted: {},
+    trustFrom: {},
     trustRequest: null,
     setup: {},
     setupRun: {},
@@ -1762,14 +1782,14 @@ export const useStore = create<State>()((set, getState, api) => {
       bringAppForward(lid);
     },
 
-    async dev(lid, start) {
+    async dev(lid, start, install = true) {
       const l = getState().lanes[lid];
       const ep = l && getState().projects[l.project]?.endpoint;
       if (!ep) return;
       lane(lid, { devStopped: !start });
       try {
         const dev = start
-          ? await post<Dev>(ep, "/api/dev/start", { command: l.dev?.detected ?? null }, { wt: l.wt })
+          ? await post<Dev>(ep, "/api/dev/start", { install }, { wt: l.wt })
           : await post<Dev>(ep, "/api/dev/stop", {}, { wt: l.wt });
         if (dev && typeof dev === "object") lane(lid, { dev });
       } catch (e) {
@@ -2049,8 +2069,8 @@ export const projectTrust = createTrustController({
   put: (trustRequest) => useStore.setState({ trustRequest }),
   exists: (project) => !!useStore.getState().projects[project],
   ensure: (project) => useStore.getState().ensure(project),
-  grant: (ep) => post(ep, "/api/permissions/trust", { trusted: true }),
-  confirmed: (project) => useStore.setState((s) => s.projects[project] ? { trusted: { ...s.trusted, [project]: true } } : {}),
+  grant: (ep) => post(ep, "/api/permissions/trust", { trusted: true, covers: true }),
+  confirmed: (project) => { useStore.setState((s) => s.projects[project] ? { trusted: { ...s.trusted, [project]: true } } : {}); void readTrustAgain(); },
 });
 
 function sessionPatch(frames: Frame[]): Partial<Lane> {

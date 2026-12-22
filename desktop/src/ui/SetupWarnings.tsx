@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { useStore } from "../store";
 import { post } from "../api";
-import { blocks, chipState, recordShown, resultLines, scope, type SetupRecord, type Warning } from "../setup";
+import { chipState, recordShown, resultLines, scope, type SetupRecord, type Warning } from "../setup";
 import { Floating } from "./Menu";
 import { Icon } from "./icons";
 
@@ -40,7 +40,7 @@ function SetupRow({ w, go }: { w: Warning; go: (w: Warning) => void }) {
   return (
     <div className="setup-item">
       <div className="setup-title">
-        <span className={`setup-sev ${blocks(w) || w.severity === "critical" ? "bad" : "warn"}`}>{blocks(w) ? "Blocks lanes" : w.severity === "critical" ? "Critical" : "Check"}</span>
+        <span className={`setup-sev ${w.severity === "critical" ? "bad" : "warn"}`}>{w.severity === "critical" ? "Critical" : "Check"}</span>
         <span>{w.title}</span>
       </div>
       <div className="small muted">{w.detail}</div>

@@ -51,6 +51,13 @@ export function start<T>(key: string, url: string, token: string, initial: T, st
   return true;
 }
 
+/// End a run and forget it. Closing its stream is what ends the process behind it.
+export function cancel(key: string) {
+  runs.get(key)?.stream?.close();
+  runs.delete(key);
+  changed();
+}
+
 /// Forget a finished run, so its panel shows the form again.
 export function clear(key: string) {
   if (runs.get(key)?.running) return;

@@ -1,6 +1,7 @@
 // Each visit owns its scratch daemon. Cancelling a visit also retires callbacks already in flight.
 import { get, url } from "../api";
 import { projectScratch } from "../project-creation";
+import { ensureTool } from "../tools";
 import { open as openStream, type Stream } from "../streams";
 import { SIGN_IN_TIMEOUT_MS } from "./constants";
 import { pickerProblem, type Repo, type Tools } from "./model";
@@ -34,13 +35,13 @@ export function discover(tools: (value: Tools | null) => void, picker: (value: P
 // Only the single-use device code belongs on screen, never terminal output, links or tokens.
 const CODE = /^(?:!\s*)?(?:First copy your )?one-time code:\s*([A-Z0-9]{4}-[A-Z0-9]{4})$/i;
 
-/** A zero exit followed by a clean stream end triggers a fresh, authenticated repository read. */
-export function signIn(showCode: (code: string) => void, finished: (ok: boolean) => void) {
+/** Installs the GitHub CLI first where there is none. A zero exit followed by a clean stream end triggers a fresh, authenticated repository read. */
+export function signIn(showCode: (code: string) => void, installing: (what?: string) => void, finished: (ok: boolean) => void) {
   let active = true;
   let release: (() => void) | undefined;
   let stream: Stream | undefined;
   let success = false;
-  const timer = setTimeout(() => finish(false), SIGN_IN_TIMEOUT_MS);
+  let timer: ReturnType<typeof setTimeout> | undefined;
   function finish(ok?: boolean) {
     if (!active) return;
     active = false;
@@ -49,9 +50,12 @@ export function signIn(showCode: (code: string) => void, finished: (ok: boolean)
     release?.();
     if (ok !== undefined) finished(ok);
   }
-  void projectScratch().then(({ ep, done }) => {
+  void projectScratch().then(async ({ ep, done }) => {
     if (!active) return done();
     release = done;
+    await ensureTool(ep, "gh", (what) => { if (active) installing(what); }, (s) => { stream = s; });
+    if (!active) return;
+    timer = setTimeout(() => finish(false), SIGN_IN_TIMEOUT_MS);
     stream = openStream(url(ep, "/api/cli/login", { id: "gh" }), ep.token, (events) => {
       for (const { event, data } of events) {
         if (!active) return;

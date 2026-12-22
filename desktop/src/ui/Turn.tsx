@@ -12,6 +12,7 @@ import { isAgentWarning } from "../turn-facts";
 import { Icon, type IconName } from "./icons";
 import { InlineDiff } from "./InlineDiff";
 import { Dialog } from "./kit";
+import { oncePerCause } from "../sign-in";
 
 /// A turn as a card: what it was asked, what it did to the repository, and how the checks went.
 /// Not what it said — the terminal shows that, and two panes printing the same prose made both
@@ -121,8 +122,7 @@ export const TurnView = memo(function TurnView({ lane, index }: { lane: string; 
           {t.closed && t.snapshot && <Rewind lane={lane} turn={t} number={number} />}
         </div>
         {state === "failed" && <Problems turn={t} />}
-        {t.failures
-          .filter((f) => !f.history)
+        {oncePerCause(t.failures)
           .map((f, i) => (
             <div key={i} className="note error" data-not-ours={isAgentWarning(f.message) || undefined}>
               {f.message}

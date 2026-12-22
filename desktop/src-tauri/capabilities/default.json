@@ -41,6 +41,7 @@
     "allow-gateway",
     "allow-scratch-dir",
     "allow-projects-dir",
+    "allow-set-projects-dir",
     "allow-in-workspace",
     "allow-sign-packet",
     "allow-save-text",

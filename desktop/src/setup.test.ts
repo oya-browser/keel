@@ -16,12 +16,6 @@ it("a new project's suggestions and findings are not warnings: only what stops a
   expect(readiness).toEqual({ open: 4, critical: true });
 });
 
-it("a missing claude is a warning only for a project that runs claude", async () => {
-  vi.mocked(get).mockImplementation(async (_ep, endpoint) => endpoint === "/api/claude" ? { installed: false, authenticated: false } : endpoint === "/api/state" ? { scan: { ignored: [], findings: [] } } : null);
-  expect((await readSetup({ port: 1234, token: "fixture" })).warnings.map((w) => w.id)).toEqual(["claude/not-installed"]);
-  expect((await readSetup({ port: 1234, token: "fixture" }, false)).warnings).toEqual([]);
-});
-
 const record = (over: Partial<SetupRecord>): SetupRecord => ({ root: "/repo", phase: "idle", trigger: "open", plugins: [], at: 1, ...over });
 const warning = (id: string, severity: Warning["severity"] = "medium"): Warning => ({ id, severity, title: id, detail: "", fix: "extensions" });
 
@@ -36,8 +30,8 @@ it("the chip reads the daemon's record in a trusted project and today's warnings
   // A failure says so; untrusted ignores the record.
   expect(chipState(record({ phase: "failed", error: "no" }), [], true, false)).toMatchObject({ label: "Setup failed", icon: "octagon" });
   expect(chipState(record({ phase: "running" }), offer, false, false)).toMatchObject({ label: "Team update", color: "var(--dim)" });
-  expect(chipState(undefined, [warning("claude/not-installed", "critical")], true, false).color).toBe("var(--del)");
-  expect(chipState(record({ phase: "running" }), [warning("claude/not-installed", "critical")], true, false).color).toBe("var(--del)");
+  expect(chipState(undefined, [warning("keel/unread-scan", "critical")], true, false).color).toBe("var(--del)");
+  expect(chipState(record({ phase: "running" }), [warning("keel/unread-scan", "critical")], true, false).color).toBe("var(--del)");
 });
 
 it("the result block names what landed and the commit each part is in", () => {

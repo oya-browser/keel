@@ -13,7 +13,8 @@ use axum::Json;
 use camino::{Utf8Path, Utf8PathBuf};
 use serde::{Deserialize, Serialize};
 use std::process::Stdio;
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
 
@@ -36,21 +37,31 @@ struct DevState {
     /// A start is between its check and its spawn. Two starts at once both passed the check and
     /// the second replaced the first's child, leaving that server's workers running with nothing
     /// that could stop them — a race a preview that starts on its own makes ordinary.
-    starting: bool,
+    ///
+    /// Holds this start's stop flag: a start that first installs what the project needs lasts
+    /// minutes, and Stop has to end that too.
+    starting: Option<Arc<AtomicBool>>,
+    /// What a start is installing, in words.
+    doing: Option<String>,
 }
 
-/// Gives back the start reservation however `start` leaves: spawned, refused or failed.
-struct Starting;
+/// Gives back the start reservation however `start` leaves: spawned, refused or failed. Only its
+/// own: after a Stop, the reservation there may be the next start's.
+struct Starting(Arc<AtomicBool>);
 impl Drop for Starting {
     fn drop(&mut self) {
-        state().locked().starting = false;
+        let mut s = state().locked();
+        if s.starting.as_ref().is_some_and(|f| Arc::ptr_eq(f, &self.0)) {
+            s.starting = None;
+            s.doing = None;
+        }
     }
 }
 
 /// Whether a dev server is running in `root` or a checkout under it.
 pub fn running_in(root: &Utf8Path) -> bool {
     let s = state().locked();
-    s.child.is_some()
+    (s.child.is_some() || s.starting.is_some())
         && s.checkout.as_deref().is_none_or(|c| {
             keel_workspace::Real::real(c)
                 .unwrap_or_else(|_| c.to_owned())
@@ -150,8 +161,14 @@ fn detect_in(dir: &Utf8Path, rel: &str) -> Option<Dev> {
         && json.get("scripts").and_then(|s| s.get("dev")).is_some()
     {
         // The lockfile is the repository's, not the package's: a workspace has one at the root.
-        let bun = dir.join("bun.lock").exists() || dir.join("bun.lockb").exists();
-        return here(if bun { "bun run dev" } else { "npm run dev" });
+        let up = Utf8Path::new(rel).components().count();
+        let root = dir.ancestors().nth(up).unwrap_or(dir);
+        return here(match crate::prepare::runner(root, dir) {
+            "bun" => "bun run dev",
+            "pnpm" => "pnpm run dev",
+            "yarn" => "yarn run dev",
+            _ => "npm run dev",
+        });
     }
     // A root orchestration target can start both the API and the UI. Do not skip
     // it in favour of a nested frontend's dev script.
@@ -169,22 +186,19 @@ fn detect_in(dir: &Utf8Path, rel: &str) -> Option<Dev> {
 
 /// Inspect the makefile make itself would choose, without executing repository code.
 fn make_dev(dir: &Utf8Path) -> bool {
-    ["GNUmakefile", "makefile", "Makefile"]
-        .iter()
-        .find_map(|name| std::fs::read_to_string(dir.join(name)).ok())
-        .is_some_and(|text| {
-            text.lines()
-                .filter(|line| !line.starts_with('\t'))
-                .any(|line| {
-                    let line = line.split('#').next().unwrap_or_default();
-                    let Some((targets, rest)) = line.split_once(':') else {
-                        return false;
-                    };
-                    !targets.contains('=')
-                        && !rest.starts_with('=')
-                        && targets.split_whitespace().any(|target| target == "dev")
-                })
-        })
+    crate::prepare::makefile(dir).is_some_and(|text| {
+        text.lines()
+            .filter(|line| !line.starts_with('\t'))
+            .any(|line| {
+                let line = line.split('#').next().unwrap_or_default();
+                let Some((targets, rest)) = line.split_once(':') else {
+                    return false;
+                };
+                !targets.contains('=')
+                    && !rest.starts_with('=')
+                    && targets.split_whitespace().any(|target| target == "dev")
+            })
+    })
 }
 
 /// Whether this package is the one that draws pages, rather than the API beside it.
@@ -297,7 +311,38 @@ pub struct Status {
     /// The subdirectory the detected command runs in, empty at the repository root.
     #[serde(default)]
     pub detected_dir: String,
+    /// The tools the detected command needs and this computer does not have.
+    pub missing: Vec<&'static str>,
+    /// The command that installs the project's packages, when they are not there. In an untrusted
+    /// project it runs only for a button that says so.
+    pub packages: Option<&'static str>,
+    /// What a start is installing right now.
+    pub doing: Option<String>,
     pub log: Vec<String>,
+}
+
+/// The detected command, and what it needs first. Blocking.
+type Wants = (Option<Dev>, Vec<&'static str>, Option<&'static str>);
+fn wants(repo: &Utf8Path) -> Wants {
+    let Some(found) = detect(repo) else {
+        return (None, Vec::new(), None);
+    };
+    let dir = repo.join(&found.dir);
+    let missing = missing(&dir, &found.command);
+    let packages = crate::prepare::all_packages(repo, &dir, &found.command)
+        .first()
+        .map(|p| p.command);
+    (Some(found), missing, packages)
+}
+
+/// What `command` needs that is not here. Not make, where its recipe runs without it.
+fn missing(dir: &Utf8Path, command: &str) -> Vec<&'static str> {
+    let make = crate::prepare::runnable(dir, command) == command;
+    crate::prepare::needs(dir, command)
+        .into_iter()
+        .filter(|tool| *tool != "make" || make)
+        .filter(|tool| crate::install::missing(tool).is_some())
+        .collect()
 }
 
 /// The lane a checkout belongs to, for saying whose dev server this is.
@@ -311,12 +356,12 @@ fn owner_of(checkout: &Utf8Path) -> String {
 
 pub async fn status(crate::serve::Checkout(repo): crate::serve::Checkout) -> Json<Status> {
     // `detect` walks the checkout reading `package.json`s: a file walk, off the executor.
-    let found = {
+    let (found, missing, packages) = {
         let repo = repo.clone();
-        crate::serve::blocking(move || detect(&repo), None).await
+        crate::serve::blocking(move || wants(&repo), Default::default()).await
     };
     let s = state().locked();
-    let running = s.child.is_some();
+    let running = s.child.is_some() || s.starting.is_some();
     // Whose it is decides what this lane is told. Answering "running" with a URL served from
     // somewhere else is the one thing this must not do.
     let elsewhere = running && s.checkout.as_deref().is_some_and(|c| c != repo);
@@ -332,6 +377,9 @@ pub async fn status(crate::serve::Checkout(repo): crate::serve::Checkout) -> Jso
         },
         detected: found.as_ref().map(|d| d.command.clone()),
         detected_dir: found.as_ref().map(|d| d.dir.clone()).unwrap_or_default(),
+        missing,
+        packages,
+        doing: if elsewhere { None } else { s.doing.clone() },
         log: if elsewhere { Vec::new() } else { s.log.clone() },
     })
 }
@@ -340,6 +388,10 @@ pub async fn status(crate::serve::Checkout(repo): crate::serve::Checkout) -> Jso
 pub struct StartBody {
     /// Override the detected command.
     pub command: Option<String>,
+    /// A person pressed a button that says what will be installed. Without it an untrusted
+    /// project's packages are not installed, and Apple's window is never opened.
+    #[serde(default)]
+    pub install: bool,
 }
 
 pub async fn start(
@@ -348,9 +400,9 @@ pub async fn start(
 ) -> Result<Json<Status>, (axum::http::StatusCode, String)> {
     let bad = |m: String| (axum::http::StatusCode::BAD_REQUEST, m);
 
-    let _reserved = {
+    let reserved = {
         let mut s = state().locked();
-        if s.starting && s.child.is_none() {
+        if s.starting.is_some() && s.child.is_none() {
             return Err(bad("The dev server is already starting.".into()));
         }
         if s.child.is_some() {
@@ -369,10 +421,16 @@ pub async fn start(
                 "A dev server is already running{whose}. Keel runs one at a time — stop it first."
             )));
         }
-        s.starting = true;
-        Starting
+        let stop = Arc::new(AtomicBool::new(false));
+        s.starting = Some(stop.clone());
+        s.checkout = Some(repo.clone());
+        s.url = None;
+        s.log.clear();
+        Starting(stop)
     };
 
+    // Nobody types a command by accident, so one is as good as the button.
+    let asked = body.install || body.command.as_ref().is_some_and(|c| !c.trim().is_empty());
     // A typed command runs where the person is; a detected one runs where it was found, which
     // for a monorepo is not the repository root.
     let (command, dir) = match body.command.filter(|c| !c.trim().is_empty()) {
@@ -398,10 +456,156 @@ pub async fn start(
         }
     };
 
+    let wanted = {
+        let (repo, dir, command) = (repo.clone(), dir.clone(), command.clone());
+        crate::serve::in_blocking(move || first(&repo, &dir, &command, asked))
+            .await
+            .map_err(bad)?
+    };
+    if wanted.tools.is_empty() && wanted.packages.is_empty() {
+        launch(&wanted, &dir, &reserved).map_err(bad)?;
+    } else {
+        // Its own task: a download outlives the request that asked for it.
+        tokio::spawn(async move {
+            let stop = reserved.0.clone();
+            let ready = crate::serve::in_blocking(move || {
+                prepare(&wanted, &stop)?;
+                Ok(wanted)
+            });
+            if let Err(why) = ready.await.and_then(|w| launch(&w, &dir, &reserved))
+                && !reserved.0.load(Ordering::Relaxed)
+            {
+                note(why);
+            }
+            drop(reserved);
+            crate::events::emit("dev.changed", None, serde_json::Value::Null);
+        });
+    }
+
+    let mut status = status(crate::serve::Checkout(repo)).await;
+    status.running = true;
+    status.command = Some(command);
+    Ok(status)
+}
+
+/// What has to be installed before a command can run, and who said it may.
+struct First {
+    command: String,
+    tools: Vec<&'static str>,
+    packages: Vec<crate::prepare::Packages>,
+    /// The project whose trust stands in for a press of the button, when nobody pressed it.
+    unasked: Option<Utf8PathBuf>,
+}
+
+impl First {
+    /// Asked again before anything of the project's runs: a download takes minutes, and trust can
+    /// be withdrawn meanwhile. The window's own copy of it may be out of date too.
+    fn allowed(&self) -> Result<(), String> {
+        match &self.unasked {
+            Some(project) if !crate::permissions::trusted(project) => {
+                Err("This project isn't trusted. Press Start to run it.".into())
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+/// Work out what `command` needs, refusing what nobody agreed to. Blocking.
+fn first(repo: &Utf8Path, dir: &Utf8Path, command: &str, asked: bool) -> Result<First, String> {
+    let first = First {
+        tools: missing(dir, command),
+        packages: packages(repo, dir, command, asked),
+        unasked: (!asked).then(|| project_of(repo).to_owned()),
+        command: crate::prepare::runnable(dir, command),
+    };
+    first.allowed()?;
+    if first.tools.contains(&"make") && !asked {
+        return Err(
+            "This project needs Apple's developer tools. Press Start to install them.".into(),
+        );
+    }
+    if first
+        .packages
+        .iter()
+        .any(|p| !crate::prepare::ignored(&p.dir))
+    {
+        return Err("Git doesn't ignore node_modules here, so installing packages would add them to your commits. Add node_modules to .gitignore, then start again.".into());
+    }
+    Ok(first)
+}
+
+/// The packages `command` needs, and for a press of the button the checks' as well: it says it
+/// installs the project's packages, and the check after the next turn would miss the other half.
+fn packages(
+    repo: &Utf8Path,
+    dir: &Utf8Path,
+    command: &str,
+    asked: bool,
+) -> Vec<crate::prepare::Packages> {
+    let mut all = crate::prepare::all_packages(repo, dir, command);
+    if asked && !all.is_empty() {
+        for check in crate::verify::detect_all(repo) {
+            for more in crate::prepare::all_packages(repo, &repo.join(&check.dir), &check.command) {
+                if !all.iter().any(|known| known.dir == more.dir) {
+                    all.push(more);
+                }
+            }
+        }
+    }
+    all
+}
+
+/// The project a checkout belongs to: trust is the project's, never a lane's.
+pub(crate) fn project_of(checkout: &Utf8Path) -> &Utf8Path {
+    checkout
+        .as_str()
+        .rsplit_once(&format!("/{}/", crate::worktree::DIR))
+        .map_or(checkout, |(root, _)| Utf8Path::new(root))
+}
+
+/// Add a line to the log the preview shows.
+fn note(line: String) {
+    const MAX_LOG: usize = 400;
+    let mut s = state().locked();
+    s.log.push(capped(line));
+    let excess = s.log.len().saturating_sub(MAX_LOG);
+    s.log.drain(..excess);
+}
+
+/// Install the tools, then the packages they install. Blocking, for as long as that takes.
+fn prepare(first: &First, stop: &AtomicBool) -> Result<(), String> {
+    let doing = |what: &str| {
+        state().locked().doing = Some(format!("Installing {what}…"));
+        crate::events::emit("dev.changed", None, serde_json::Value::Null);
+    };
+    let line = |text: &str| note(text.to_string());
+    let stopped = || stop.load(Ordering::Relaxed);
+    for tool in &first.tools {
+        let who = crate::install::for_program(tool).map_or(*tool, |i| i.who);
+        doing(who);
+        crate::install::run(tool, line, stopped)
+            .map_err(|why| format!("Couldn't install {who}: {why}."))?;
+    }
+    for packages in &first.packages {
+        first.allowed()?;
+        doing("this project's packages");
+        crate::install::packages(packages, line, stopped)
+            .map_err(|why| format!("Couldn't install this project's packages: {why}."))?;
+    }
+    Ok(())
+}
+
+/// Start the server, unless Stop came first.
+fn launch(first: &First, dir: &Utf8Path, reserved: &Starting) -> Result<(), String> {
+    first.allowed()?;
+    let mut s = state().locked();
+    if reserved.0.load(Ordering::Relaxed) {
+        return Err("Stopped.".into());
+    }
     let mut child = Command::new(crate::path::posix_shell())
         .arg("-c")
-        .arg(&command)
-        .current_dir(&dir)
+        .arg(&first.command)
+        .current_dir(dir)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true)
@@ -411,44 +615,21 @@ pub async fn start(
         // reports success over a server that is still listening.
         .lead_group()
         .spawn()
-        .map_err(|e| bad(e.to_string()))?;
-
+        .map_err(|e| e.to_string())?;
     let (out, err) = (child.stdout.take(), child.stderr.take());
-    {
-        let mut s = state().locked();
-        s.child = Some(child);
-        s.command = Some(command.clone());
-        s.checkout = Some(repo.clone());
-        s.url = None;
-        s.log.clear();
-    }
-
+    s.child = Some(child);
+    s.command = Some(first.command.clone());
+    s.starting = None;
+    s.doing = None;
+    s.log.clear();
+    drop(s);
     tokio::spawn(watch(out));
     tokio::spawn(watch(err));
-
-    // The same walk as above: off the executor.
-    let found = {
-        let repo = repo.clone();
-        tokio::task::spawn_blocking(move || detect(&repo))
-            .await
-            .ok()
-            .flatten()
-    };
-    Ok(Json(Status {
-        running: true,
-        url: None,
-        command: Some(command),
-        elsewhere: false,
-        owner: String::new(),
-        detected: found.as_ref().map(|d| d.command.clone()),
-        detected_dir: found.map(|d| d.dir).unwrap_or_default(),
-        log: Vec::new(),
-    }))
+    Ok(())
 }
 
 /// Keep the log and pick up the URL when the server announces it.
 async fn watch<R: tokio::io::AsyncRead + Unpin>(pipe: Option<R>) {
-    const MAX_LOG: usize = 400;
     let Some(pipe) = pipe else { return };
     let mut lines = BufReader::new(pipe).lines();
 
@@ -467,13 +648,9 @@ async fn watch<R: tokio::io::AsyncRead + Unpin>(pipe: Option<R>) {
                 s.url = Some(url);
                 announced = true;
             }
-            s.log.push(capped(line));
-            if s.log.len() > MAX_LOG {
-                let excess = s.log.len() - MAX_LOG;
-                s.log.drain(..excess);
-            }
             announced
         };
+        note(line);
         if announced {
             crate::events::emit("dev.changed", None, serde_json::Value::Null);
         }
@@ -519,6 +696,10 @@ pub fn stop_now() {
         crate::signals::end_tree(child.id().unwrap_or(0));
         let _ = child.start_kill();
     }
+    if let Some(starting) = s.starting.take() {
+        starting.store(true, Ordering::Relaxed);
+    }
+    s.doing = None;
     s.child = None;
     s.url = None;
     s.checkout = None;
@@ -531,6 +712,60 @@ mod tests {
     use super::*;
     use camino::Utf8PathBuf;
     use tempfile::TempDir;
+
+    #[test]
+    fn a_pnpm_project_starts_with_pnpm() {
+        let dir = TempDir::new().unwrap();
+        let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
+        let web = root.join("apps/web");
+        std::fs::create_dir_all(&web).unwrap();
+        std::fs::write(root.join("pnpm-lock.yaml"), "").unwrap();
+        std::fs::write(web.join("package.json"), r#"{"scripts":{"dev":"next"}}"#).unwrap();
+        assert_eq!(detect_in(&web, "apps/web").unwrap().command, "pnpm run dev");
+    }
+
+    #[test]
+    fn packages_are_not_installed_in_an_untrusted_project_unasked() {
+        let dir = TempDir::new().unwrap();
+        let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
+        let start = |at: &Utf8Path, asked| first(at, at, "node x", asked);
+        // Nothing to install is no reason to run an untrusted project's code either.
+        assert!(start(&root, false).is_err());
+        std::fs::write(root.join("package.json"), r#"{"dependencies":{"x":"1"}}"#).unwrap();
+        assert!(start(&root, false).is_err());
+        assert_eq!(start(&root, true).unwrap().packages.len(), 1);
+        // A lane's checkout answers with its project's trust, not one of its own.
+        let lane = root.join(crate::worktree::DIR).join("a-lane");
+        assert_eq!(project_of(&lane), root);
+        crate::permissions::set_trusted(&root, true).unwrap();
+        std::fs::create_dir_all(&lane).unwrap();
+        std::fs::copy(root.join("package.json"), lane.join("package.json")).unwrap();
+        let mut ready = start(&lane, false).unwrap();
+        assert_eq!(ready.packages.len(), 1);
+        // Withdrawn while its tools were downloading: nothing of the project's runs.
+        ready.tools.clear();
+        crate::permissions::set_trusted(&root, false).unwrap();
+        assert!(prepare(&ready, &AtomicBool::new(false)).is_err());
+    }
+
+    #[tokio::test]
+    async fn stop_ends_a_preview_being_prepared() {
+        let _turn = one_at_a_time().await;
+        stop_now();
+        let first = first(Utf8Path::new("/"), Utf8Path::new("/"), "sleep 5", true).unwrap();
+        let flag = Arc::new(AtomicBool::new(false));
+        state().locked().starting = Some(flag.clone());
+        let reserved = Starting(flag);
+        stop_now();
+        assert!(launch(&first, Utf8Path::new("/"), &reserved).is_err());
+        // The next start's reservation is not given back by this one's end.
+        let next = Arc::new(AtomicBool::new(false));
+        state().locked().starting = Some(next.clone());
+        drop(reserved);
+        assert!(state().locked().starting.is_some());
+        drop(Starting(next));
+        assert!(state().locked().child.is_none() && state().locked().starting.is_none());
+    }
 
     /// The dev server is one per daemon, so the tests that start it take turns.
     async fn one_at_a_time() -> tokio::sync::MutexGuard<'static, ()> {
@@ -552,6 +787,7 @@ mod tests {
                 crate::serve::Checkout(root.clone()),
                 Json(StartBody {
                     command: Some("sleep 30".into()),
+                    install: false,
                 }),
             )
         };
@@ -560,7 +796,7 @@ mod tests {
         stop_now();
         assert_eq!(started.iter().filter(|s| **s).count(), 1, "{started:?}");
         assert!(
-            !state().locked().starting,
+            state().locked().starting.is_none(),
             "the reservation was left behind"
         );
     }
@@ -576,6 +812,7 @@ mod tests {
             crate::serve::Checkout(root.clone()),
             Json(StartBody {
                 command: Some("echo 'sh: next: command not found' >&2; exit 127".into()),
+                install: false,
             }),
         )
         .await

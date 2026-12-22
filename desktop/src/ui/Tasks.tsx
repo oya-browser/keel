@@ -1,6 +1,7 @@
 // Persistent tasks and explicit recurring authority are reachable without reopening a conversation first.
 import { useState } from "react";
 import { get, type Endpoint } from "../api";
+import { useNewcomer } from "../newcomer";
 import { AGENT_NAME, useStore } from "../store";
 import { useDelivery, refreshDelivery, openTask, type TaskPage } from "../delivery";
 import type { TaskSummary } from "../delivery/model";
@@ -25,7 +26,8 @@ export function RecommendedButton() {
   const rec = useRecommendations();
   const [open, setOpen] = useState(false);
   const count = rec.skills.length + rec.plugins.length;
-  if (!count && !open) return null;
+  const newcomer = useNewcomer();
+  if ((!count || newcomer) && !open) return null;
   return <>
     {count > 0 && <button className="attention-entry recommended-entry" onClick={() => setOpen(true)} aria-haspopup="dialog" title={`${count} recommended for this project`}><Icon name="plus" size={16} /><span>Recommended</span><span className="attention-count">{count}</span></button>}
     {open && <RecommendedDialog close={() => setOpen(false)} />}

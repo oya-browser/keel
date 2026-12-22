@@ -298,3 +298,27 @@ test('a rejected file change retains its failure on replay', () => {
   const frames = historyFrames([{ id: 't', status: 'completed', items: [item] }]);
   assert.equal(frames.find((frame) => frame.op === 'result').state, 'failed');
 });
+
+test('codex reports one failure once', async () => {
+  const events = [];
+  const c = new Codex((event, data) => events.push([event, data]), () => {});
+  const message = 'unexpected status 401 Unauthorized';
+  await c.message({ method: 'error', params: { error: { message }, willRetry: false } });
+  await c.message({ method: 'turn/completed', params: { turn: { id: 't', status: 'failed', error: { message } } } });
+  assert.deepEqual(events, [['fatal', message], ['end', { code: 1 }]]);
+});
+
+test('a refused sign-in is not retried, and ends as a failure rather than a stop', async () => {
+  const events = []; let interrupts = 0;
+  const c = new Codex((event, data) => events.push([event, data]), () => {});
+  c.interrupt = async () => { interrupts++; };
+  await c.message({ method: 'error', params: { error: { message: 'stream disconnected' }, willRetry: true } });
+  assert.equal(events.length, 0);
+  const retry = (n) => c.message({ method: 'error', params: { error: { message: `Reconnecting... ${n}/5`, additionalDetails: '401 Unauthorized' }, willRetry: true } });
+  await retry(2);
+  assert.equal(interrupts, 0, 'the first may be a token about to be renewed');
+  await retry(3); await retry(4);
+  await c.message({ method: 'turn/completed', params: { turn: { id: 't', status: 'interrupted' } } });
+  assert.equal(interrupts, 1);
+  assert.deepEqual(events, [['fatal', '401 Unauthorized'], ['end', { code: 1 }]]);
+});

@@ -259,6 +259,11 @@ async fn pass(state: &Arc<AppState>, trigger: Trigger) {
         let (root, state) = (root.clone(), state.clone());
         blocking(
             move || {
+                // Without Git nothing written here could be committed, and it would sit in the
+                // project unexplained. The first message brings Git, and its end wakes a pass.
+                if crate::install::missing("git").is_some() {
+                    return None;
+                }
                 let trusted = crate::permissions::trusted(&root);
                 let plan = crate::team::plan(&root, &crate::team::installed());
                 // Untrusted, only an out-of-date team is worth a pass: the update needs no trust.

@@ -1192,6 +1192,7 @@ async fn serve(state: AppState, port: u16) -> Result<()> {
         )
         .route("/api/turns", axum::routing::post(crate::turns::record))
         .route("/api/permissions", get(crate::permissions::list))
+        .route("/api/permissions/within", get(crate::permissions::within))
         .route(
             "/api/permissions/trust",
             axum::routing::post(crate::permissions::trust),
@@ -1346,14 +1347,10 @@ async fn serve(state: AppState, port: u16) -> Result<()> {
         )
         .route("/api/open-url", axum::routing::post(crate::fsops::open_url))
         .route("/api/claude", get(crate::clitools::claude_status))
-        // POST: it runs a downloaded script, so it is never a GET, on top of `pair::guard`'s refusal of
-        // any cross-site or unauthenticated caller.
-        .route(
-            "/api/claude/install",
-            axum::routing::post(crate::clitools::install_claude),
-        )
         .route("/api/claude/login", get(crate::clitools::login_claude))
         .route("/api/coding-agents", get(crate::clitools::agents_status))
+        // POST: it runs a downloaded script, so it is never a GET, on top of `pair::guard`'s refusal of
+        // any cross-site or unauthenticated caller.
         .route(
             "/api/coding-agents/install",
             axum::routing::post(crate::clitools::install_agent),

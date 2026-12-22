@@ -52,6 +52,7 @@ mod plugins;
 mod policy;
 mod pr;
 mod prefs;
+mod prepare;
 mod prereview;
 mod project;
 mod provider_config;

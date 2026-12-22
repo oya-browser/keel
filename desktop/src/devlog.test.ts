@@ -8,7 +8,11 @@ test("the URL a dev server prints is found, the newest first", () => {
 });
 
 test("a missing dependency is named as one", () => {
-  expect(whyStopped(["> next dev", "sh: next: command not found"])).toBe("Its dependencies are not installed.");
+  expect(whyStopped(["> next dev", "sh: next: command not found"])).toBe("Its packages are not installed.");
   expect(whyStopped(["Error: listen EADDRINUSE: address already in use :::3000"])).toBe("Its port is already taken by another process.");
   expect(whyStopped([])).toBeUndefined();
+});
+
+test("an install that failed says what and why", () => {
+  expect(whyStopped(["npm error network", "Couldn't install pnpm: no connection."])).toBe("Couldn't install pnpm: no connection.");
 });

@@ -181,14 +181,15 @@ function ComposerSettings({ lane, model, models, busy }: { lane: string; model: 
   const agent = useStore((s) => s.lanes[lane]?.agent);
   const [more, setMore] = useState(!!model || !!effort);
   const next = busy ? " — applies to your next message" : "";
+  const levels = effortChoices(agent, model);
   return <>
     {!more && <button className="ghost composer-more" onClick={() => setMore(true)} title="Choose the model and how hard it thinks">Options</button>}
     {more && <>
       <input list="chat-models" className="composer-model" aria-label="Model" title={`Model${next}`} placeholder="Best model" value={model} onChange={(e) => patchLane(lane, { model: e.target.value })} />
       <datalist id="chat-models">{models?.map((m) => <option key={m.value ?? m.id} value={m.value ?? m.id}>{m.displayName ?? m.display_name ?? m.name}</option>)}</datalist>
       {/* Every agent takes it: Claude's session flag, Codex's turn option, agy's `--effort`. */}
-      {<select aria-label="How hard it thinks" title={`How hard it thinks${next}`} value={effort} onChange={(e) => patchLane(lane, { effort: (e.target.value || undefined) as Lane["effort"] })}>
-        <option value="">Normal thinking</option>{effortChoices(agent).map((level) => <option key={level} value={level}>{EFFORT_LABEL[level]}</option>)}
+      {<select aria-label="How hard it thinks" title={levels.length ? `How hard it thinks${next}` : "Choose a model to set effort."} disabled={!levels.length && !effort} value={effort} onChange={(e) => patchLane(lane, { effort: (e.target.value || undefined) as Lane["effort"] })}>
+        <option value="">Normal thinking</option>{effort && !levels.includes(effort) && <option value={effort} disabled>{EFFORT_LABEL[effort]}</option>}{levels.map((level) => <option key={level} value={level}>{EFFORT_LABEL[level]}</option>)}
       </select>}
     </>}
   </>;

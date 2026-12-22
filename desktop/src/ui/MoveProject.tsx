@@ -6,6 +6,7 @@ import { useStore } from "../store";
 import { failed, refusalText, warningText } from "../relocate";
 import { Banner, Dialog } from "./kit";
 import { REVEAL } from "../keys";
+import { InheritsTrust } from "./InheritsTrust";
 
 const nameOf = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() ?? path;
 
@@ -38,18 +39,19 @@ export function MoveProject() {
   );
   const refused = m.phase === "refused" && m.refusal;
   return (
-    <Dialog title={`Move “${name}” into the Oya Factory workspace?`} onClose={close}>
+    <Dialog title={`Where should “${name}” live?`} onClose={close}>
       <div ref={box}>
-        <p>From <code className="project-location">{m.from}</code> to <code className="project-location">{m.to}</code>.</p>
-        <p>Its lanes’ branches and checkouts, its trust and rules, and its conversation history come with it.</p>
+        <p>It can stay in <code className="project-location">{m.from}</code>. Nothing changes.</p>
+        <p>Or move it to <code className="project-location">{m.to}</code>. Its branches, lanes, trust settings and history go with it.</p>
         {refused
           ? <div data-not-ours={failed(m.refusal) ? undefined : ""}><Banner tone="error">{refusalText(m.refusal!, m.from, workspace, name, (lane) => titles[lane]?.title)}</Banner></div>
-          : <Banner tone="warn">Terminals and editors that have this folder open will need to reopen it from the new place.</Banner>}
+          : <Banner tone="warn">If you move it, terminals and editors using the old folder must reopen it.</Banner>}
+        {!refused && <InheritsTrust folder={workspace || undefined} />}
       </div>
       <div className="actions">
         {refused ? <button className="primary" onClick={closeMove}>OK</button> : <>
-          <button className="primary" disabled={m.phase === "moving"} aria-live="polite" onClick={() => void answerMove(true)}>{m.phase === "moving" ? "Moving…" : "Move"}</button>
-          <button disabled={m.phase === "moving"} onClick={() => void answerMove(false)}>Keep it here</button>
+          <button className="primary" disabled={m.phase === "moving"} onClick={() => void answerMove(false)}>Keep it here</button>
+          <button disabled={m.phase === "moving"} aria-live="polite" onClick={() => void answerMove(true)}>{m.phase === "moving" ? `Moving ${name}…` : "Move to workspace"}</button>
         </>}
       </div>
     </Dialog>

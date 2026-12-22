@@ -1,5 +1,6 @@
 // Lane surfaces preserve running terminals while exposing the selected conversation and evidence.
 import { unsaved } from "../ship";
+import { useNewcomer } from "../newcomer";
 import { SubagentsPane } from "./SubagentsPane";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Virtuoso } from "react-virtuoso";
@@ -187,7 +188,8 @@ function PanelTabs({ tab, setTab, names, badge, expand, children }: { tab: Tab; 
   const [more, setMore] = useState<DOMRect | null>(null);
   const shown = PRIMARY.includes(tab) ? PRIMARY : [...PRIMARY, tab];
   const hidden = TABS.filter((t) => !shown.includes(t));
-  const hiddenBadge = hidden.map((t) => badge[t]).find(Boolean);
+  const newcomer = useNewcomer();
+  const hiddenBadge = !newcomer && hidden.map((t) => badge[t]).find(Boolean);
   const item = (id: Tab) => ({ id, label: <>{names[id]} {badge[id]}</>, title: `${names[id]} (${label({ key: String(TABS.indexOf(id) + 1), alt: true })})` });
   return <>
     <Tabs tabs={shown.map(item)} value={tab} onChange={setTab}>

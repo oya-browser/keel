@@ -433,23 +433,12 @@ pub async fn control(
         };
     };
     if q.method == "close" {
-        let pid = r.pid;
-        tokio::task::spawn_blocking(move || crate::signals::end_tree(pid))
-            .await
-            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-        for _ in 0..100 {
-            if !r.alive.load(Ordering::Acquire) {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-        }
-        if r.alive.load(Ordering::Acquire) {
+        if !retire(&state, &q.lane, &r).await {
             return Err((
                 StatusCode::CONFLICT,
                 "The session is still closing. Try again shortly.".into(),
             ));
         }
-        state.runtimes.0.locked().remove(&q.lane);
     } else {
         if q.method == "answer" {
             return r
@@ -470,6 +459,25 @@ pub async fn control(
             .map_err(|e| (StatusCode::BAD_GATEWAY, e))?;
     }
     Ok(Json(json!({"ok":true})))
+}
+
+/// End a lane's helper and forget it, so the lane's next turn starts another. False when it is
+/// still up after 2.5 s, and then it is still the lane's.
+async fn retire(state: &AppState, lane: &str, r: &Arc<Runtime>) -> bool {
+    let pid = r.pid;
+    let _ = tokio::task::spawn_blocking(move || crate::signals::end_tree(pid)).await;
+    for _ in 0..100 {
+        if !r.alive.load(Ordering::Acquire) {
+            // A newer helper may have taken the lane while this one was ending.
+            let mut runtimes = state.runtimes.0.locked();
+            if runtimes.get(lane).is_some_and(|now| Arc::ptr_eq(now, r)) {
+                runtimes.remove(lane);
+            }
+            return true;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    false
 }
 
 type Tx = mpsc::Sender<Result<Said, Infallible>>;
@@ -612,7 +620,7 @@ async fn run(state: Arc<AppState>, q: ChatQuery, tx: &Tx) -> Result<(), String> 
             .is_some_and(|r| r.alive.load(Ordering::Acquire))
     {
         return Err(
-            "This conversation is still open outside Keel. Stop it there before resuming it here."
+            "This conversation is still open outside Oya Factory. Stop it there before resuming it here."
                 .into(),
         );
     }
@@ -620,6 +628,13 @@ async fn run(state: Arc<AppState>, q: ChatQuery, tx: &Tx) -> Result<(), String> 
     let token = state.claim(lane, &cwd, writes)?;
     let _held = crate::serve::Held::new(state.clone(), lane.into(), token);
     emit(tx, "starting", json!("Preparing the workspace")).await;
+    if !crate::agent::git_ready(&state, lane, token, tx).await {
+        return Ok(());
+    }
+    if state.was_interrupted(lane, token) {
+        emit(tx, "done", json!(-1)).await;
+        return Ok(());
+    }
     let checkout = cwd.clone();
     let previous_session = q.session.clone();
     let selected_provider = provider.to_owned();
@@ -706,7 +721,8 @@ async fn run(state: Arc<AppState>, q: ChatQuery, tx: &Tx) -> Result<(), String> 
     let mut session = q.session.clone();
     let mut usage = None;
     let mut code = -1;
-    let mut error = None;
+    let mut error: Option<String> = None;
+    let mut signed_out = false;
     let mut forward = None;
     while let Some(record) = records.recv().await {
         let data = record["data"].clone();
@@ -717,6 +733,11 @@ async fn run(state: Arc<AppState>, q: ChatQuery, tx: &Tx) -> Result<(), String> 
             continue;
         }
         if name == "msg" {
+            // Claude Code's own word for it, on the reply it writes in the model's place.
+            signed_out |= matches!(
+                data["error"].as_str(),
+                Some("authentication_failed" | "oauth_org_not_allowed")
+            );
             if let Some(id) = data["session_id"].as_str() {
                 session = Some(id.into());
             }
@@ -858,6 +879,7 @@ async fn run(state: Arc<AppState>, q: ChatQuery, tx: &Tx) -> Result<(), String> 
             "fatal" => {
                 if !state.was_interrupted(lane, token) {
                     error = data.as_str().map(str::to_string);
+                    signed_out |= error.as_deref().is_some_and(crate::agent::signed_out);
                     emit(tx, "fatal", data).await;
                 }
             }
@@ -894,7 +916,7 @@ async fn run(state: Arc<AppState>, q: ChatQuery, tx: &Tx) -> Result<(), String> 
                 } else {
                     Some(crate::turns::Failed {
                         code,
-                        cause: "agent".into(),
+                        cause: if signed_out { "auth" } else { "agent" }.into(),
                         tail: error.unwrap_or_else(|| "The agent did not finish the turn".into()),
                     })
                 },
@@ -907,6 +929,11 @@ async fn run(state: Arc<AppState>, q: ChatQuery, tx: &Tx) -> Result<(), String> 
             || true,
         )
         .await;
+    }
+    // The helper read the credentials once, and Codex says it never reads them again. Kept, it
+    // would refuse the message the person sends right after signing in.
+    if signed_out {
+        retire(&state, lane, &r).await;
     }
     if let Some(forward) = forward {
         let abort = forward.abort_handle();

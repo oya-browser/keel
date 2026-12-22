@@ -15,6 +15,11 @@ test("both composers offer the highest distinct effort supported by the provider
   expect(effortChoices("claude")).toContain("max");
 });
 
+test("OpenCode offers effort once a model is chosen", () => {
+  expect(effortChoices("opencode", "")).toEqual([]);
+  expect(effortChoices("opencode", "a/b")).toContain("high");
+});
+
 test("file suggestions omit agent profiles even inside a nested project", () => {
   expect(suggestFile("sub/.claude/agents/review.md")).toBe(false);
   expect(suggestFile("sub/docs/review.md")).toBe(true);

@@ -13,12 +13,16 @@ pub(crate) fn parent(value: Option<&str>) -> Result<Utf8PathBuf, String> {
         Some(value) => Utf8PathBuf::from(super::expand(value)),
         None => default.clone(),
     };
-    if path == default {
+    // Only the standard folder is made. One the person chose and that is gone may be on a drive
+    // that is not connected, and a new folder in its place would hide that.
+    let standard = keel_workspace::locations::home()
+        .and_then(|home| keel_workspace::locations::from_home(Some(&home)).ok());
+    if path == default && standard.is_some_and(|standard| path == standard) {
         std::fs::create_dir_all(&path).map_err(|e|format!("Oya Factory couldn't create a project in {path}: {e}. Check folder permissions or choose another location."))?;
     }
     if !path.is_dir() {
         return Err(format!(
-            "No such project location: {path}. Choose another location."
+            "Can't find {path}. It may have been moved, or its drive isn't connected. Choose another location."
         ));
     }
     Ok(path)

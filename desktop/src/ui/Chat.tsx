@@ -19,7 +19,8 @@ import { duration, isAgentWarning, turnFacts } from "../turn-facts";
 import { ChatEdit } from "./ChatEdit";
 import { describe, toolView, STATE_WORDS, type ToolView } from "../tool-view";
 import { Elapsed, fixPrompt, Rewind, stateOf, useTurnFiles } from "./Turn";
-import { distinct, signedOut, signIn, signInCommand } from "../sign-in";
+import { distinct, signInTrouble } from "../sign-in";
+import { SignInCard } from "./SignInCard";
 
 type Disclose = (key: string, open: boolean) => void;
 const expanded = new Set<string>();
@@ -286,16 +287,9 @@ function TurnFooter({ lane, index, turn, signedOutOnly }: { lane: string; index:
   </div>;
 }
 
-/** A turn's failure. A signed-out agent gets the one button that fixes it: its own sign-in, run
- *  in the lane's terminal, since `/login` is not a command a chat turn can run. */
-function Failure({ lane, message }: { lane: string; message: string }) {
-  const agent = useStore((s) => s.lanes[lane]?.agent ?? "claude");
-  if (!signedOut(message)) return <p role="alert" className="error" data-not-ours={isAgentWarning(message) || undefined}>{message}</p>;
-  return <div className="chat-signin" data-not-ours>
-    <p role="alert" className="error">{AGENT_NAME[agent]} is signed out on this computer.</p>
-    <button className="primary" onClick={() => signIn(lane, agent)}>Sign in to {AGENT_NAME[agent]}</button>
-    <span className="muted small">Runs <code>{signInCommand(agent)}</code> in the terminal below — finish signing in there, then send again.</span>
-  </div>;
+/** A turn's failure in the agent's own words. */
+function Failure({ message }: { message: string }) {
+  return <p role="alert" className="error" data-not-ours={isAgentWarning(message) || undefined}>{message}</p>;
 }
 
 /** How a turn ended, said the way Lovable would: done, saved, and what to do if something broke.
@@ -306,11 +300,15 @@ function End({ lane, index }: { lane: string; index: number }) {
   if (!turn) return null;
   const { closed, failures, gate } = turn;
   const broken = gate?.status === "failed";
-  const shown = distinct((failures ?? []).filter((f) => !f.history).map((f) => f.message));
+  const visible = (failures ?? []).filter((f) => !f.history);
+  const troubles = visible.map(signInTrouble);
+  const shown = distinct(visible.filter((_, i) => !troubles[i]).map((f) => f.message));
+  const trouble = troubles.includes("out") ? "out" : troubles.find(Boolean);
   // A turn that only failed because the agent is signed out has said everything in its sign-in
   // card; "Didn't finish in 12s" under it reads as a second, unexplained failure.
-  const signedOutOnly = closed === "failed" && shown.length > 0 && shown.every(signedOut);
-  return <div className="chat-row chat-end">{shown.map((message) => <Failure key={message} lane={lane} message={message} />)}
+  const signedOutOnly = closed === "failed" && !!trouble && !shown.length;
+  return <div className="chat-row chat-end">{trouble && <SignInCard lane={lane} turn={index} unsure={trouble === "unsure"} />}
+    {shown.map((message) => <Failure key={message} message={message} />)}
     {broken && <div className="chat-broken" role="alert" data-not-ours><strong>Something's broken</strong>
       <button className="primary" disabled={busy} onClick={() => void useStore.getState().send(lane, fixPrompt(gate?.problems))}>Fix it</button>
       {!!gate?.problems?.length && <details><summary>What's broken ({gate.problems.length})</summary><ul>{gate.problems.slice(0, 20).map((p, i) => <li key={i}><code>{p.file}{p.line ? `:${p.line}` : ""}</code> {p.message}</li>)}</ul></details>}</div>}

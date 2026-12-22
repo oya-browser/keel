@@ -335,15 +335,20 @@ fn projects_dir() -> Result<String, String> {
         .map_err(|_| "The workspace path is not text.".into())
 }
 
-/// Whether a folder is already inside the Keel workspace, both sides resolved: the offer to move
-/// a project is made only for one that is not, and a workspace that does not exist yet holds
-/// nothing. A `/tmp` or `~` spelled through a link still compares as the place it is.
+/// Make a folder the default workspace, or go back to the standard one. Here rather than in the
+/// daemon: a phone has no reason to change where this computer keeps projects.
+#[tauri::command]
+fn set_projects_dir(path: Option<std::path::PathBuf>) -> Result<String, String> {
+    let home = locations::home().ok_or("No home directory is available.")?;
+    locations::choose(&home, path.as_deref())?;
+    projects_dir()
+}
+
+/// Whether a folder is already in the workspace, or in one used before: the offer to move a
+/// project is made only for one that is not.
 #[tauri::command]
 fn in_workspace(path: String) -> bool {
-    let (Ok(workspace), Ok(folder)) = (locations::projects(), std::fs::canonicalize(&path)) else {
-        return false;
-    };
-    std::fs::canonicalize(&workspace).is_ok_and(|ws| folder.starts_with(ws))
+    locations::holds(locations::home().as_deref(), std::path::Path::new(&path))
 }
 
 /// The device's review-packet key: made once, kept in the system's own credential store
@@ -507,6 +512,7 @@ fn main() {
             close_project,
             scratch_dir,
             projects_dir,
+            set_projects_dir,
             in_workspace,
             sign_packet,
             save_text,

@@ -931,6 +931,10 @@ Output each file between marker lines, exactly like this, and nothing else — n
 /// One `claude -p` with no tools, in an empty directory, answered as JSON.
 fn ask_claude(prompt: &str) -> Result<String, Failure> {
     let gateway = |m: String| (StatusCode::BAD_GATEWAY, m);
+    if crate::install::missing("claude").is_some() {
+        crate::install::run("claude", |_| {}, || false)
+            .map_err(|why| gateway(format!("Couldn't install Claude Code: {why}.")))?;
+    }
     let dir = tempfile::tempdir().map_err(|e| gateway(format!("a temporary folder: {e}")))?;
     let mut command = std::process::Command::new(crate::permissions::program("claude"));
     command.current_dir(dir.path()).args([
@@ -946,7 +950,7 @@ fn ask_claude(prompt: &str) -> Result<String, Failure> {
     let out = crate::git::output_within(command, GENERATE_CEILING).map_err(|e| {
         gateway(match e.kind() {
             std::io::ErrorKind::NotFound => {
-                "claude is not on PATH — install Claude Code to generate skills.".into()
+                "Claude Code was not found. Try again to reinstall it.".into()
             }
             _ => format!("claude {e}"),
         })

@@ -54,12 +54,17 @@ export function backToComposer(lane: Lane, unsent: Unsent[]): Partial<Lane> {
 
 /** The daemon accepted receipt `id`. A live receipt is cleared; a discarded one is cleared too, and its prompt leaves the composer only if the person has not edited it since Discard put it back. */
 export function acceptedReceipt(current: Lane, id: string): Partial<Lane> {
-  if (current.receipt?.id === id) return { receipt: undefined };
+  if (current.receipt?.id === id) return { receipt: undefined, sent: current.receipt };
   if (current.discarded?.id !== id) return {};
   if (current.draft !== current.discarded.prompt) return { discarded: undefined };
   // The attachments Discard put back went with the message too; any added since stay.
   const sent = new Set(current.discarded.paths ?? []);
   return { discarded: undefined, draft: "", attachments: (current.attachments ?? []).filter((a) => !sent.has(a.path)) };
+}
+
+/** A failed turn says why beside the message that failed. The banner is for one that could not. */
+export function fatalPatch(conv: Lane["conv"], message: string): Partial<Lane> {
+  return conv.turns.at(-1)?.failures.some((f) => !f.history && f.kind !== "warning") ? {} : { error: message };
 }
 
 /** A new submission must not overwrite an external owner's turn or an unconfirmed receipt. */

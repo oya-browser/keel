@@ -112,8 +112,8 @@ impl Runtime for Live {
         self.state().is_ok()
     }
     fn available(&self, provider: &str) -> bool {
+        // Installed or not: the turn a delivery starts installs its agent.
         crate::agent::PROVIDERS.contains(&provider)
-            && crate::permissions::find_on_path(crate::agent::program_of(provider)).is_some()
     }
     fn pending(&self, owner: &Source) -> bool {
         crate::approve::queue().locked().iter().any(|p| {

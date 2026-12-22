@@ -3,7 +3,7 @@ import { useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { projectDestination } from "../project-creation";
 import { Banner } from "../ui/kit";
-import { CLI_URL, DEVICE_URL, GIT_URL, PICKER_LIMIT } from "./constants";
+import { DEVICE_URL, PICKER_LIMIT } from "./constants";
 import { problems, type Repo } from "./model";
 import { useCheckout, type Checkout, type CheckoutProps } from "./use-checkout";
 import "./clone.css";
@@ -15,13 +15,6 @@ function SetupLink({ url, children }: { url: string; children: string }) {
     {fallback && <code className="project-location"> {url}</code>}</>;
 }
 
-function GitHelp({ platform }: { platform?: string }) {
-  if (platform === "macos") return <>In Terminal, run <code className="project-location">xcode-select --install</code> and install the Command Line Tools.</>;
-  if (platform === "windows") return <><SetupLink url={GIT_URL + "/win"}>Get Git for Windows</SetupLink>, then check again.</>;
-  if (platform === "linux") return <>Install Git with your <SetupLink url={GIT_URL + "/linux"}>Linux package manager</SetupLink>.</>;
-  return <SetupLink url={GIT_URL}>Get Git</SetupLink>;
-}
-
 function CloneForm({ state: s }: { state: Checkout }) {
   const invalid = s.problem === "invalid";
   return <form onSubmit={(e) => { e.preventDefault(); s.submit(); }} noValidate>
@@ -30,19 +23,17 @@ function CloneForm({ state: s }: { state: Checkout }) {
         placeholder="https://github.com/owner/repo" value={s.raw} disabled={!!s.busy}
         aria-invalid={invalid} aria-describedby="clone-help" onChange={(e) => s.edit(e.target.value)} />
     </label>
-    <p id="clone-help">Paste a GitHub HTTPS URL. Public repositories need only Git.</p>
+    <p id="clone-help">Paste a GitHub HTTPS URL. Public repositories need no account.</p>
     {s.parent && s.target && <p>Clone to <code className="project-location">{projectDestination(s.parent, s.target.name)}</code></p>}
-    {s.problem && s.problem !== "missing-git" && <div data-not-ours><Banner tone="error">{problems[s.problem]}</Banner></div>}
-    {s.needsGit ? <div data-not-ours>
-      <Banner tone="warn">{problems["missing-git"]} <GitHelp platform={s.tools?.platform} /></Banner>
-      <button type="button" className="primary" disabled={s.disabled} onClick={s.retry}>Check again</button>
-    </div> : <button className="primary" type="submit" disabled={s.disabled || !s.parent || !s.raw.trim()}>
-      {s.busy ? "Cloning…" : "Clone and open"}
-    </button>}
+    {s.problem && <div data-not-ours><Banner tone="error">{(s.problem === "missing-git" && s.why) || problems[s.problem]}</Banner></div>}
+    <button className="primary" type="submit" disabled={s.disabled || !s.parent || !s.raw.trim()}>
+      {s.busy ? s.doing ?? "Cloning…" : "Clone and open"}
+    </button>
   </form>;
 }
 
 function SignIn({ state: s }: { state: Checkout }) {
+  if (s.installing) return <div className="clone-actions" role="status">{s.installing} <button type="button" onClick={s.cancel}>Cancel</button></div>;
   if (s.login === "busy") return <div data-not-ours>
     <Banner>Finish signing in to GitHub in your browser.{s.code && <> Enter code <code className="device-code">{s.code}</code>.</>}</Banner>
     <div className="clone-actions">
@@ -53,8 +44,7 @@ function SignIn({ state: s }: { state: Checkout }) {
   return <div data-not-ours>
     {s.login === "failed" && <Banner tone="warn">Couldn’t sign in. Try again or check your connection.</Banner>}
     <div className="clone-actions">
-      {s.tools?.gh ? <button disabled={s.disabled} onClick={s.loginWithGitHub}>Sign in with GitHub CLI</button> :
-        s.tools && <span><SetupLink url={CLI_URL}>Install GitHub CLI</SetupLink> to browse your repositories.</span>}
+      <button disabled={s.disabled} onClick={s.loginWithGitHub}>Sign in with GitHub</button>
       <button className="link" disabled={s.disabled} onClick={s.retry}>Refresh repositories</button>
     </div>
   </div>;

@@ -24,7 +24,7 @@ it("offers a direct clone before the GitHub account or repository list responds"
   const html = renderToStaticMarkup(<NewProject />);
   expect(html).toContain("GitHub repository URL");
   expect(html).toContain("Clone and open");
-  expect(html).toContain("Public repositories need only Git.");
+  expect(html).toContain("Public repositories need no account.");
 });
 
 it("opens on the templates otherwise", () => {

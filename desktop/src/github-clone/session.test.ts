@@ -72,7 +72,7 @@ it("reports signing in separately from a missing CLI and releases a finished vis
 });
 
 it("cancelling before startup releases the late daemon without starting a login or fetch", async () => {
-  signIn(code, finish)();
+  signIn(code, installing, finish)();
   discover(tools, picker)();
   await flush();
   expect(done).toHaveBeenCalledTimes(2);
@@ -81,10 +81,35 @@ it("cancelling before startup releases the late daemon without starting a login 
   expect(finish).not.toHaveBeenCalled();
 });
 
-it("exposes only a device code and refreshes only after a successful clean exit", async () => {
-  signIn(code, finish);
+const installing = vi.fn();
+/** The GitHub CLI is there already, so the sign-in opens next. */
+async function installed() {
   await flush();
-  const [url, token, events, end] = vi.mocked(open).mock.calls[0];
+  const [url, , events, end] = vi.mocked(open).mock.calls[0];
+  expect(url).toContain("/api/coding-agents/install?id=gh");
+  events([{ event: "done", data: "0" }]);
+  end();
+  await flush();
+}
+
+it("leaving during the GitHub CLI install stops it and starts no sign-in", async () => {
+  const cancel = signIn(code, installing, finish);
+  await flush();
+  const [, , events, end] = vi.mocked(open).mock.calls[0];
+  events([{ event: "doing", data: "Installing GitHub CLI…" }]);
+  expect(installing).toHaveBeenLastCalledWith("Installing GitHub CLI…");
+  cancel();
+  expect(close).toHaveBeenCalledOnce();
+  end();
+  await flush();
+  expect(open).toHaveBeenCalledOnce();
+  expect(finish).not.toHaveBeenCalled();
+});
+
+it("exposes only a device code and refreshes only after a successful clean exit", async () => {
+  signIn(code, installing, finish);
+  await installed();
+  const [url, token, events, end] = vi.mocked(open).mock.calls[1];
   expect(url).toBe("http://127.0.0.1:51920/api/cli/login?id=gh");
   expect(token).toBe(scratch.ep.token);
   events([
@@ -104,9 +129,9 @@ it("exposes only a device code and refreshes only after a successful clean exit"
 
 it.each(["timeout", "cancel", "fatal", "nonzero", "disconnect", "no exit"])(
   "ends login and ignores stale events on %s", async (reason) => {
-    const cancel = signIn(code, finish);
-    await flush();
-    const [, , events, end] = vi.mocked(open).mock.calls[0];
+    const cancel = signIn(code, installing, finish);
+    await installed();
+    const [, , events, end] = vi.mocked(open).mock.calls[1];
     if (reason === "timeout") await vi.advanceTimersByTimeAsync(SIGN_IN_TIMEOUT_MS);
     if (reason === "cancel") cancel();
     if (reason === "fatal") events([{ event: "fatal", data: "sensitive output" }]);

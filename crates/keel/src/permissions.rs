@@ -11,7 +11,9 @@
 //! terminal prompt.
 
 mod local;
+mod trust;
 pub(crate) use local::{Lease, local_path, read_local, replace_local, try_lease};
+pub use trust::{Trust, decide};
 
 use axum::{
     Json,
@@ -261,15 +263,7 @@ mod private {
 /// only this user can read, opened without following a link. Shared by every daemon this user
 /// runs, which is the point — and by nobody else's, which a shared `/tmp` could not promise.
 pub(crate) fn private_lock(name: &str) -> Result<std::fs::File, String> {
-    let dir = permissions_dir()?.with_file_name("writers");
-    private::create_dir(&dir).map_err(|e| e.to_string())?;
-    let metadata = std::fs::symlink_metadata(&dir).map_err(|e| e.to_string())?;
-    if !metadata.is_dir()
-        || !private::owned_and_private(&metadata, false)
-        || !private::trusted_location(&dir)
-    {
-        return Err("The lock directory must be a private, user-owned directory.".into());
-    }
+    let dir = private_dir("writers")?;
     let mut options = std::fs::OpenOptions::new();
     options.create(true).truncate(false).read(true).write(true);
     private::no_follow(&mut options);
@@ -281,6 +275,21 @@ pub(crate) fn private_lock(name: &str) -> Result<std::fs::File, String> {
     Ok(file)
 }
 
+/// A directory of this user's beside the permission store, made when it is not there and refused
+/// when anyone else could write to it.
+pub(crate) fn private_dir(name: &str) -> Result<Utf8PathBuf, String> {
+    let dir = permissions_dir()?.with_file_name(name);
+    private::create_dir(&dir).map_err(|e| e.to_string())?;
+    let metadata = std::fs::symlink_metadata(&dir).map_err(|e| e.to_string())?;
+    if !metadata.is_dir()
+        || !private::owned_and_private(&metadata, false)
+        || !private::trusted_location(&dir)
+    {
+        return Err(format!("{dir} must be a private, user-owned directory."));
+    }
+    Ok(dir)
+}
+
 /// The store key of a project as it stands now: read before it is moved, because the key holds
 /// its path and the path is about to change.
 pub fn key_of(repo: &Utf8Path) -> Result<String, String> {
@@ -289,7 +298,8 @@ pub fn key_of(repo: &Utf8Path) -> Result<String, String> {
 
 /// Carry a project's trust and rules to where Keel moved it. The folder and its `.git` are the
 /// same ones, so this is the decision that was made about this repository — only its path moved.
-pub fn carry(old_key: &str, to: &Utf8Path) -> Result<(), String> {
+pub fn carry(old_key: &str, from: &Utf8Path, to: &Utf8Path) -> Result<(), String> {
+    trust::carry_refusal(from, to)?;
     let dir =
         keel_workspace::Real::real(permissions_dir()?.as_path()).map_err(|e| e.to_string())?;
     let old = dir.join(format!("{old_key}.json"));
@@ -391,6 +401,10 @@ struct Stored {
     trusted: bool,
     #[serde(default)]
     trust_revision: u64,
+    /// The trust includes every folder inside this one, and when this folder was made. Absent on
+    /// a grant from before that was offered, which covers what its dialog said: this folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    covers: Option<String>,
 }
 
 fn read(repo: &Utf8Path) -> Stored {
@@ -507,15 +521,26 @@ fn on_path(name: &str) -> bool {
 /// it are installed. Read from disk; nothing is run.
 pub(crate) fn usable_on_path(name: &str) -> bool {
     match find_on_path(name) {
-        Some(p) if p.parent() == Some(std::path::Path::new("/usr/bin")) && developer_shim(&p) => [
-            "/Library/Developer/CommandLineTools/usr/bin",
-            "/Applications/Xcode.app/Contents/Developer/usr/bin",
-        ]
-        .iter()
-        .any(|dir| std::path::Path::new(dir).join(name).is_file()),
+        Some(p) if p.parent() == Some(std::path::Path::new("/usr/bin")) && developer_shim(&p) => {
+            developer_tools(std::path::Path::new(name))
+        }
         Some(_) => true,
         None => false,
     }
+}
+
+/// Whether Apple's developer tools are installed and include `name`. The two usual places and the
+/// one `xcode-select --switch` recorded; not `xcode-select -p`, which answers with
+/// `DEVELOPER_DIR` where Keel has set one.
+pub(crate) fn developer_tools(name: &std::path::Path) -> bool {
+    [
+        "/Library/Developer/CommandLineTools",
+        "/Applications/Xcode.app/Contents/Developer",
+    ]
+    .into_iter()
+    .map(std::path::PathBuf::from)
+    .chain(std::fs::read_link("/var/db/xcode_select_link"))
+    .any(|dir| dir.join("usr/bin").join(name).is_file())
 }
 
 /// Apple's shims are all one small binary that asks `xcrun`; a real `/usr/bin` tool is not.
@@ -562,7 +587,7 @@ pub(crate) fn program(name: &str) -> std::ffi::OsString {
 
 /// Whether this project has been trusted. Never true unless somebody said so.
 pub fn trusted(repo: &Utf8Path) -> bool {
-    read(repo).trusted
+    decide(repo).trusted()
 }
 
 fn update(repo: &Utf8Path, change: impl FnOnce(&mut Stored)) -> Result<(), String> {
@@ -587,24 +612,14 @@ fn save(repo: &Utf8Path, allow: &BTreeSet<String>) -> Result<(), String> {
     update(repo, |stored| stored.allow = allow.clone())
 }
 
+/// Trust this one folder, or stop. The dialog that names the folders inside uses `trust::set`.
 pub fn set_trusted(repo: &Utf8Path, on: bool) -> Result<(), String> {
-    let _acceptance = acceptance_lease(repo)?;
-    let mut entropy = [0; std::mem::size_of::<u64>()];
-    getrandom::fill(&mut entropy).map_err(|_| "Could not create a fresh trust generation.")?;
-    let generation = u64::from_ne_bytes(entropy).max(1);
-    update(repo, |stored| {
-        if stored.trusted != on || stored.trust_revision == 0 {
-            stored.trust_revision = generation;
-        }
-        stored.trusted = on;
-    })
+    trust::set(repo, on, false)
 }
 
 /// Revocation fences queued authority even if trust is granted again before the next tick.
 pub(crate) fn trust_stamp(repo: &Utf8Path) -> Option<String> {
-    let mut file = open_store(repo, false).ok()?;
-    let stored = read_store(&mut file);
-    (stored.trusted && stored.trust_revision != 0).then(|| stored.trust_revision.to_string())
+    decide(repo).stamp
 }
 
 /// Revocation and definition edits cannot complete across the durable acceptance of new work.
@@ -616,7 +631,31 @@ pub(crate) fn acceptance_lease(repo: &Utf8Path) -> Result<Lease, String> {
 }
 /// Queued work can keep waiting when a user action currently owns the short acceptance fence.
 pub(crate) fn try_acceptance_lease(repo: &Utf8Path) -> Result<Option<Lease>, String> {
-    try_lease(&format!("acceptance-{}.lock", key_of(repo)?))
+    let Some(own) = try_lease(&format!("acceptance-{}.lock", key_of(repo)?))? else {
+        return Ok(None);
+    };
+    // Trust that comes from a folder above cannot be withdrawn meanwhile either, there or at any
+    // folder on the way. Shared, so the projects inside it do not wait for each other.
+    let decision = decide(repo);
+    let Some(top) = decision
+        .folder
+        .filter(|_| decision.trust == Trust::Inherited)
+    else {
+        return Ok(Some(own));
+    };
+    let real = keel_workspace::Real::real(repo).map_err(|e| e.to_string())?;
+    let mut held = own;
+    for folder in real
+        .ancestors()
+        .skip(1)
+        .take_while(|at| at.starts_with(&top))
+    {
+        match held.and_shared(&format!("acceptance-{}.lock", key_of(folder)?))? {
+            Some(more) => held = more,
+            None => return Ok(None),
+        }
+    }
+    Ok(Some(held))
 }
 
 /// Rules the project already declares by its own toolchain.
@@ -807,11 +846,34 @@ pub struct PermissionsView {
     pub suggested: Vec<String>,
     /// The whole project is trusted, so none of the above is being consulted.
     pub trusted: bool,
+    /// Who decided that, and about which folder.
+    pub trust: Trust,
+    pub folder: Option<Utf8PathBuf>,
 }
 
 #[derive(Deserialize)]
 pub struct TrustBody {
     pub trusted: bool,
+    /// Everything inside the folder too. Sent by the dialog that says so, and by nothing else.
+    #[serde(default)]
+    pub covers: bool,
+    /// Withdraw it from the folder this project inherits it from. The daemon looks up which: a
+    /// request never names a folder.
+    #[serde(default)]
+    pub above: bool,
+}
+
+#[derive(Deserialize)]
+pub struct WithinQuery {
+    pub folder: Utf8PathBuf,
+}
+
+/// The trusted folder a project made in `folder` would inherit trust from, for the form that is
+/// about to make one there.
+pub async fn within(Query(q): Query<WithinQuery>) -> Json<Option<Utf8PathBuf>> {
+    let found = crate::serve::blocking(move || trust::inherited(&q.folder), Default::default());
+    let found = found.await;
+    Json(found.folder.filter(|_| found.trust == Trust::Inherited))
 }
 
 /// Grant or withdraw trust for the open project.
@@ -820,7 +882,19 @@ pub async fn trust(
     Json(body): Json<TrustBody>,
 ) -> Result<Json<bool>, (axum::http::StatusCode, String)> {
     let repo = state.repo();
-    crate::serve::blocking(move || set_trusted(&repo, body.trusted), Ok(()))
+    let change = move || {
+        let folder = if body.above && !body.trusted {
+            let decision = decide(&repo);
+            decision
+                .folder
+                .filter(|_| decision.trust == Trust::Inherited)
+                .ok_or("No folder above this one is trusted.")?
+        } else {
+            repo
+        };
+        trust::set(&folder, body.trusted, body.covers)
+    };
+    crate::serve::in_blocking(change)
         .await
         .map_err(|e| (axum::http::StatusCode::BAD_REQUEST, e))?;
     Ok(Json(body.trusted))
@@ -838,18 +912,18 @@ pub async fn list(
 ) -> Json<PermissionsView> {
     let repo = state.repo();
     // Two files and a walk, off the executor: this runs on every panel and every turn end.
-    let (project, suggested, is_trusted, identity) = {
+    let (project, suggested, decision, identity) = {
         let repo = repo.clone();
         crate::serve::blocking(
             move || {
                 (
                     load(&repo),
                     defaults(&repo),
-                    trusted(&repo),
+                    decide(&repo),
                     project_identity(&repo).ok().map(|(_, key)| key),
                 )
             },
-            (BTreeSet::new(), Vec::new(), false, None),
+            (BTreeSet::new(), Vec::new(), Default::default(), None),
         )
         .await
     };
@@ -867,7 +941,9 @@ pub async fn list(
         .unwrap_or_default();
     // Suggestions are shown separately and do not enter the effective allowlist.
     Json(PermissionsView {
-        trusted: is_trusted,
+        trusted: decision.trusted(),
+        trust: decision.trust,
+        folder: decision.folder,
         project: project.into_iter().collect(),
         session,
         suggested,

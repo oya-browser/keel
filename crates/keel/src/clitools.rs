@@ -17,7 +17,6 @@ use axum::response::sse::{Event, Sse};
 use serde::{Deserialize, Serialize};
 use std::convert::Infallible;
 use std::process::Stdio;
-use std::sync::OnceLock;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 use tokio_stream::wrappers::ReceiverStream;
@@ -63,42 +62,6 @@ pub struct ClaudeStatus {
     pub brew: bool,
     /// The command that installs it, for the terminal.
     pub brew_install: &'static str,
-}
-
-/// Install Claude Code.
-///
-/// The vendor's own installer, which is native: it needs no npm and no Node, and it refuses to run
-/// under sudo because everything it writes goes under `$HOME`. Both of those are why this can be
-/// streamed like any other command rather than handed to the terminal — there is no password
-/// prompt to get stuck behind.
-///
-/// A fresh machine has none of brew, npm or claude, and telling somebody to go and install three
-/// things before the application will do anything is not an onboarding flow. This is the one that
-/// matters: without `claude` there is no agent, and Keel is a window over a scanner.
-pub async fn install_claude() -> Sse<ReceiverStream<Result<Event, Infallible>>> {
-    // no-blocking: spawns a tokio process and streams it.
-    // Echoed before it runs, and taken from `install.rs`, the one table of agent installers.
-    let installer = crate::install::for_program("claude").expect("claude installs on every OS");
-    let shown = format!("$ {}", installer.command);
-    #[cfg(not(windows))]
-    let command = {
-        let mut command = Command::new("bash");
-        // A login shell, so the PATH the installer writes into is the one a terminal would read.
-        command
-            .args(["-o", "pipefail", "-lc"])
-            .arg(format!("echo '{shown}'; {}", installer.command));
-        command
-    };
-    // Windows has its own installer script, run the way the vendor documents it.
-    #[cfg(windows)]
-    let command = {
-        let mut command = Command::new("powershell");
-        command
-            .args(["-NoProfile", "-Command"])
-            .arg(format!("Write-Output '{shown}'; {}", installer.command));
-        command
-    };
-    stream(command)
 }
 
 pub async fn login_claude() -> Sse<ReceiverStream<Result<Event, Infallible>>> {
@@ -153,7 +116,7 @@ pub struct AgentStatus {
     pub installed: bool,
     pub version: Option<String>,
     /// `None` where the agent has no command that says, so the page says when it signs in
-    /// instead of guessing: Antigravity and OpenCode ask the first time a lane starts them.
+    /// instead of guessing: OpenCode asks the first time a lane starts it.
     pub signed_in: Option<bool>,
     /// Who or how, for display. Never a token.
     pub account: Option<String>,
@@ -204,6 +167,7 @@ async fn agent_status((id, program, name): Agent) -> AgentStatus {
             out.signed_in = Some(said.is_some());
             out.account = said.as_deref().and_then(codex_account);
         }
+        "antigravity" => out.signed_in = crate::agent::agy_signed_in().await,
         _ => {}
     }
     out
@@ -239,7 +203,10 @@ fn codex_account(said: &str) -> Option<String> {
 fn login_args(id: &str) -> Option<(&'static str, &'static [&'static str])> {
     const CLAUDE: &[&str] = &["auth", "login"];
     const CODEX: &[&str] = &["login"];
+    // `agy login` (1.6.1) comes back to this computer by itself. Bare `agy` wants a code typed in.
+    const AGY: &[&str] = &["login"];
     match id {
+        "antigravity" => Some(("agy", AGY)),
         "claude" => Some(("claude", CLAUDE)),
         "codex" => Some(("codex", CODEX)),
         _ => None,
@@ -251,38 +218,53 @@ pub struct AgentQuery {
     id: String,
 }
 
-/// Install one coding agent with its vendor's installer, from `install.rs`'s one table, streamed.
-/// POST: it runs a downloaded script.
+/// The programs a page may have installed before it starts something, by the name it asks with.
+fn installable(id: &str) -> Option<&'static str> {
+    let agent = AGENTS.iter().find(|(agent, ..)| *agent == id);
+    match id {
+        "git" => Some("git"),
+        "gh" => Some("gh"),
+        _ => agent.map(|(_, program, _)| *program),
+    }
+}
+
+/// Install one coding agent and the Git its lanes need, or `git` or `gh` alone, streamed: `doing`
+/// names each program as it starts, `line` is its output, and `done` or `fatal` ends it. Closing
+/// the stream stops the installer. POST: it runs a downloaded program.
 pub async fn install_agent(
     Query(q): Query<AgentQuery>,
 ) -> Result<Sse<ReceiverStream<Result<Event, Infallible>>>, (axum::http::StatusCode, String)> {
-    // no-blocking: spawns a tokio process and streams it.
-    let installer = AGENTS
-        .iter()
-        .find(|(id, ..)| *id == q.id)
-        .and_then(|(_, program, _)| crate::install::for_program(program))
-        .ok_or((
-            axum::http::StatusCode::NOT_FOUND,
-            format!("no agent `{}`", q.id),
-        ))?;
-    let shown = format!("$ {}", installer.command);
-    #[cfg(not(windows))]
-    let command = {
-        let mut command = Command::new("bash");
-        command
-            .args(["-o", "pipefail", "-lc"])
-            .arg(format!("echo '{shown}'; {}", installer.command));
-        command
-    };
-    #[cfg(windows)]
-    let command = {
-        let mut command = Command::new("powershell");
-        command
-            .args(["-NoProfile", "-Command"])
-            .arg(format!("Write-Output '{shown}'; {}", installer.command));
-        command
-    };
-    Ok(stream(command))
+    // no-blocking: the install runs on a blocking thread of its own and streams from there.
+    let program = installable(&q.id).ok_or((
+        axum::http::StatusCode::NOT_FOUND,
+        format!("nothing to install called `{}`", q.id),
+    ))?;
+    let (tx, rx) = tokio::sync::mpsc::channel::<Result<Event, Infallible>>(64);
+    tokio::task::spawn_blocking(move || {
+        let say = |event: &str, data: &str| {
+            let _ = tx.blocking_send(Ok(Event::default().event(event).data(data)));
+        };
+        let mut programs = vec!["git"];
+        if program != "git" {
+            programs.push(program);
+        }
+        for program in programs {
+            let Some(installer) = crate::install::missing(program) else {
+                continue;
+            };
+            say("doing", &format!("Installing {}…", installer.who));
+            if let Err(why) =
+                crate::install::run(program, |line| say("line", line), || tx.is_closed())
+            {
+                return say(
+                    "fatal",
+                    &format!("Couldn't install {}: {why}.", installer.who),
+                );
+            }
+        }
+        say("done", "0");
+    });
+    Ok(Sse::new(ReceiverStream::new(rx)))
 }
 
 /// Start one coding agent's own sign-in, streamed.
@@ -296,7 +278,7 @@ pub async fn login_agent(
     ))?;
     let mut command = Command::new(crate::permissions::program(program));
     command.args(args);
-    Ok(stream(command))
+    Ok(stream_for(command, Some(LOGIN_WAIT)))
 }
 
 /// Whether `claude` is on this machine and logged in: what a plugin install needs before it is
@@ -604,12 +586,8 @@ fn condense(id: &str, raw: &str) -> String {
     }
 }
 
-/// Install everything that is missing, in one go.
-///
-/// Two things are prerequisites and cannot be done from here: `claude`, because Keel has nothing
-/// to drive without it, and Homebrew, because its installer wants a password. Everything else is a
-/// `brew install` and there is no reason to make somebody run six of them by hand, one at a time,
-/// discovering each missing tool only when a button for it fails.
+/// Install everything that is missing, in one go: our own installers where there is one, else
+/// Homebrew. A tool neither can install is named with where to get it.
 ///
 /// Sequential rather than parallel: brew serialises its own work anyway, and interleaved output
 /// from six installs is not something anyone can read.
@@ -624,13 +602,6 @@ pub async fn install_all() -> Sse<ReceiverStream<Result<Event, Infallible>>> {
                 let _ = tx.send(Ok(Event::default().event("line").data(line))).await;
             }
         };
-
-        if !exists("brew") {
-            say("Homebrew is missing, and everything here needs it.".into()).await;
-            say("Install it first — Keel can open a terminal with the command ready.".into()).await;
-            let _ = tx.send(Ok(Event::default().event("done").data("1"))).await;
-            return;
-        }
 
         let mut missing: Vec<&Tool> = Vec::new();
         for t in TOOLS {
@@ -656,9 +627,21 @@ pub async fn install_all() -> Sse<ReceiverStream<Result<Event, Infallible>>> {
 
         let mut failed = 0;
         for t in missing {
-            // No special cases. wrangler used to need node installed first, because it came from
-            // a JavaScript registry; the brew formula declares node as a dependency, so brew does
-            // that itself and the step here was code that only looked like it was doing something.
+            // Ours first: it needs no package manager.
+            if crate::install::for_program(t.binary).is_some() {
+                let lines = tx.clone();
+                let done = crate::serve::in_blocking(move || {
+                    let line = |text: &str| {
+                        let _ = lines.blocking_send(Ok(Event::default().event("line").data(text)));
+                    };
+                    crate::install::run(t.binary, line, || lines.is_closed())
+                });
+                if let Err(why) = done.await {
+                    say(format!("Couldn't install {}: {why}.", t.label)).await;
+                    failed += 1;
+                }
+                continue;
+            }
             let Some((mgr, args)) = t.install.iter().find(|(mgr, _)| exists(mgr)) else {
                 say(format!(
                     "{} has no installer here — see {}",
@@ -716,16 +699,7 @@ async fn run_install(
 /// — both of which are worse than installing it, which it will not think to do if it does not know
 /// there is a package manager.
 pub fn toolchain() -> (Option<&'static str>, Vec<&'static str>, Vec<&'static str>) {
-    // Cached for the life of the daemon. This runs ~17 `--version` processes — measured at 1.1s
-    // warm — and it ran on *every turn*, inside the system prompt, before the agent was spawned
-    // and so before a single SSE event. That is a blank screen the person reads as "stuck", and
-    // the answer cannot change while Keel is running: nobody installs Go mid-session.
-    static CACHED: OnceLock<(Option<&'static str>, Vec<&'static str>, Vec<&'static str>)> =
-        OnceLock::new();
-    CACHED.get_or_init(uncached_toolchain).clone()
-}
-
-fn uncached_toolchain() -> (Option<&'static str>, Vec<&'static str>, Vec<&'static str>) {
+    // Read each time, since tools arrive while the app runs. `exists` only looks along PATH.
     let manager = ["brew", "apt-get", "dnf"].into_iter().find(|m| exists(m));
 
     // Runtimes and version-control the agent reaches for constantly, alongside the CLIs Keel
@@ -1246,7 +1220,18 @@ pub struct ToolQuery {
 }
 
 /// Stream a command's combined output to the browser.
-fn stream(mut command: Command) -> Sse<ReceiverStream<Result<Event, Infallible>>> {
+fn stream(command: Command) -> Sse<ReceiverStream<Result<Event, Infallible>>> {
+    stream_for(command, None)
+}
+
+/// How long a sign-in waits for the person to finish it in their browser.
+const LOGIN_WAIT: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+/// The same, ended with its process tree once `limit` has passed.
+fn stream_for(
+    mut command: Command,
+    limit: Option<std::time::Duration>,
+) -> Sse<ReceiverStream<Result<Event, Infallible>>> {
     let (tx, rx) = tokio::sync::mpsc::channel::<Result<Event, Infallible>>(64);
 
     tokio::spawn(async move {
@@ -1271,8 +1256,20 @@ fn stream(mut command: Command) -> Sse<ReceiverStream<Result<Event, Infallible>>
         // These tools print the part you must act on to stderr and progress to stdout. Merge both,
         // rather than picking one and losing half the instructions.
         let (out, err) = (child.stdout.take(), child.stderr.take());
+        let late = async {
+            match limit {
+                Some(limit) => tokio::time::sleep(limit).await,
+                None => std::future::pending().await,
+            }
+        };
         tokio::select! {
             _ = async { tokio::join!(pump(out, tx.clone(), None), pump(err, tx.clone(), None)); } => {},
+            _ = late => {
+                if let Some(pid) = child.id() { crate::signals::end_tree(pid); }
+                let _ = child.wait().await;
+                let _ = tx.send(Ok(Event::default().event("fatal").data("It took too long, so it was stopped."))).await;
+                return;
+            }
             _ = tx.closed() => {
                 if let Some(pid) = child.id() { crate::signals::end_tree(pid); }
                 let _ = child.wait().await;
@@ -1620,10 +1617,30 @@ mod agents_tests {
         assert_eq!(codex_account("Not logged in"), None);
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_login_nobody_finishes_ends() {
+        use axum::response::IntoResponse;
+        let mut command = Command::new("sleep");
+        command.arg("30");
+        let limit = std::time::Duration::from_millis(50);
+        let body = stream_for(command, Some(limit)).into_response().into_body();
+        let said = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            axum::body::to_bytes(body, 4096),
+        )
+        .await
+        .expect("the stream ends")
+        .unwrap();
+        assert!(String::from_utf8_lossy(&said).contains("event: fatal"));
+    }
+
     /// Only an agent with a sign-in a page can start offers one; the rest sign in in their lane.
     #[test]
-    fn only_claude_and_codex_sign_in_from_settings() {
-        assert!(login_args("claude").is_some() && login_args("codex").is_some());
-        assert!(login_args("antigravity").is_none() && login_args("opencode").is_none());
+    fn every_agent_but_opencode_signs_in_from_settings() {
+        for agent in ["claude", "codex", "antigravity"] {
+            assert!(login_args(agent).is_some(), "{agent}");
+        }
+        assert!(login_args("opencode").is_none());
     }
 }

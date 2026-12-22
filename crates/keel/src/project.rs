@@ -218,7 +218,6 @@ fn scaffold_reserved(
         // agent) and then `init_owed` makes it, so nobody has to know the folder had none.
         let _ = std::fs::create_dir_all(root.join(".keel"));
         let _ = std::fs::write(root.join(OWED), "");
-        ask_for_git();
     }
 
     state.set_repo(root.clone());
@@ -232,19 +231,6 @@ fn scaffold_reserved(
 /// Written into a project created while git could not run; `init_owed` makes the repository
 /// once it can. Under `.keel/`, Keel's own folder, so it is never mistaken for the person's.
 const OWED: &str = ".keel/git-init-owed";
-
-/// On a Mac, open Apple's own "install the Command Line Tools" window now, at the moment the
-/// person made the project, rather than at their first turn. It only opens a window and returns.
-pub(crate) fn ask_for_git() {
-    // Not from tests: they stand in a broken git on purpose, and must open no window.
-    #[cfg(all(target_os = "macos", not(test)))]
-    let _ = std::process::Command::new("/usr/bin/xcode-select")
-        .arg("--install")
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status();
-}
 
 /// Make the repository a project was created without, now that git runs. Called after a lane
 /// has installed what it needs; does nothing in a project that was not owed one, so a folder the

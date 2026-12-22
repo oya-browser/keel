@@ -3,10 +3,26 @@ use camino::Utf8PathBuf;
 use std::io::{Read, Write};
 
 /// Explicit unlock prevents a concurrent fork's inherited descriptor from retaining a finished lease.
-pub(crate) struct Lease(std::fs::File);
+pub(crate) struct Lease(std::fs::File, Option<Box<Lease>>);
 impl Drop for Lease {
     fn drop(&mut self) {
         let _ = self.0.unlock();
+    }
+}
+
+impl Lease {
+    /// Hold a second lock with this one, shared with others who only need it not to change hands.
+    /// `None` when somebody owns it alone.
+    pub(crate) fn and_shared(mut self, name: &str) -> Result<Option<Self>, String> {
+        let file = super::private_lock(name)?;
+        match file.try_lock_shared() {
+            Ok(()) => {
+                self.1 = Some(Box::new(Lease(file, self.1.take())));
+                Ok(Some(self))
+            }
+            Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+            Err(error) => Err(error.to_string()),
+        }
     }
 }
 
@@ -14,7 +30,7 @@ impl Drop for Lease {
 pub(crate) fn try_lease(name: &str) -> Result<Option<Lease>, String> {
     let file = super::private_lock(name)?;
     match file.try_lock() {
-        Ok(()) => Ok(Some(Lease(file))),
+        Ok(()) => Ok(Some(Lease(file, None))),
         Err(std::fs::TryLockError::WouldBlock) => Ok(None),
         Err(error) => Err(error.to_string()),
     }

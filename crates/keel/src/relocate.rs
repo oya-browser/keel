@@ -359,7 +359,7 @@ pub fn run(state: &Arc<AppState>, from: &Utf8Path, roots: &Roots) -> Result<Move
         }
     };
     if let Some(key) = old_key {
-        note("trust", crate::permissions::carry(&key, &to));
+        note("trust", crate::permissions::carry(&key, &real, &to));
     }
     note("vouched", crate::vouched::relocate(&real, &to));
     let spellings: Vec<String> =

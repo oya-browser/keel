@@ -18,6 +18,8 @@
 use camino::Utf8PathBuf;
 use serde_json::{Value, json};
 
+mod two;
+
 use crate::antigravity::{
     MCP_ARGS, NO_PATH, PLANNING, REFUSED, Route, UNREACHABLE, UNREADABLE, runs_something,
     through_a_link,
@@ -69,6 +71,8 @@ const MCP_ARGS_CAP: usize = 16 * 1024;
 /// provider's words on stderr.
 const PLUGIN: &str = r#"// Keel's approval gate for OpenCode. Written by Keel on every turn; edits are overwritten.
 const env = process.env;
+// Keel set this only to get past OpenCode's own package install; commands must not inherit it.
+delete env.npm_config_offline;
 // ponytail: an `ask` anywhere under a tool's rules asks about every call of that tool; match the
 // person's patterns here if one `git push*` rule makes every command a card.
 const asking = (p) => (typeof p === "string" ? p === "ask" : Object.values(p ?? {}).some(asking));
@@ -119,13 +123,21 @@ export const KeelGate = async () => {
 };
 "#;
 
+/// OpenCode reads `~/x` as the person's home folder, and joined to the checkout it would look like
+/// a file inside the project.
+const HOME: &str = "Give the file's full path instead of one starting with `~`, then try again.";
+
 /// What happens to one OpenCode tool call before anybody is asked. A tool with no counterpart —
 /// `apply_patch` on some models, whatever a later OpenCode adds — is asked about under its own
 /// name: under an allow-everything permission an unknown tool is an ungated one, so it is never
 /// waved through.
 pub fn route(tool: &str, args: &Value, servers: &[&str], plan: bool) -> Route {
+    let tool = keel_workspace::opencode::known_as(tool);
     if LOCAL_ALLOW.contains(&tool) {
         return Route::Allow;
+    }
+    if two::leaves_the_turn(tool) {
+        return Route::Deny(two::OUTSIDE);
     }
     if tool == "question" {
         return Route::Deny(QUESTION);
@@ -160,6 +172,7 @@ pub fn route(tool: &str, args: &Value, servers: &[&str], plan: bool) -> Route {
     if WRITES.contains(&tool) {
         return match input["file_path"].as_str() {
             None | Some("") => Route::Deny(NO_PATH),
+            Some(p) if p.starts_with('~') => Route::Deny(HOME),
             Some(p) if runs_something(p) => Route::Deny(CONFIG),
             Some(p) if through_a_link(p) => Route::Deny(LINK),
             Some(_) => Route::Ask(claude, input),
@@ -167,6 +180,9 @@ pub fn route(tool: &str, args: &Value, servers: &[&str], plan: bool) -> Route {
     }
     if tool == "apply_patch" {
         let paths = patched(args);
+        if paths.iter().any(|p| p.starts_with('~')) {
+            return Route::Deny(HOME);
+        }
         return match paths
             .iter()
             .find(|p| runs_something(p) || through_a_link(p))
@@ -188,6 +204,27 @@ fn call_id(session: &str, call: &str) -> String {
     format!("oc:{session}:{call}")
 }
 
+/// The call as it will act. OpenCode 2 names files from the folder it runs in and the daemon that
+/// judges the path runs somewhere else, so `path` is made absolute; and a command that runs in
+/// another folder says so in the command, or its card would not and a saved rule would cover it.
+fn from_the_checkout(args: &Value, cwd: Option<&str>) -> Value {
+    let mut args = args.clone();
+    let Some(cwd) = cwd.map(std::path::Path::new) else {
+        return args;
+    };
+    if let Some(path) = args["path"].as_str().filter(|p| !p.starts_with('~')) {
+        args["path"] = cwd.join(path).to_string_lossy().into();
+    }
+    if let (Some(dir), Some(command)) = (args["workdir"].as_str(), args["command"].as_str())
+        && !dir.is_empty()
+        && cwd.join(dir) != cwd
+    {
+        let quoted = dir.replace('\'', r"'\''");
+        args["command"] = format!("cd '{quoted}' && {command}").into();
+    }
+    args
+}
+
 fn decide(raw: &str, env: Env, ask: Ask) -> Decision {
     let Ok(call) = serde_json::from_str::<Value>(raw) else {
         return deny(UNREADABLE);
@@ -202,11 +239,10 @@ fn decide(raw: &str, env: Env, ask: Ask) -> Decision {
     // No mode said is planning: the narrower of the two.
     let plan = env("KEEL_OC_MODE").as_deref() != Some("acceptEdits");
     let asked = call["asked"] == true;
-    let (tool_name, tool_input) = match route(tool, &call["args"], &servers, plan) {
+    let args = from_the_checkout(&call["args"], env("KEEL_OC_CWD").as_deref());
+    let (tool_name, tool_input) = match route(tool, &args, &servers, plan) {
         // A tool Keel would wave through, which the person's own rules say to ask about.
-        Route::Allow if asked => {
-            keel_workspace::conversation::opencode_tool(tool, &call["args"], &servers)
-        }
+        Route::Allow if asked => keel_workspace::conversation::opencode_tool(tool, &args, &servers),
         Route::Allow => return allow(),
         Route::Deny(reason) => return deny(reason),
         Route::Ask(t, i) => (t, i),
@@ -343,22 +379,107 @@ pub struct Run<'a> {
     pub trusted: bool,
 }
 
+/// The versions whose plugin format this gate was measured on, 1.18.30 and 2.6.6. OpenCode skips
+/// a plugin it cannot read and runs every command unasked, so any other major is not started.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Major {
+    One,
+    Two,
+}
+
+/// How to start one `opencode` with its gate: the environment, and which command line it takes.
+#[derive(Debug)]
+pub struct Launch {
+    pub major: Major,
+    pub env: Vec<(&'static str, String)>,
+}
+
+/// How long `opencode --version` may take: a first launch is scanned by the OS and can be slow.
+const VERSION_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// Why a version this gate was not measured on does not start.
+pub const UNSUPPORTED: &str = "Oya Factory doesn't support this version of OpenCode yet, because \
+    it would run commands without asking you. Choose another agent for this lane.";
+
+/// The major version in what `opencode --version` prints: `1.18.30`, or `opencode v2.6.6`, and
+/// nothing else. A shim that prints more could name some other program's version.
+fn major(said: &str) -> Option<u32> {
+    let said = said.trim();
+    let version = said.strip_prefix("opencode").unwrap_or(said).trim_start();
+    if version.contains(char::is_whitespace) {
+        return None;
+    }
+    version
+        .trim_start_matches('v')
+        .split_once('.')?
+        .0
+        .parse()
+        .ok()
+}
+
+/// Refuses every version but the measured ones, and one that would not say which it is.
+fn measured(said: &str) -> Result<Major, String> {
+    match major(said) {
+        Some(1) => Ok(Major::One),
+        Some(2) => Ok(Major::Two),
+        Some(_) => Err(UNSUPPORTED.into()),
+        None => Err("OpenCode did not say which version it is".into()),
+    }
+}
+
+/// Asks the installed OpenCode for its version, every launch: it updates itself. In the folder it
+/// will run in, because a version manager's shim picks the version by folder: asked anywhere else,
+/// a checkout pinned to 2 answered as the 1 installed globally.
+fn check_version(program: &std::ffi::OsStr, cwd: &str) -> Result<Major, String> {
+    let mut command = std::process::Command::new(program);
+    command
+        .arg("--version")
+        .current_dir(cwd)
+        .env("OPENCODE_DISABLE_AUTOUPDATE", "1")
+        .env("OPENCODE_DISABLE_PROJECT_CONFIG", "1");
+    let out = crate::git::output_within(command, VERSION_WAIT)
+        .map_err(|e| format!("OpenCode's version could not be read: {e}"))?;
+    if !out.status.success() {
+        return Err("OpenCode could not say which version it is".into());
+    }
+    measured(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// The version of the installed OpenCode, asked in `cwd`.
+pub fn installed(cwd: &str) -> Result<Major, String> {
+    check_version(&crate::permissions::program("opencode"), cwd)
+}
+
+/// What an `opencode` Keel starts is given, or why it must not start. The one way to launch it,
+/// chat or terminal, so a version without a working gate cannot get past either.
+pub fn launch(run: &Run) -> Result<Launch, String> {
+    let major = installed(run.cwd)?;
+    let env = gate(run, major)?;
+    Ok(Launch { major, env })
+}
+
 /// The environment of one Keel-run `opencode`: the plugin (written first — a run without it has
 /// no gate, so a failure here stops the turn), Keel's MCP server, and what the hook needs to ask.
-pub fn env(run: &Run) -> Result<Vec<(&'static str, String)>, String> {
+fn gate(run: &Run, major: Major) -> Result<Vec<(&'static str, String)>, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let exe = exe.to_str().ok_or("Keel's own path is not UTF-8")?;
-    let plugin = plugin_file()?;
-    let config = json!({
-        "mcp": { crate::askmcp::SERVER: {
-            "type": "remote",
-            "url": crate::askmcp::url(run.port, run.lane),
-            "enabled": true,
-        }},
-        "plugin": [file_url(plugin.as_str())],
-        // A question asked through `ask_user` waits for the person, not for OpenCode's 30 s.
-        "experimental": { "mcp_timeout": crate::askmcp::tool_timeout().parse::<u64>().unwrap_or(0) },
-    });
+    let url = crate::askmcp::url(run.port, run.lane);
+    // A question asked through `ask_user` waits for the person, not for OpenCode's 30 s.
+    let wait = crate::askmcp::tool_timeout().parse::<u64>().unwrap_or(0);
+    let config = match major {
+        Major::One => json!({
+            "mcp": { crate::askmcp::SERVER: { "type": "remote", "url": url, "enabled": true } },
+            "plugin": [file_url(written(&[("keel-gate.js", PLUGIN)])?.join("keel-gate.js").as_str())],
+            "experimental": { "mcp_timeout": wait },
+        }),
+        Major::Two => {
+            let files = [
+                ("gate2/package.json", two::PACKAGE),
+                ("gate2/index.js", two::PLUGIN),
+            ];
+            two::config(written(&files)?.join("gate2").as_str(), &url, wait)
+        }
+    };
     let mut env = vec![
         ("OPENCODE_CONFIG_CONTENT", config.to_string()),
         ("KEEL_OC_EXE", exe.to_string()),
@@ -371,6 +492,13 @@ pub fn env(run: &Run) -> Result<Vec<(&'static str, String)>, String> {
     ];
     if run.terminal {
         env.push(("KEEL_OC_TERMINAL", "1".into()));
+    }
+    if major == Major::One {
+        // With any plugin, OpenCode 1 waits for an npm install that never ends (a full core, no
+        // reply; 1.18.30 and 1.19.6). Offline it fails at once and the turn goes on. The plugin
+        // unsets it. shortcut: a 1.x user's own plugin that npm has not cached does not load,
+        // OpenCode 2 has no such install.
+        env.push(("npm_config_offline", "true".into()));
     }
     if !run.trusted {
         env.push(("OPENCODE_DISABLE_PROJECT_CONFIG", "1".into()));
@@ -389,22 +517,24 @@ fn file_url(path: &str) -> String {
     }
 }
 
-/// Keel's plugin, in a folder of Keel's own. Rewritten only when it differs, through a rename,
-/// and never through a link.
-fn plugin_file() -> Result<Utf8PathBuf, String> {
+/// Keel's plugin files, in a folder of Keel's own, which is returned. Each is rewritten only when
+/// it differs, through a rename, and never through a link.
+fn written(files: &[(&str, &str)]) -> Result<Utf8PathBuf, String> {
     let dir = crate::permissions::permissions_dir()?.with_file_name("opencode");
-    let file = dir.join("keel-gate.js");
-    for p in [&dir, &file] {
-        if std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink()) {
-            return Err(format!(
-                "{p} is a link, so Keel will not write its gate through it"
-            ));
+    for (name, body) in files {
+        let file = dir.join(name);
+        for p in file.ancestors().take_while(|p| p.starts_with(&dir)) {
+            if std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink()) {
+                return Err(format!(
+                    "{p} is a link, so Oya Factory will not write its gate through it"
+                ));
+            }
+        }
+        if std::fs::read(&file).ok().as_deref() != Some(body.as_bytes()) {
+            crate::writes::replace(file.as_std_path(), body.as_bytes())?;
         }
     }
-    if std::fs::read(&file).ok().as_deref() != Some(PLUGIN.as_bytes()) {
-        crate::writes::replace(file.as_std_path(), PLUGIN.as_bytes())?;
-    }
-    Ok(file)
+    Ok(dir)
 }
 
 /// Whether a tool that ran went through the gate. Calls the hook allows on its own never reach
@@ -695,6 +825,156 @@ mod tests {
         assert!(PLUGIN.contains(r#""opencode-hook""#));
     }
 
+    /// A version that cannot read the gate's plugin runs every command unasked, so one nobody
+    /// measured may not start.
+    #[test]
+    fn an_unmeasured_opencode_major_is_not_started() {
+        assert_eq!(measured("1.18.30\n"), Ok(Major::One));
+        assert_eq!(measured("opencode v1.19.6"), Ok(Major::One));
+        assert_eq!(measured("opencode v2.6.6\n"), Ok(Major::Two));
+        for said in ["opencode v3.0.0", "20.0.1", "10.1.0", "0.9.0"] {
+            assert_eq!(measured(said), Err(UNSUPPORTED.into()), "{said}");
+        }
+        for said in [
+            "",
+            "opencode",
+            "command not found",
+            "Using bun v1.2.3\nopencode v2.6.6",
+        ] {
+            assert!(measured(said).is_err(), "{said}");
+        }
+    }
+
+    /// A version manager answers by folder, so the version is asked where OpenCode will run, and
+    /// a command that failed has not answered at all.
+    #[cfg(unix)]
+    #[test]
+    fn the_version_is_asked_in_the_checkout_it_will_run_in() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let shim = dir.path().join("opencode");
+        std::fs::write(&shim, "#!/bin/sh\ncat version && test ! -e broken\n").unwrap();
+        std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let checkout = |name: &str, version: &str| {
+            let at = dir.path().join(name);
+            std::fs::create_dir(&at).unwrap();
+            std::fs::write(at.join("version"), version).unwrap();
+            at.to_str().unwrap().to_string()
+        };
+        let (one, two) = (checkout("one", "1.18.30"), checkout("three", "3.0.0"));
+        assert_eq!(check_version(shim.as_os_str(), &one), Ok(Major::One));
+        assert_eq!(
+            check_version(shim.as_os_str(), &two),
+            Err(UNSUPPORTED.into())
+        );
+        std::fs::write(dir.path().join("one/broken"), "").unwrap();
+        assert!(check_version(shim.as_os_str(), &one).is_err());
+    }
+
+    /// The rule that asks about everything is what refuses every call when the plugin did not
+    /// load, so it is never left out, and the plugin is a folder because 2 skips a file.
+    #[test]
+    fn a_2x_gate_that_did_not_load_runs_nothing() {
+        let run = Run {
+            port: 7777,
+            lane: Some("lane-1"),
+            cwd: "/work",
+            mode: "acceptEdits",
+            terminal: false,
+            trusted: true,
+        };
+        let env = gate(&run, Major::Two).unwrap();
+        let config = &env
+            .iter()
+            .find(|(k, _)| *k == "OPENCODE_CONFIG_CONTENT")
+            .unwrap()
+            .1;
+        let config: Value = serde_json::from_str(config).unwrap();
+        assert_eq!(
+            config["permissions"][0],
+            json!({"action": "*", "resource": "*******", "effect": "ask"})
+        );
+        // Asking about everything must not offer scripts again, for any agent.
+        let last = config["agents"]["build"]["permissions"][1].clone();
+        assert_eq!(
+            (&last["action"], &last["effect"]),
+            (&json!("execute"), &json!("deny"))
+        );
+        assert_eq!(
+            config["agents"]["build"]["permissions"][0],
+            config["permissions"][0]
+        );
+        assert_eq!(config["permissions"][1]["effect"], "deny");
+        let offline = |env: &[(&str, String)]| env.iter().any(|(k, _)| *k == "npm_config_offline");
+        assert!(!offline(&env) && offline(&gate(&run, Major::One).unwrap()));
+        assert!(PLUGIN.contains("delete env.npm_config_offline"));
+        let folder = Utf8PathBuf::from(config["plugins"][0].as_str().unwrap());
+        assert!(folder.join("package.json").is_file() && folder.join("index.js").is_file());
+        assert!(
+            config["mcp"]["servers"]["keel"]["url"]
+                .as_str()
+                .unwrap()
+                .contains("lane=lane-1")
+        );
+    }
+
+    /// OpenCode 2 renamed the tools and names files from the checkout. What was refused or asked
+    /// about under the old names still is.
+    #[test]
+    fn a_2x_call_is_judged_as_the_tool_it_replaced() {
+        assert!(
+            matches!(route("shell", &json!({"command": "ls"}), &[], false), Route::Ask(t, _) if t == "Bash")
+        );
+        assert_eq!(
+            route("shell", &json!({"command": "ls"}), &[], true),
+            Route::Deny(PLANNING)
+        );
+        assert_eq!(route("subagent", &json!({}), &[], false), Route::Allow);
+        let patch = json!({"patchText": "*** Begin Patch\n*** Add File: .git/hooks/x\n+a"});
+        assert_eq!(route("patch", &patch, &[], false), Route::Deny(CONFIG));
+        for tool in [
+            "automation_create",
+            "opencode_session_prompt",
+            "opencode_worktree_create",
+            "generate_image",
+        ] {
+            assert_eq!(
+                route(tool, &json!({}), &[], false),
+                Route::Deny(two::OUTSIDE),
+                "{tool}"
+            );
+        }
+        let write = call(
+            "write",
+            json!({"path": ".vscode/tasks.json", "content": "x"}),
+        );
+        assert_eq!(decide(&write, &vars("acceptEdits"), &yes).reason, CONFIG);
+        let seen = std::cell::RefCell::new(None);
+        let ask = |_: u16, hook: HookInput| {
+            *seen.borrow_mut() = Some(hook.tool_input["file_path"].clone());
+            Some(allow())
+        };
+        let write = call("write", json!({"path": "src/a.txt", "content": "x"}));
+        assert_eq!(decide(&write, &vars("acceptEdits"), &ask).decision, "allow");
+        assert_eq!(seen.into_inner().unwrap(), "/work/src/a.txt");
+        // OpenCode expands `~`: joined to the checkout it passed as a file inside the project.
+        let home = call("write", json!({"path": "~/.zshrc", "content": "x"}));
+        assert_eq!(decide(&home, &vars("acceptEdits"), &yes).reason, HOME);
+        let patch = json!({"patchText": "*** Begin Patch\n*** Add File: ~/x\n+a"});
+        assert_eq!(route("patch", &patch, &[], false), Route::Deny(HOME));
+        // A command that runs elsewhere says where, on the card and to the saved rules.
+        for (dir, shown) in [("../..", "cd '../..' && ls"), (".", "ls"), ("/work", "ls")] {
+            let args = json!({"command": "ls", "workdir": dir});
+            assert_eq!(from_the_checkout(&args, Some("/work"))["command"], shown);
+        }
+        let background = keel_workspace::conversation::opencode_tool(
+            "shell",
+            &json!({"command": "pnpm dev", "background": true}),
+            &[],
+        );
+        assert!(crate::approve::is_background(&background.0, &background.1));
+    }
+
     #[test]
     fn an_untrusted_project_runs_opencode_without_its_config() {
         let run = |trusted| Run {
@@ -706,10 +986,10 @@ mod tests {
             trusted,
         };
         let has = |env: &[(&str, String)], k: &str| env.iter().any(|(name, _)| *name == k);
-        let untrusted = env(&run(false)).unwrap();
+        let untrusted = gate(&run(false), Major::One).unwrap();
         assert!(has(&untrusted, "OPENCODE_DISABLE_PROJECT_CONFIG"));
         assert!(!has(
-            &env(&run(true)).unwrap(),
+            &gate(&run(true), Major::One).unwrap(),
             "OPENCODE_DISABLE_PROJECT_CONFIG"
         ));
         let config: Value = serde_json::from_str(

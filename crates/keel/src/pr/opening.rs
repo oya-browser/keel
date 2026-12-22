@@ -36,12 +36,32 @@ pub async fn create(
     Sse::new(ReceiverStream::new(rx)).keep_alive(KeepAlive::default())
 }
 
+/// Install the GitHub CLI when it is missing, before the checkout is reserved: a download must
+/// not hold up a lane that wants to write.
+async fn have_github_cli(tx: &Tx) -> Result<(), String> {
+    let tx = tx.clone();
+    tokio::task::spawn_blocking(move || {
+        if crate::install::missing("gh").is_none() {
+            return Ok(());
+        }
+        let line = |text: &str| {
+            let _ = tx.blocking_send(Ok(Event::default().event("line").data(text)));
+        };
+        line("Installing GitHub CLI…");
+        crate::install::run("gh", line, || tx.is_closed())
+            .map_err(|why| format!("Couldn't install GitHub CLI: {why}."))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 async fn open(
     state: Arc<AppState>,
     repo: camino::Utf8PathBuf,
     query: PrQuery,
     tx: &Tx,
 ) -> Result<(), String> {
+    have_github_cli(tx).await?;
     say(tx, "line", "Checking the pull request target…").await;
     let (s, r) = (state.clone(), repo.clone());
     let _held = tokio::task::spawn_blocking(move || {

@@ -1034,6 +1034,7 @@ pub async fn api_create(
 ) -> Result<Json<Worktree>, (StatusCode, String)> {
     let root = state.repo();
     let probe = root.clone();
+    off_thread(crate::install::git_for_a_request).await?;
     if let Ok(Some(why)) = tokio::task::spawn_blocking(move || nothing_to_branch_from(&probe)).await
     {
         return Err((StatusCode::PRECONDITION_FAILED, why.to_string()));

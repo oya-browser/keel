@@ -11,6 +11,7 @@ fn main() {
         "gateway",
         "scratch_dir",
         "projects_dir",
+        "set_projects_dir",
         "in_workspace",
         "sign_packet",
         "save_text",

@@ -74,15 +74,7 @@ pub fn detect(root: &Utf8Path) -> Option<Check> {
         // The lockfile names the package manager. Running `npm run` in a pnpm workspace works
         // until a script uses a workspace protocol and then does not, which is a confusing way to
         // find out that Keel guessed.
-        let runner = if root.join("bun.lock").exists() || root.join("bun.lockb").exists() {
-            "bun run"
-        } else if root.join("pnpm-lock.yaml").exists() {
-            "pnpm run"
-        } else if root.join("yarn.lock").exists() {
-            "yarn run"
-        } else {
-            "npm run"
-        };
+        let runner = format!("{} run", crate::prepare::runner(root, root));
 
         // A `check` script is the project naming its own gate, the same as a Makefile target.
         if has("check") {
@@ -290,6 +282,94 @@ pub fn detect_all(root: &Utf8Path) -> Vec<Check> {
     out
 }
 
+/// Install what these checks need and the computer does not have: their runners, and in a trusted
+/// project its packages. Once each: a check runs after every turn, and a download that cannot
+/// work must not be tried after each. Not Apple's tools, which open a window nobody asked for.
+fn have_what_they_need(
+    root: &Utf8Path,
+    checks: &[Check],
+    doing: impl Fn(String),
+    stopped: impl Fn() -> bool,
+) {
+    static TRIED: std::sync::Mutex<std::collections::BTreeSet<String>> =
+        std::sync::Mutex::new(std::collections::BTreeSet::new());
+    let first = |what: &str| !stopped() && TRIED.locked().insert(what.to_string());
+    let trusted = crate::permissions::trusted(crate::dev::project_of(root));
+    for check in checks {
+        let dir = root.join(&check.dir);
+        for tool in crate::prepare::needs(&dir, &check.command) {
+            if tool != "make" && crate::install::missing(tool).is_some() && first(tool) {
+                let who = crate::install::for_program(tool).map_or(tool, |i| i.who);
+                doing(format!("Installing {who}…"));
+                let _ = crate::install::run(tool, |_| {}, &stopped);
+            }
+        }
+        if !trusted {
+            continue;
+        }
+        for packages in crate::prepare::all_packages(root, &dir, &check.command) {
+            if crate::prepare::ignored(&packages.dir) && first(packages.dir.as_str()) {
+                doing("Installing this project's packages…".into());
+                let _ = crate::install::packages(&packages, |_| {}, &stopped);
+            }
+        }
+    }
+}
+
+/// What to do about the packages a failed check did not have, or `None` when it had them all.
+async fn still_missing(root: &Utf8Path, check: &Check) -> Option<String> {
+    let (root, check) = (root.to_owned(), check.clone());
+    let look = move || {
+        let all = crate::prepare::all_packages(&root, &root.join(&check.dir), &check.command);
+        let runs: Vec<String> = all
+            .iter()
+            .map(|p| match p.dir.strip_prefix(&root) {
+                Ok(at) if !at.as_str().is_empty() => format!("`{}` in `{at}`", p.command),
+                _ => format!("`{}`", p.command),
+            })
+            .collect();
+        (!runs.is_empty()).then(|| {
+            format!(
+                "This project's packages aren't installed. Run {}, or trust the project and they \
+                 are installed before each check.",
+                runs.join(" and ")
+            )
+        })
+    };
+    crate::serve::blocking(look, None).await
+}
+
+/// `have_what_they_need`, off the executor and ended by `cancelled`. False when it was.
+async fn made_ready(
+    root: &Utf8Path,
+    checks: &[Check],
+    sink: &mut impl FnMut(GateEvent),
+    cancelled: &impl Fn() -> bool,
+) -> bool {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let stop = std::sync::Arc::new(AtomicBool::new(false));
+    let (said, mut heard) = tokio::sync::mpsc::unbounded_channel();
+    let mut ready = {
+        let (root, checks, stop) = (root.to_owned(), checks.to_vec(), stop.clone());
+        tokio::task::spawn_blocking(move || {
+            let doing = |what| drop(said.send(what));
+            have_what_they_need(&root, &checks, doing, || stop.load(Ordering::Relaxed));
+        })
+    };
+    loop {
+        tokio::select! {
+            biased;
+            Some(doing) = heard.recv() => sink(GateEvent::Installing(doing)),
+            _ = &mut ready => return !stop.load(Ordering::Relaxed),
+            _ = tokio::time::sleep(std::time::Duration::from_secs(1)) => {
+                if cancelled() {
+                    stop.store(true, Ordering::Relaxed);
+                }
+            }
+        }
+    }
+}
+
 /// A POSIX shell's exit status for a command it could not find.
 const NOT_FOUND: i32 = 127;
 
@@ -315,6 +395,8 @@ pub enum GateEvent {
     None(String),
     /// A check is starting: the command, prefixed by its directory in a workspace.
     Start(String),
+    /// Something the checks need is being installed first, in words.
+    Installing(String),
     Problem(Problem),
     Fatal(String),
 }
@@ -354,7 +436,6 @@ async fn run_within(
     cancelled: impl Fn() -> bool,
     ceiling: std::time::Duration,
 ) -> Verdict {
-    let deadline = std::time::Instant::now() + ceiling;
     // no-blocking: the walk is on its own thread, and the rest is a child process awaited.
     let checks = {
         let root = root.to_owned();
@@ -374,6 +455,16 @@ async fn run_within(
         };
     }
 
+    if !made_ready(root, &checks, &mut sink, &cancelled).await {
+        let commands: Vec<_> = checks.iter().map(|c| c.command.as_str()).collect();
+        return Verdict {
+            status: "aborted",
+            command: commands.join(", "),
+            problems: Vec::new(),
+        };
+    }
+    // After the runners: a download is not the checks taking long.
+    let deadline = std::time::Instant::now() + ceiling;
     let mut worst = 0;
     let mut problems = Vec::new();
     let mut ran = Vec::new();
@@ -388,10 +479,20 @@ async fn run_within(
 
         // Through a shell, because the detected command is a pipeline of the project's own
         // scripts. Its own process group, so aborting it takes the whole pipeline.
+        let dir = root.join(&check.dir);
+        let command = {
+            let (dir, command) = (dir.clone(), check.command.clone());
+            let run = move || crate::prepare::runnable(&dir, &command);
+            crate::serve::blocking(run, check.command.clone()).await
+        };
         let mut cmd = Command::new(crate::path::posix_shell());
         cmd.arg("-c")
-            .arg(&check.command)
-            .current_dir(root.join(&check.dir))
+            .arg(&command)
+            .current_dir(&dir)
+            // A repository's own settings can have pnpm install packages before any script, which
+            // would be an install nobody decided on. Both names: pnpm changed the prefix.
+            .env("npm_config_verify_deps_before_run", "false")
+            .env("pnpm_config_verify_deps_before_run", "false")
             // Nothing to read from. The gate inherited the daemon's stdin, so a check that asks
             // a question — a prompt, a confirmation, a login — blocked forever with the gate
             // stuck on "running" and no way to end it. There is nobody to answer it here.
@@ -462,6 +563,20 @@ async fn run_within(
             let p = not_found(&check.command);
             sink(GateEvent::Problem(p.clone()));
             problems.push(p);
+        }
+        // First, because everything the compiler says about it follows from this.
+        if code != 0
+            && let Some(message) = still_missing(root, check).await
+        {
+            let p = Problem {
+                file: String::new(),
+                line: 0,
+                col: 0,
+                severity: "error",
+                message,
+            };
+            sink(GateEvent::Problem(p.clone()));
+            problems.insert(0, p);
         }
         if code != 0 && worst == 0 {
             worst = code;
@@ -537,7 +652,9 @@ pub async fn run(
             move |event| {
                 let e = match event {
                     GateEvent::None(why) => Event::default().event("none").data(why),
-                    GateEvent::Start(cmd) => Event::default().event("start").data(cmd),
+                    GateEvent::Installing(cmd) | GateEvent::Start(cmd) => {
+                        Event::default().event("start").data(cmd)
+                    }
                     GateEvent::Problem(p) => match serde_json::to_string(&p) {
                         Ok(json) => Event::default().event("problem").data(json),
                         Err(_) => return,

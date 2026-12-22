@@ -300,12 +300,34 @@ pub(crate) fn system_prompt(repo: &Utf8Path) -> String {
     out
 }
 
+/// Which of the failures the page has a card for a turn's last words are.
+fn failure_kind(why: &str) -> &'static str {
+    if [AGY_UNFINISHED, OPENCODE_UNFINISHED].contains(&why) {
+        return "auth_unsure";
+    }
+    match classify(why) {
+        "auth" if signed_out(why) => "authentication_failed",
+        "silent" => "auth_unsure",
+        "limits" => "rate_limit",
+        _ => "api_error",
+    }
+}
+
+/// Whether the agent itself is signed out, rather than git or an MCP server it was using.
+pub(crate) fn signed_out(why: &str) -> bool {
+    let said = why.to_ascii_lowercase();
+    classify(why) == "auth"
+        && !["mcp", "fatal: ", "git@"]
+            .iter()
+            .any(|other| said.contains(other))
+}
+
 /// What went wrong, as one word that can be grouped on.
 ///
 /// Ordered, and the order is the whole trick: "no conversation found" contains "not found", and
 /// a generic bucket that swallows the specific one is how a report stays useless.
 pub(crate) fn classify(stderr: &str) -> &'static str {
-    let s = stderr.to_ascii_lowercase();
+    let s = stderr.to_ascii_lowercase().replace('\u{2019}', "'");
     let has = |needles: &[&str]| needles.iter().any(|n| s.contains(n));
     if s.is_empty() {
         "silent"
@@ -314,12 +336,16 @@ pub(crate) fn classify(stderr: &str) -> &'static str {
     } else if has(&[
         "invalid api key",
         "not signed in",
+        "isn't signed in",
+        "not logged in",
+        "no provider signed in",
+        "auth login",
         "/login",
         "unauthorized",
         "authentication",
         "oauth",
-        "expired",
-    ]) {
+    ]) || s.contains("expired") && !s.contains("certificate")
+    {
         "auth"
     } else if has(&[
         "credit balance",
@@ -435,6 +461,127 @@ mod antigravity_prompt_tests {
 mod failure_tests {
     use super::*;
 
+    fn opencode_args(major: crate::opencode::Major, query: serde_json::Value) -> Vec<String> {
+        let query: ChatQuery = serde_json::from_value(query).unwrap();
+        let env = Vec::new();
+        let launch = crate::opencode::Launch { major, env };
+        opencode_command("/work".into(), &query, launch)
+            .as_std()
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    /// OpenCode 2 dropped `--dir` and `--variant`: passing either ends the turn before it starts.
+    #[test]
+    fn effort_rides_on_the_model() {
+        use crate::opencode::Major;
+        let query = |model: Option<&str>| {
+            serde_json::json!({ "prompt": "hi", "mode": "acceptEdits", "model": model,
+                "effort": "high", "session": "ses_1" })
+        };
+        let base = [
+            "run",
+            "--format",
+            "json",
+            "--thinking",
+            "--standalone",
+            "--session",
+            "ses_1",
+        ];
+        let chosen = opencode_args(Major::Two, query(Some("a/b")));
+        assert_eq!(chosen[..7], base);
+        assert_eq!(chosen[7..], ["--model", "a/b#high"]);
+        assert_eq!(opencode_args(Major::Two, query(None)), base);
+    }
+
+    #[test]
+    fn a_1x_command_line_is_unchanged() {
+        let query = serde_json::json!({ "prompt": "hi", "model": "a/b", "effort": "high" });
+        assert_eq!(
+            opencode_args(crate::opencode::Major::One, query),
+            [
+                "run",
+                "--format",
+                "json",
+                "--thinking",
+                "--dir",
+                "/work",
+                "--agent",
+                "plan",
+                "--model",
+                "a/b",
+                "--variant",
+                "high"
+            ]
+        );
+    }
+
+    /// Signed out, `agy` prints nothing while its Google page is open. The person is told, and a
+    /// page nobody finishes ends the turn and the process.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_silent_antigravity_says_it_is_waiting_and_ends() {
+        use std::time::Duration;
+        let start = |script: &str| {
+            let mut command = Command::new("sh");
+            command.args(["-c", script]).stdout(Stdio::piped());
+            command.kill_on_drop(true).lead_group();
+            let mut child = AgentChild {
+                child: command.spawn().unwrap(),
+            };
+            let lines = BufReader::new(child.child.stdout.take().unwrap()).lines();
+            (child, lines)
+        };
+        let waits = [Duration::from_millis(100), Duration::from_millis(1500)];
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        let mut doing = || {
+            let mut said = Vec::new();
+            while let Ok(Ok(Said(name, text))) = rx.try_recv() {
+                assert_eq!(name, "doing");
+                said.push(text);
+            }
+            said
+        };
+
+        let (mut child, mut lines) = start("sleep 30");
+        let next = first_agy_line(&mut lines, &mut child, &tx, waits, async { false }).await;
+        assert!(matches!(next, Some(crate::lines::Next::Done)));
+        assert!(
+            child.child.try_wait().unwrap().is_some(),
+            "ended with the wait"
+        );
+        assert_eq!(doing(), [AGY_WAITING, ""]);
+
+        let (mut child, mut lines) = start("sleep 0.5; echo hi; sleep 30");
+        let next = first_agy_line(&mut lines, &mut child, &tx, waits, async { false }).await;
+        assert!(matches!(next, Some(crate::lines::Next::Line(l)) if l == "hi"));
+        assert_eq!(doing(), [AGY_WAITING, ""], "cleared by the first line");
+
+        let (mut child, mut lines) = start("sleep 30");
+        let next = first_agy_line(&mut lines, &mut child, &tx, waits, async { true }).await;
+        assert!(matches!(next, Some(crate::lines::Next::Done)));
+        assert!(child.child.try_wait().unwrap().is_some());
+        assert!(doing().is_empty(), "signed out ends it at once");
+
+        let (mut child, mut lines) = start("echo hi; sleep 30");
+        first_agy_line(&mut lines, &mut child, &tx, waits, async { false }).await;
+        assert!(doing().is_empty(), "one that answers is not remarked on");
+    }
+
+    /// Its words on 1.6.1. A network that failed is not a sign-out.
+    #[test]
+    fn antigravity_says_it_is_signed_out_before_a_turn_starts() {
+        let out = b"Fetching available models...\nError: Please sign in to view available models. \
+                    Launch the CLI without arguments to sign in.\n";
+        assert_eq!(
+            super::agy_answer(false, out),
+            Err(super::NoModels::SignedOut)
+        );
+        let failed = super::agy_answer(false, b"Error: network is unreachable");
+        assert_eq!(failed, Err(super::NoModels::Unknown));
+    }
+
     /// Ten issues in Sentry saying "exit 1" and nothing else. The two answers that were
     /// indistinguishable are the two most likely ones.
     #[test]
@@ -446,6 +593,15 @@ mod failure_tests {
                 "no-such-session",
             ),
             ("Invalid API key · Please run /login", "auth"),
+            // Each agent's own words, and the daemon's for the two that say it less plainly.
+            ("Not logged in · Please run /login", "auth"),
+            (
+                "unexpected status 401 Unauthorized: Missing bearer or basic authentication",
+                "auth",
+            ),
+            (super::AGY_SIGNED_OUT, "auth"),
+            (super::OPENCODE_SIGNED_OUT, "auth"),
+            ("unable to verify: certificate has expired", "unclassified"),
             ("Credit balance is too low", "limits"),
             (
                 "error: unknown option '--forward-subagent-text'",
@@ -839,6 +995,12 @@ pub async fn chat(
         if preparation_stopped(&stopper, &lane, token, &tx).await {
             return;
         }
+        // Before the photograph below, which a computer without Git could not take.
+        if !git_ready(&stopper, &lane, token, &tx).await
+            || preparation_stopped(&stopper, &lane, token, &tx).await
+        {
+            return;
+        }
         let mut begun = {
             let checkout = cwd.clone();
             crate::serve::blocking(move || Some(crate::turns::begin(&checkout)), None)
@@ -948,29 +1110,17 @@ pub async fn chat(
                 keel_workspace::antigravity::TASK_MARKER
             ),
         };
-        // The models agy offers, for the composer's list as Claude's and Codex's runtimes send theirs.
-        // Off to the side: it fetches over the network, and the turn does not wait for it.
-        if provider == "antigravity" {
-            // Weak: a strong sender here kept the stream open past the turn's end, and the lane
-            // read busy until `agy models` came back — up to its whole wait, every turn it failed.
-            let tx = tx.downgrade();
-            tokio::spawn(async move {
-                if let Some(models) = agy_models().await
-                    && let Some(tx) = tx.upgrade()
-                {
-                    let _ = tx
-                        .send(Ok(said(
-                            "capabilities",
-                            serde_json::json!({"models": models, "commands": []}).to_string(),
-                        )))
-                        .await;
-                }
-            });
+        // Installed first: the gate below asks the installed OpenCode which version it is.
+        if provider == "opencode"
+            && (!install_missing(provider, &stopper, &lane, token, &tx).await
+                || preparation_stopped(&stopper, &lane, token, &tx).await)
+        {
+            return;
         }
         // OpenCode's gate and Keel's MCP server, in its environment for this run alone. A run
         // without the plugin has no gate at all, so one that cannot have it does not start.
-        let opencode_env = if provider == "opencode" {
-            let (root, dir, lane, mode) = (
+        let opencode_launch = if provider == "opencode" {
+            let (root, dir, lane_id, mode) = (
                 repo.clone(),
                 cwd.clone(),
                 query.lane.clone(),
@@ -982,9 +1132,9 @@ pub async fn chat(
                     if !trusted && crate::opencode::project_config(&dir) {
                         return Err(crate::opencode::UNTRUSTED_CONFIG.to_string());
                     }
-                    crate::opencode::env(&crate::opencode::Run {
+                    crate::opencode::launch(&crate::opencode::Run {
                         port,
-                        lane: lane.as_deref(),
+                        lane: lane_id.as_deref(),
                         cwd: dir.as_str(),
                         mode: match mode.as_deref() {
                             Some("acceptEdits") => "acceptEdits",
@@ -997,9 +1147,16 @@ pub async fn chat(
                 Err("the gate could not be prepared".into()),
             )
             .await;
+            // Stop pressed while the version was being read is a stop, not that failure.
+            if preparation_stopped(&stopper, &lane, token, &tx).await {
+                return;
+            }
             match made {
-                Ok(env) => env,
-                Err(e) if e == crate::opencode::UNTRUSTED_CONFIG => {
+                Ok(launch) => Some(launch),
+                Err(e)
+                    if e == crate::opencode::UNTRUSTED_CONFIG
+                        || e == crate::opencode::UNSUPPORTED =>
+                {
                     let _ = tx.send(Ok(said("fatal", e))).await;
                     return;
                 }
@@ -1018,7 +1175,7 @@ pub async fn chat(
                 }
             }
         } else {
-            Vec::new()
+            None
         };
         // What an OpenCode turn is told, on its stdin: as an argument the prompt is stored
         // wrapped in quotes (measured on 1.18.30).
@@ -1176,8 +1333,8 @@ pub async fn chat(
                 command.arg("--conversation").arg(session);
             }
             command
-        } else if provider == "opencode" {
-            opencode_command(&cwd, &query, opencode_env)
+        } else if let Some(launch) = opencode_launch {
+            opencode_command(&cwd, &query, launch)
         } else if provider == "claude" {
             let mut command = Command::new(crate::permissions::program("claude"));
             command
@@ -1319,6 +1476,34 @@ pub async fn chat(
         {
             return;
         }
+        // Signed out, `agy -p` opens a Google page by itself and then wants a code typed into a
+        // terminal that a chat turn does not have. Asked first, it says so and opens nothing.
+        if provider == "antigravity" && agy_signed_out_before_turn().await {
+            let _ = tx.send(Ok(said("fatal", AGY_SIGNED_OUT))).await;
+            return;
+        }
+        if preparation_stopped(&stopper, &lane, token, &tx).await {
+            return;
+        }
+        // The models agy offers, for the composer's list as Claude's and Codex's runtimes send theirs.
+        // Off to the side: it fetches over the network, and the turn does not wait for it.
+        if provider == "antigravity" {
+            // Weak: a strong sender here kept the stream open past the turn's end, and the lane
+            // read busy until `agy models` came back — up to its whole wait, every turn it failed.
+            let tx = tx.downgrade();
+            tokio::spawn(async move {
+                if let Ok(models) = agy_models().await
+                    && let Some(tx) = tx.upgrade()
+                {
+                    let _ = tx
+                        .send(Ok(said(
+                            "capabilities",
+                            serde_json::json!({"models": models, "commands": []}).to_string(),
+                        )))
+                        .await;
+                }
+            });
+        }
         let mut child = match command.spawn() {
             Ok(child) => AgentChild { child },
             Err(e) => {
@@ -1332,7 +1517,9 @@ pub async fn chat(
                 } else if provider == "opencode" && missing {
                     OPENCODE_MISSING.to_string()
                 } else {
-                    format!("could not start `{provider}`: {e}. Is the CLI installed and on PATH?")
+                    format!(
+                        "could not start `{provider}`: {e}. Send your message again to reinstall it."
+                    )
                 };
                 let _ = tx.send(Ok(said("fatal", why))).await;
                 return;
@@ -1411,6 +1598,8 @@ pub async fn chat(
         let mut usage: Option<crate::turns::Usage> = None;
         // agy says a spent quota only here, and exits 0 after it.
         let mut result_error: Option<String> = None;
+        // OpenCode's provider refused the credentials, whatever words it used.
+        let mut refused_sign_in = false;
         let mut agy_result = false;
         // Whether OpenCode's last step finished without asking for another tool.
         let mut opencode_finished = false;
@@ -1444,7 +1633,15 @@ pub async fn chat(
             loop {
                 // The window went: the child is ended, and the turn is still finished below —
                 // returning here left its record open and its files to the next turn's commit.
-                let Some(next) = next_agent_line(&mut lines, &mut child, &tx).await else {
+                let next = if provider == "antigravity" && !streamed {
+                    first_agy_line(&mut lines, &mut child, &tx, AGY_WAITS, async {
+                        agy_signed_in().await == Some(false)
+                    })
+                    .await
+                } else {
+                    next_agent_line(&mut lines, &mut child, &tx).await
+                };
+                let Some(next) = next else {
                     break;
                 };
                 let line = match next {
@@ -1575,6 +1772,7 @@ pub async fn chat(
                 }
                 if provider == "opencode"
                     && let Ok(v) = serde_json::from_str::<serde_json::Value>(&line)
+                        .map(keel_workspace::opencode::normal)
                 {
                     // No transcript to key a turn off, so the key is Keel's own, as agy's is.
                     if key.is_none()
@@ -1631,6 +1829,8 @@ pub async fn chat(
                         }
                         Some("error") => {
                             let e = &v["error"];
+                            refused_sign_in |=
+                                e["name"] == "ProviderAuthError" || e["data"]["statusCode"] == 401;
                             result_error = Some(
                                 e["data"]["message"]
                                     .as_str()
@@ -1729,7 +1929,9 @@ pub async fn chat(
         // An agy that exited 0 having failed, or said nothing at all, is a failed turn.
         if provider == "antigravity" && !stopped {
             if !agy_result && result_error.is_none() {
-                result_error = Some(AGY_UNFINISHED.into());
+                let out = !streamed && AGY_OUT.load(std::sync::atomic::Ordering::Relaxed);
+                let why = if out { AGY_SIGNED_OUT } else { AGY_UNFINISHED };
+                result_error = Some(why.into());
             }
             if result_error.is_some() && code == 0 {
                 code = 1;
@@ -1761,7 +1963,11 @@ pub async fn chat(
             // and neither was distinguishable before.
             // Antigravity's own verdict is in `result_error`, not stderr; read it alone, so a
             // stray "429" in a log line cannot relabel a stopped turn as a spent quota.
-            let cause = classify(result_error.as_deref().unwrap_or(&why));
+            let cause = if refused_sign_in {
+                "auth"
+            } else {
+                classify(result_error.as_deref().unwrap_or(&why))
+            };
             sentry::with_scope(
                 |scope| {
                     scope.set_tag("provider", provider);
@@ -1910,12 +2116,12 @@ pub async fn chat(
 
 const AGY_UNFINISHED: &str = "Antigravity ended without finishing the turn. Run agy in a \
     terminal to see why — an expired sign-in or a spent quota fails like this and says so there.";
-const AGY_MISSING: &str = "Antigravity isn't installed, and Keel has no installer for it on this \
+const AGY_MISSING: &str = "Antigravity isn't installed, and Oya Factory has no installer for it on this \
     system. Install the agy CLI, run agy once to sign in, and send again.";
 
 const OPENCODE_UNFINISHED: &str = "OpenCode ended without finishing the turn. Run opencode in a \
     terminal to see why — a signed-out provider or a spent quota fails like this and says so there.";
-const OPENCODE_MISSING: &str = "OpenCode isn't installed, and Keel has no installer for it on this \
+const OPENCODE_MISSING: &str = "OpenCode isn't installed, and Oya Factory has no installer for it on this \
     system. Install the opencode CLI, run opencode auth login once, and send again.";
 const OPENCODE_SIGNED_OUT: &str = "OpenCode has no provider signed in. Run opencode auth login in \
     a terminal and pick a provider, then send again.";
@@ -1927,17 +2133,19 @@ const OPENCODE_QUOTA: &str = "OpenCode's provider is out of quota for now. The l
 /// stdin. The gate is in `env` (`opencode.rs`), which is why the two flags that would remove it —
 /// one drops plugins, one approves everything — are never passed; a test reads this function for
 /// them.
-fn opencode_command(
-    cwd: &Utf8Path,
-    query: &ChatQuery,
-    env: Vec<(&'static str, String)>,
-) -> Command {
+fn opencode_command(cwd: &Utf8Path, query: &ChatQuery, launch: crate::opencode::Launch) -> Command {
+    use crate::opencode::Major;
     let mut command = Command::new(crate::permissions::program("opencode"));
     command
         .current_dir(cwd)
-        .args(["run", "--format", "json", "--thinking", "--dir"])
-        .arg(cwd)
-        .envs(env);
+        .args(["run", "--format", "json", "--thinking"])
+        .envs(launch.env);
+    match launch.major {
+        Major::One => command.arg("--dir").arg(cwd),
+        // Its own private server. The shared one OpenCode 2 uses by default would keep running
+        // after the turn, holding another lane's gate and mode.
+        Major::Two => command.arg("--standalone"),
+    };
     // OpenCode's own planning agent, which has no edit tools; Keel's hook refuses them as well.
     if query.mode.as_deref() != Some("acceptEdits") {
         command.args(["--agent", "plan"]);
@@ -1945,12 +2153,23 @@ fn opencode_command(
     if let Some(session) = &query.session {
         command.arg("--session").arg(session);
     }
-    if let Some(model) = crate::opencode::model_arg(query.model.as_deref()) {
-        command.arg("--model").arg(model);
-    }
+    let model = crate::opencode::model_arg(query.model.as_deref());
     // A variant is the provider's own name for an effort; one a model lacks is ignored.
-    if let Some(effort) = effort_arg(query.effort.as_deref()) {
-        command.arg("--variant").arg(effort);
+    let effort = effort_arg(query.effort.as_deref());
+    match (launch.major, model, effort) {
+        // OpenCode 2 takes the effort as part of the model's name, so without a model there is
+        // nothing to say it of.
+        (Major::Two, Some(model), Some(effort)) => {
+            command.arg("--model").arg(format!("{model}#{effort}"));
+        }
+        (major, model, effort) => {
+            if let Some(model) = model {
+                command.arg("--model").arg(model);
+            }
+            if let Some(effort) = effort.filter(|_| major == Major::One) {
+                command.arg("--variant").arg(effort);
+            }
+        }
     }
     command
 }
@@ -1991,10 +2210,20 @@ pub(crate) async fn install_missing(
     token: u64,
     tx: &tokio::sync::mpsc::Sender<Result<Said, Infallible>>,
 ) -> bool {
-    for program in crate::install::needed(program_of(provider)) {
-        if !install_one(program, state, lane, token, tx).await {
-            return false;
-        }
+    git_ready(state, lane, token, tx).await
+        && install_one(program_of(provider), state, lane, token, tx).await
+}
+
+/// Git, and the repository of a project made while there was none. A turn asks before it
+/// photographs the tree, or the first turn on a new computer could not be rewound.
+pub(crate) async fn git_ready(
+    state: &Arc<AppState>,
+    lane: &str,
+    token: u64,
+    tx: &tokio::sync::mpsc::Sender<Result<Said, Infallible>>,
+) -> bool {
+    if !install_one("git", state, lane, token, tx).await {
+        return false;
     }
     // A project made while git could not run gets its repository now that git does.
     let repo = state.repo();
@@ -2010,18 +2239,13 @@ async fn install_one(
     token: u64,
     tx: &tokio::sync::mpsc::Sender<Result<Said, Infallible>>,
 ) -> bool {
-    let Some(installer) = crate::install::missing(program) else {
+    // The first look at a program starts it, which on a new Mac can take seconds.
+    let look = move || crate::install::missing(program);
+    let Some(installer) = crate::serve::blocking(look, None).await else {
         return true;
     };
-    let _ = tx
-        .send(Ok(said(
-            "err",
-            format!(
-                "{} isn't installed on this machine, so Keel is installing it…",
-                installer.who
-            ),
-        )))
-        .await;
+    let doing = |what: String| async { tx.send(Ok(said("doing", what))).await };
+    let _ = doing(format!("Installing {}…", installer.who)).await;
     // Stop, or the window going away, ends the installer: see `install::run`.
     let (lines, state, lane) = (tx.clone(), state.clone(), lane.to_string());
     let result = crate::serve::blocking(
@@ -2038,6 +2262,7 @@ async fn install_one(
         Err(crate::install::STOPPED.into()),
     )
     .await;
+    let _ = doing(String::new()).await;
     match result {
         // Stopped is not a failure: the caller's `preparation_stopped` ends the turn the way a
         // stopped turn always ends.
@@ -2455,6 +2680,45 @@ async fn next_agent_line<R: tokio::io::AsyncBufRead + Unpin>(
         .or(Some(crate::lines::Next::Done))
 }
 
+/// How long a silent `agy` is left before the person is told what it may be waiting for, and
+/// before the turn gives up on it.
+const AGY_WAITS: [std::time::Duration; 2] = [
+    std::time::Duration::from_secs(15),
+    std::time::Duration::from_secs(10 * 60),
+];
+const AGY_WAITING: &str =
+    "Waiting for Antigravity. If a Google page opened in your browser, finish signing in there.";
+
+/// The first line of an `agy` turn. Signed out, it opens a Google page itself and prints nothing
+/// for as long as that page is open (measured on 1.5.3), which looks like a turn that hung.
+async fn first_agy_line<R: tokio::io::AsyncBufRead + Unpin>(
+    lines: &mut tokio::io::Lines<R>,
+    child: &mut AgentChild,
+    tx: &tokio::sync::mpsc::Sender<Result<Said, Infallible>>,
+    [say, end]: [std::time::Duration; 2],
+    signed_out: impl std::future::Future<Output = bool>,
+) -> Option<crate::lines::Next> {
+    if let Ok(next) = tokio::time::timeout(say, next_agent_line(lines, child, tx)).await {
+        return next;
+    }
+    // Signed out since the last message: the page it opened wants a code nobody can give it here.
+    if signed_out.await {
+        let _ = child.terminate().await;
+        return Some(crate::lines::Next::Done);
+    }
+    let _ = tx.send(Ok(said("doing", AGY_WAITING))).await;
+    let next = tokio::time::timeout(end, next_agent_line(lines, child, tx)).await;
+    let _ = tx.send(Ok(said("doing", ""))).await;
+    match next {
+        Ok(next) => next,
+        // No result was read, so the turn ends as one that stopped before finishing.
+        Err(_) => {
+            let _ = child.terminate().await;
+            Some(crate::lines::Next::Done)
+        }
+    }
+}
+
 /// How long a pipe is read after its agent has exited before the turn stops waiting on it.
 const AFTER_EXIT: std::time::Duration = std::time::Duration::from_secs(2);
 
@@ -2619,13 +2883,16 @@ pub(crate) fn translate(
                     // Refused before it started — open elsewhere, a claim, a reference. The
                     // composer was already cleared, so with no turn the message was simply gone;
                     // as a failed turn it stays on screen, in the replay too, beside its reason.
-                    "fatal" if !opened => {
-                        opened = true;
-                        let mut frames = d.open(Some(prompt.clone()), None, None, None);
+                    "fatal" => {
+                        let mut frames = Vec::new();
+                        if !opened {
+                            opened = true;
+                            frames = d.open(Some(prompt.clone()), None, None, None);
+                        }
+                        frames.extend(d.fail(failure_kind(&data), &data));
                         frames.extend(d.close(Ending::Failed));
                         frames
                     }
-                    "fatal" => d.close(Ending::Failed),
                     _ => Vec::new(),
                 };
                 if let Some(e) = frame(before)
@@ -2764,32 +3031,84 @@ fn naming(prompt: String, attachments: &[Attachment], note: &str) -> String {
 /// How long `agy models` may take; it fetches the list, and a hung fetch must not linger.
 const AGY_MODELS_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 
+/// How long a turn waits to hear that agy is signed out. It answers in half a second when it is
+/// (measured on 1.6.1); anything slower is a network, and the turn goes on without knowing.
+const AGY_ASK_WAIT: std::time::Duration = std::time::Duration::from_secs(8);
+
+/// Why `agy models` gave no list.
+#[derive(Debug, PartialEq, Clone, Copy)]
+pub(crate) enum NoModels {
+    /// It said to sign in.
+    SignedOut,
+    /// Anything else: no network, no program, too slow.
+    Unknown,
+}
+
+/// Whether the last answer from `agy` was that it is signed out.
+static AGY_OUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether `agy` has a Google account, asked now, or `None` when it did not say.
+pub(crate) async fn agy_signed_in() -> Option<bool> {
+    let signed_in = match tokio::time::timeout(AGY_ASK_WAIT, ask_agy_models()).await {
+        Ok(Ok(_)) => Some(true),
+        Ok(Err(NoModels::SignedOut)) => Some(false),
+        _ => None,
+    };
+    AGY_OUT.store(
+        signed_in == Some(false),
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    signed_in
+}
+
+/// Whether a turn would only meet Google's sign-in page. A list already read answers for free;
+/// a sign-out since then is found by [`first_agy_line`], and from there on this asks again.
+async fn agy_signed_out_before_turn() -> bool {
+    if !AGY_OUT.load(std::sync::atomic::Ordering::Relaxed)
+        && let Ok(Ok(_)) = tokio::time::timeout(AGY_ASK_WAIT, agy_models()).await
+    {
+        return false;
+    }
+    agy_signed_in().await == Some(false)
+}
+
+/// Ask `agy` for its models. The one command that says it is signed out without opening a page.
+async fn ask_agy_models() -> Result<Vec<serde_json::Value>, NoModels> {
+    let run = tokio::process::Command::new(crate::permissions::program("agy"))
+        .arg("models")
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .output();
+    let out = tokio::time::timeout(AGY_MODELS_WAIT, run)
+        .await
+        .map_err(|_| NoModels::Unknown)?
+        .map_err(|_| NoModels::Unknown)?;
+    agy_answer(out.status.success(), &[out.stdout, out.stderr].concat())
+}
+
+/// What `agy models` printed, as the list or the reason there is none.
+fn agy_answer(ok: bool, said: &[u8]) -> Result<Vec<serde_json::Value>, NoModels> {
+    let said = String::from_utf8_lossy(said);
+    if !ok {
+        return Err(if said.to_lowercase().contains("please sign in") {
+            NoModels::SignedOut
+        } else {
+            NoModels::Unknown
+        });
+    }
+    let models = parse_agy_models(&said);
+    if models.is_empty() {
+        return Err(NoModels::Unknown);
+    }
+    Ok(models)
+}
+
 /// `agy models`, read once per daemon and kept: the list changes with agy's releases, not turns.
 /// A failure is not kept, so the next turn asks again.
-async fn agy_models() -> Option<Vec<serde_json::Value>> {
+async fn agy_models() -> Result<Vec<serde_json::Value>, NoModels> {
     static MODELS: tokio::sync::OnceCell<Vec<serde_json::Value>> =
         tokio::sync::OnceCell::const_new();
-    MODELS
-        .get_or_try_init(|| async {
-            let run = tokio::process::Command::new(crate::permissions::program("agy"))
-                .arg("models")
-                .stdin(std::process::Stdio::null())
-                .kill_on_drop(true)
-                .output();
-            let out = tokio::time::timeout(AGY_MODELS_WAIT, run)
-                .await
-                .map_err(|_| ())?
-                .map_err(|_| ())?;
-            let models = parse_agy_models(&String::from_utf8_lossy(&out.stdout));
-            if models.is_empty() {
-                Err(())
-            } else {
-                Ok(models)
-            }
-        })
-        .await
-        .ok()
-        .cloned()
+    MODELS.get_or_try_init(ask_agy_models).await.cloned()
 }
 
 /// `opencode models`, read once per daemon and kept, as agy's list is.
@@ -2809,14 +3128,18 @@ async fn opencode_models() -> Option<Vec<serde_json::Value>> {
                     .ok()?
                     .with_file_name("opencode");
                 std::fs::create_dir_all(&dir).ok()?;
-                Some(dir)
+                let major = crate::opencode::installed(dir.as_str()).ok()?;
+                Some((dir, major))
             })
             .await
             .ok()
             .flatten()
             .ok_or(())?;
+            let (home, major) = home;
             let run = tokio::process::Command::new(crate::permissions::program("opencode"))
                 .arg("models")
+                // OpenCode 2 asks a background server otherwise, and starts one that never ends.
+                .args((major == crate::opencode::Major::Two).then_some("--standalone"))
                 .current_dir(home)
                 .env("OPENCODE_DISABLE_PROJECT_CONFIG", "1")
                 .stdin(std::process::Stdio::null())

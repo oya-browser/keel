@@ -281,6 +281,8 @@ struct OpenCall {
 /// The open turn. Dropped whole at `close`, so memory is one turn, not the history.
 #[derive(Default)]
 struct Turn {
+    /// The kinds of failure already said, so the ending never repeats one.
+    failed: Vec<(String, String)>,
     key: Option<String>,
     calls: HashMap<String, OpenCall>,
     /// Content-block index → the call it announced, from `content_block_start` to `stop`.
@@ -512,6 +514,22 @@ impl Decoder {
     pub fn flush_all(&mut self) -> Vec<Frame> {
         let mut out = Vec::new();
         self.flush_into(&mut out);
+        out
+    }
+
+    /// Why the open turn is about to fail, unless it already said so: in the same words, as the
+    /// same cause, or as a cause with a name where this one has none.
+    pub fn fail(&mut self, kind: &str, message: &str) -> Vec<Frame> {
+        let mut out = Vec::new();
+        let Some(turn) = &self.turn else { return out };
+        let vague = |kind: &str| matches!(kind, "api_error" | "auth_unsure");
+        let said = turn.failed.iter().any(|(k, m)| {
+            m.contains(message) || (k != "warning" && (k == kind || vague(kind)) && !vague(k))
+        });
+        let unsure = kind == "auth_unsure" && turn.failed.iter().any(|(k, _)| k != "warning");
+        if !said && !unsure {
+            self.failure(&mut out, kind, message.to_string(), None);
+        }
         out
     }
 
@@ -1291,6 +1309,9 @@ impl Decoder {
         resets_at: Option<f64>,
     ) {
         self.flush_into(out);
+        if let Some(turn) = self.turn.as_mut() {
+            turn.failed.push((kind.to_string(), message.clone()));
+        }
         let history = self.source == Source::Transcript;
         self.push(
             out,

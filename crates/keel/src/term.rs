@@ -44,7 +44,7 @@ fn install_one(name: &str, out: &tokio::sync::mpsc::Sender<Out>) -> bool {
         let _ = out.blocking_send(Out::Bytes(format!("{text}\r\n").into_bytes()));
     };
     say(&format!(
-        "{} is not installed on this machine, so Keel is installing it with its own installer.\r\n",
+        "Installing {}. This lane needs it, and starts when it is ready.\r\n",
         installer.who
     ));
     match crate::install::run(name, say, || out.is_closed()) {
@@ -1237,7 +1237,7 @@ fn pty_thread(
                     if agent == "opencode" {
                         // Its gate. Without it this terminal would run commands unasked, so one
                         // that cannot have it does not start.
-                        match crate::opencode::env(&crate::opencode::Run {
+                        match crate::opencode::launch(&crate::opencode::Run {
                             port,
                             lane: lane.as_deref(),
                             cwd,
@@ -1245,7 +1245,18 @@ fn pty_thread(
                             terminal: true,
                             trusted: crate::permissions::trusted(&repo),
                         }) {
-                            Ok(env) => env.into_iter().for_each(|(k, v)| c.env(k, v)),
+                            Ok(launch) => {
+                                launch.env.into_iter().for_each(|(k, v)| c.env(k, v));
+                                // A server of its own; see `agent::opencode_command`.
+                                if launch.major == crate::opencode::Major::Two {
+                                    c.arg("--standalone");
+                                }
+                            }
+                            Err(why) if why == crate::opencode::UNSUPPORTED => {
+                                let _ = out
+                                    .blocking_send(Out::Bytes(format!("{why}\r\n").into_bytes()));
+                                return;
+                            }
                             Err(why) => {
                                 let _ = out.blocking_send(Out::Bytes(
                                     format!(

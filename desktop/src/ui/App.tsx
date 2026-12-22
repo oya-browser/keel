@@ -19,7 +19,6 @@ import { LaneDock } from "./PreReview";
 import { listenPages } from "../browser";
 import { approvalTool } from "../mcp-display";
 import { badge } from "../notify";
-import { InterfaceSetting } from "./InterfaceSetting";
 import { Composer, QueuedMessages } from "./Composer";
 import { StatusBar } from "./StatusBar";
 import { Drop } from "./Drop";
@@ -494,10 +493,9 @@ function Welcome() {
       )}
       <p>
         {none
-          ? "Each lane runs your own Claude Code, Codex, Antigravity or OpenCode in the project, and Oya Factory shows every turn beside it: the files it changed, the commands it ran, whether the checks passed."
+          ? "Oya Factory runs Claude, Codex, Antigravity or OpenCode in your project and shows what each turn changed, ran and checked. You choose the agent next. Nothing else to install first: Oya Factory sets up what’s missing."
           : "Each lane is one conversation. Open one on the left, or start a new one under a project."}
       </p>
-      {none && <InterfaceSetting />}
       <p className="small faint">{label({ key: "k" })} opens the command palette.</p>
       </div>
     </div>

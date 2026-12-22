@@ -27,6 +27,8 @@ export const EFFORT_LABEL: Record<Effort, string> = {
 /** Pass the resolved model (empty for default) to exclude efforts the runner would silently cap. */
 export function effortChoices(agent?: string, model?: string): Effort[] {
   if (agent === "antigravity" && model === "") return ["low", "medium", "high"];
+  // OpenCode takes the effort as part of the model's name.
+  if (agent === "opencode" && model === "") return [];
   return EFFORTS.filter((level) => agent !== "codex" || level !== "max");
 }
 

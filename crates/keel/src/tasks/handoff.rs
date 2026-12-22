@@ -138,12 +138,7 @@ pub(super) fn reserve(
     provider: &str,
     receipt: &str,
 ) -> Result<Continuation, String> {
-    let executable = crate::agent::program_of(provider);
-    if crate::permissions::find_on_path(executable).is_none() {
-        return Err(format!(
-            "{provider} is not installed. Install it before continuing."
-        ));
-    }
+    // An agent that is not here yet is installed by the turn this starts.
     transfer(&state.repo(), lane, revision, provider, receipt, |task| {
         let ownership = super::ownership::hold(Utf8Path::new(&task.owner.checkout), true)?;
         occupied(state, task)?;

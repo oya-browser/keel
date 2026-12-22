@@ -2,6 +2,7 @@
 import { useEffect, useMemo, useRef, useState, lazy, Suspense, type ReactNode, type RefObject } from "react";
 import { Virtuoso, type VirtuosoHandle } from "react-virtuoso";
 import { get } from "../api";
+import { useNewcomer } from "../newcomer";
 import { prepare, type DiffResponse, type Prepared } from "../git";
 import { completedEdits, EMPTY_IDE, liveReader, relativeFile, useIde, visibleTree, type FileNode, type IdeLane } from "../ide";
 import { useStore } from "../store";
@@ -17,6 +18,7 @@ const CodeEditor = lazy(() => import("./CodeEditor"));
 
 export function LayoutSwitch() {
   const layout = useIde((s) => s.layout);
+  if (useNewcomer() && layout === "chat") return null;
   return <div className="segmented layout-switch" role="group" aria-label="Workspace layout">
     {(["chat", "ide"] as const).map((value) => <button key={value} aria-pressed={layout === value} onClick={() => {
       useIde.getState().setLayout(value);

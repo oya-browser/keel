@@ -516,6 +516,11 @@ const FRONT_TSCONFIG: &str = r#"{
 "#;
 
 const NEXT_CONFIG: &str = r#"import type { NextConfig } from "next";
+import { initOpenNextCloudflareForDev } from "@opennextjs/cloudflare";
+
+// `next dev` gets the bindings of the dev environment. Bindings are not inherited from the top
+// level of wrangler.jsonc, so without naming it the API binding is missing.
+void initOpenNextCloudflareForDev({ environment: "dev" });
 
 const config: NextConfig = {
   // Fail the build on a type error rather than shipping one. The default already does this; it is
@@ -584,8 +589,9 @@ async function hello() {
     fetch: env.API.fetch.bind(env.API),
   });
 
-  const res = await api.api.hello.$get();
-  if (!res.ok) return null;
+  // Not running is an ordinary state in local development, and the page says so below.
+  const res = await api.api.hello.$get().catch(() => null);
+  if (!res?.ok) return null;
   return await res.json();
 }
 

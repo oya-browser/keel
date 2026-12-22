@@ -59,6 +59,7 @@ export function activity(l: Lane): { label: string; since?: string; tone: "idle"
   if (!running && commands) return { label: commands === 1 ? "1 background command running" : `${commands} background commands running`, tone: "live" };
   if (!running) return { label: "idle", tone: "idle" };
   const call = t && !t.closed && Object.values(t.calls).reverse().find((c) => c.state === "running" && !c.parent);
+  if (l.doing) return { label: l.doing, since: t?.startedAt, tone: "live" };
   if (call) return { label: activeCall(call.tool, call.subject), since: t?.startedAt, tone: "live" };
   return { label: t && !t.closed && Object.keys(t.blocks).length ? "Writing…" : "Thinking…", since: t?.startedAt, tone: "live" };
 }

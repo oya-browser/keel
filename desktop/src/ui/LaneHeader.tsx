@@ -1,5 +1,6 @@
 // Lane naming and actions share the store's durable session-name flow.
 import { SESSION_NAME_LIMIT } from "../lane-names";
+import { useNewcomer } from "../newcomer";
 import { UpdateButton } from "./UpdateButton";
 import { useEffect, useRef, useState } from "react";
 import { AGENT_NAME, useStore } from "../store";
@@ -61,6 +62,7 @@ export function LaneHeader({ lane, toggleShell, shell }: { lane: string; toggleS
   const [menu, setMenu] = useState<DOMRect | null>(null);
   const [asking, setAsking] = useState<Asking>(null);
   const plain = usePlain(lane);
+  const newcomer = useNewcomer();
   const renaming = useStore((s) => s.renaming === lane);
   const setRenaming = (on: boolean) => useStore.setState({ renaming: on ? lane : null });
   return (
@@ -81,9 +83,9 @@ export function LaneHeader({ lane, toggleShell, shell }: { lane: string; toggleS
       <UpdateButton />
       <LaneViewSwitch lane={lane} />
       {/* Words, not an icon alone: a bare phone glyph in a row of glyphs told nobody what it did. */}
-      <button className="pair-phone" title="Use Oya Factory from your phone" onClick={() => openSettings("devices")}>
+      {!newcomer && <button className="pair-phone" title="Use Oya Factory from your phone" onClick={() => openSettings("devices")}>
         <Icon name="phone" size={14} />Pair phone
-      </button>
+      </button>}
       <button className="ghost shell-toggle" aria-pressed={shell} aria-label={shell ? "Close the terminal" : "Open a terminal"} title={`Terminal (${label({ key: "j" })})`} onClick={toggleShell}>
         <Icon name="terminal" />
       </button>

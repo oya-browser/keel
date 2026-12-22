@@ -3,10 +3,12 @@ import { useEffect, useRef, useState } from "react";
 import { get, post, type Endpoint } from "../../api";
 import { projectTrust, useStore } from "../../store";
 import { Banner } from "../kit";
+import { confirm } from "@tauri-apps/plugin-dialog";
 import { Icon } from "../icons";
 import { TrustLimitations } from "../TrustDialog";
+import { readTrustAgain, trustedThrough, type Trusted } from "../../trust-from";
 
-interface Permissions { project: string[]; session: string[]; suggested: string[]; trusted: boolean }
+interface Permissions extends Trusted { project: string[]; session: string[]; suggested: string[] }
 interface Props { project?: string; name?: string; endpoint?: Endpoint; error?: string; retry: () => void }
 
 /** Read authoritative permissions again after a confirmed grant or a local rule mutation. */
@@ -39,7 +41,7 @@ function usePermissionChanges(project: string | undefined, endpoint: Endpoint | 
       const result = await post(endpoint, path, body);
       if (path === "/api/permissions/trust") {
         if (result !== false) throw new Error("Oya Factory did not confirm that trust was withdrawn. Try again.");
-        useStore.setState((s) => s.projects[project] ? { trusted: { ...s.trusted, [project]: false } } : {});
+        await readTrustAgain();
       }
       setError(undefined);
       refresh();
@@ -54,6 +56,10 @@ export function ProjectTrust({ project, name, endpoint, error: connectionError, 
   const { permissions, error: readError, refresh } = usePermissions(project, endpoint);
   const { change, busy, error: mutationError } = usePermissionChanges(project, endpoint, refresh);
   const error = connectionError ?? readError;
+  const through = trustedThrough(permissions);
+  async function stopAbove() {
+    if (await confirm(`Stop trusting ${through}? Projects inside it will ask again, except those you trusted separately.`, { kind: "warning" }).catch(() => false)) await change("/api/permissions/trust", { trusted: false, above: true });
+  }
   return <>
     <section className="project-trust-surface" aria-labelledby="settings-trust" aria-busy={busy}>
       <div className="settings-eyebrow"><Icon name="shield" size={15} /> This project</div>
@@ -65,8 +71,10 @@ export function ProjectTrust({ project, name, endpoint, error: connectionError, 
       </> : !permissions ? <p role="status">Connecting to this project…</p> : <>
         <div className="trust-summary">
           <div><strong className="trust-state"><span className={`trust-state-dot ${permissions.trusted ? "is-trusted" : ""}`} />{permissions.trusted ? "Trusted" : "Asks for permission"}</strong>
-            <p>{permissions.trusted ? "Permitted actions run without asking. Explicit deny rules still apply." : "Agents ask before actions outside your allowed rules."}</p></div>
-          <button className={permissions.trusted ? undefined : "primary"} disabled={busy} onClick={() => permissions.trusted ? void change("/api/permissions/trust", { trusted: false }) : projectTrust.open(project)}>{busy ? "Saving…" : permissions.trusted ? "Stop trusting" : "Trust this project…"}</button>
+            <p>{permissions.trusted ? "Permitted actions run without asking. Explicit deny rules still apply." : "Agents ask before actions outside your allowed rules."}</p>
+            {through && <p>Trusted through <code>{through}</code>. <button className="link" disabled={busy} onClick={() => void stopAbove()}>Stop trusting {through}…</button></p>}
+            {permissions.trust === "refused" && <p>You stopped trusting this folder.</p>}</div>
+          <button className={permissions.trusted ? undefined : "primary"} disabled={busy} onClick={() => permissions.trusted ? void change("/api/permissions/trust", { trusted: false }) : projectTrust.open(project)}>{busy ? "Saving…" : through ? "Stop trusting here" : permissions.trusted ? "Stop trusting" : permissions.trust === "refused" ? "Trust again…" : "Trust this project…"}</button>
         </div>
         <p className="trust-automation">Oya Factory also keeps its agent team, skills and suggested official-marketplace plugins current here as its own commits. Questions and plan decisions still need your answer.</p>
         <TrustLimitations />

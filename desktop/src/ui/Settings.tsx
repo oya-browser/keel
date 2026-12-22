@@ -2,6 +2,7 @@
 import { UpdateButton } from "./UpdateButton";
 import { NotificationSetting } from "./NotificationSetting";
 import { BrowserPreference } from "./BrowserPreference";
+import { WorkspaceSetting } from "./WorkspaceSetting";
 import { InterfaceSetting } from "./InterfaceSetting";
 import { AppearanceSetting } from "./AppearanceSetting";
 import { PrivacySetting } from "./PrivacySetting";
@@ -32,7 +33,7 @@ export function Settings() {
     <SettingsLayout
       account={<AccountSection />}
       trust={<><ProjectTrust key={project ?? "no-project"} project={project} name={name} endpoint={endpoint} error={connection.error} retry={connection.retry} /><QuickCommands key={`quick-${project ?? ""}`} project={project} /></>}
-      preferences={<><AppearanceSetting /><NotificationSetting /><InterfaceSetting applyToLane /><BrowserPreference /><PrivacySetting /></>}
+      preferences={<><WorkspaceSetting /><AppearanceSetting /><NotificationSetting /><InterfaceSetting applyToLane /><BrowserPreference /><PrivacySetting /></>}
       devices={<Devices />}
       teams={<AccountTeams />}
       agents={endpoint ? <AgentsSection key={project} ep={endpoint} /> : <section className="settings-section agents-section"><h3>Coding agents</h3><p className="muted">{unavailable}</p></section>}

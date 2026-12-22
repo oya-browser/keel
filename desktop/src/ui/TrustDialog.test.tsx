@@ -9,17 +9,17 @@ const render = (phase: TrustRequest["phase"], error?: string) => renderToStaticM
 
 it("identifies the captured project and explains every standing permission boundary", () => {
   const html = render("ready");
-  for (const text of ["Trust this project?", "Example", "/scratch/long project", "installs, deletes, network calls and Oya Factory Browser actions", "official marketplace", "Explicit deny rules still apply", "Questions and plan decisions", "Stop trusting", "Settings → Project trust", "Read, Edit and Write path deny rules do not apply"]) expect(html).toContain(text);
+  for (const text of ["Trust this folder and everything inside it?", "cloned here, even a stranger’s", "Example", "/scratch/long project", "installs, deletes, network calls and Oya Factory Browser actions", "official marketplace", "Explicit deny rules still apply", "Questions and plan decisions", "Stop trusting", "Settings → Project trust", "Read, Edit and Write path deny rules do not apply"]) expect(html).toContain(text);
   expect(html).toContain('role="dialog" aria-modal="true"');
-  expect(html.indexOf(">Keep asking</button>")).toBeLessThan(html.indexOf(">Trust this project</button>"));
+  expect(html.indexOf(">Keep asking</button>")).toBeLessThan(html.indexOf(">Trust folder</button>"));
 });
 
 it("connecting and saving disable grants, while ready and failed writes remain actionable", () => {
-  expect(render("connecting")).toContain('<button class="primary" disabled="">Trust this project</button>');
+  expect(render("connecting")).toContain('<button class="primary" disabled="">Trust folder</button>');
   expect(render("saving")).toContain('<button disabled="">Keep asking</button>');
   expect(render("saving")).toContain('<button class="primary" disabled="">Trusting…</button>');
   expect(render("saving")).toContain('<p tabindex="0" role="status">Saving project trust…</p>');
   expect(render("ready", "Disconnected")).toContain('role="alert"');
-  expect(render("ready", "Disconnected")).toContain('<button class="primary">Trust this project</button>');
+  expect(render("ready", "Disconnected")).toContain('<button class="primary">Trust folder</button>');
   expect(render("failed", "Connection refused")).toContain(">Try again</button>");
 });

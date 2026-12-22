@@ -72,6 +72,11 @@ jobs:
             .
             desktop/src-tauri
       - run: cargo test -p keel -p keel-workspace -p keel-harness -p keel-scanner
+      # A new computer has nothing. These run the real downloads, which nothing else here does.
+      - name: Everything a new computer needs, installed for real
+        run: |
+          cargo test -p keel --bins -- --ignored the_pinned_downloads_install_and_run --nocapture
+          cargo test -p keel --bins -- --ignored every_agents_installer_really_installs_it --nocapture
       # Node is on the runner image; pnpm comes from npm rather than another third-party action.
       - name: Desktop app
         working-directory: desktop

@@ -4,9 +4,13 @@ import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { ContextInspector } from './context.mjs';
 
+// What App Server says when it has no usable sign-in.
+const SIGNED_OUT = /\b401\b|unauthorized|not logged in/i;
+const REFUSALS = 2;
+
 // App Server owns thread state; this adapter maps its items to Keel's ordered conversation ops.
 export class Codex {
-  constructor(emit, ask, decide, cancelQuestions = () => {}, initialize = async (q) => q) { this.emit = emit; this.ask = ask; this.decide = decide; this.cancelQuestions = cancelQuestions; this.initialize = initialize; this.requests = new Map(); this.next = 0; this.text = new Set(); this.agents = new Set(); }
+  constructor(emit, ask, decide, cancelQuestions = () => {}, initialize = async (q) => q) { this.emit = emit; this.ask = ask; this.decide = decide; this.cancelQuestions = cancelQuestions; this.initialize = initialize; this.requests = new Map(); this.next = 0; this.text = new Set(); this.agents = new Set(); this.refusals = 0; }
   write(value) { this.child.stdin.write(JSON.stringify(value) + '\n'); }
   rpc(method, params, timeoutMs) {
     const id = ++this.next;
@@ -157,18 +161,32 @@ export class Codex {
     else if (method === 'turn/started') { this.turn = p.turn.id; if (this.inspector) this.inspector.turn = p.turn.id; }
     else if (method === 'turn/completed') {
       this.inspector?.update({}, true);
-      if (p.turn.error) this.emit('fatal', p.turn.error.message);
-      this.emit('end', { code: p.turn.status === 'completed' ? 0 : p.turn.status === 'interrupted' ? -1 : 1 });
+      // The `error` notification usually said it first, in the same words.
+      if (p.turn.error && p.turn.error.message !== this.failed) this.emit('fatal', p.turn.error.message);
+      // Interrupted by `error` below is a failure, not the person's Stop.
+      this.emit('end', { code: p.turn.status === 'completed' ? 0 : p.turn.status === 'interrupted' && !this.failed ? -1 : 1 });
+      this.failed = undefined; this.refusals = 0;
       this.done?.(); this.turn = undefined;
-    } else if (method === 'error' && !p.willRetry) this.emit('fatal', p.error?.message ?? 'Codex reported an error');
+    } else if (method === 'error') this.failure(p);
     else if (method === 'thread/tokenUsage/updated') {
       this.inspector?.codexUsage(p); this.inspector?.update();
       const usage = p.tokenUsage.last ?? p.tokenUsage.total;
       this.emit('msg', { type: 'turn.completed', usage: { input_tokens: usage.inputTokens, output_tokens: usage.outputTokens, cached_input_tokens: usage.cachedInputTokens, context_tokens: this.inspector?.state.used, model_context_window: p.tokenUsage.modelContextWindow } });
     }
   }
+  // Codex retries a refused sign-in ten times over 16 s, naming the refusal only in the details. The
+  // first refusal may be a token it is about to renew; a second one ends the turn.
+  failure({ error, willRetry }) {
+    const said = error?.message ?? 'Codex reported an error';
+    const why = willRetry ? error?.additionalDetails ?? said : said;
+    if (this.failed || (willRetry && !(SIGNED_OUT.test(why) && ++this.refusals >= REFUSALS))) return;
+    this.failed = why;
+    this.emit('fatal', why);
+    if (willRetry) void this.interrupt();
+  }
   item(item, complete) {
     const type = item.type;
+    if (complete) this.refusals = 0;
     if (type === 'agentMessage' || type === 'reasoning') {
       const kind = type === 'reasoning' ? 'think' : 'say';
       const text = itemText(item);

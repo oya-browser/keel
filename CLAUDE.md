@@ -800,6 +800,27 @@ alike. A `claude` the person types themselves in a shell keeps them.
   The activity line gives a typed field's length, but the call row shows the input like any
   tool's — the text included — so the tool description tells the agent not to type secrets.
 
+## Nothing has to be installed first
+
+A new user's computer has none of the tools, so whatever needs one gets it: `install.rs` is the
+one place that knows how, and a caller asks `install::missing(program)` then `install::run`.
+
+- **Git, Node and the GitHub CLI are ours to fetch** (`install/owned.rs`): one pinned URL and
+  SHA-256 per platform, put under `~/.keel/tools`. Never Apple's window or winget. A copy the person has is
+  used as it is; ours come first on `PATH` only for Git on a Mac without Apple's tools.
+- **pnpm, Yarn, Bun and Wrangler come from npm**, pinned, in the same place; each coding agent
+  from its vendor's own installer.
+- **A Makefile runs without make** where its recipe is plain lines (`prepare::without_make`), as
+  this app's own templates are: Windows has none to install, and a Mac's is Apple's, behind
+  Apple's window, which opens only for a button somebody pressed.
+- **A repository only picks from that table** (`prepare.rs`). Its lockfile and scripts say which
+  tools and which package install; never a URL, a version or a command of its own. Its packages are
+  installed unasked only in a trusted project, only with the lockfile frozen, and never where git
+  does not ignore `node_modules`.
+- **An install is said, can be stopped and ends.** It joins one already running in another
+  daemon, and it never spends the time limit of what waits on it.
+- The real downloads are two ignored tests; CI's Windows job runs them.
+
 ## The one hook Keel ships
 
 `keel-harness::trust` quarantines a repository's `.claude/settings.json` and the scanner rates it
@@ -884,8 +905,12 @@ Per-command approval on a repository somebody already owns is not a safety prope
 `--dangerously-skip-permissions`, which turns permissions off everywhere and permanently. So there
 is one decision that removes the whole class: **Trust this project**.
 
-- Scoped to one project, stored outside the repository under this user's own prefs directory
-  and keyed to the folder's identity (so a clone cannot arrive trusted), and never the default.
+- Scoped to one folder and, once the dialog that says so is confirmed, everything inside it
+  (`permissions/trust.rs`, `covers`). Stored outside the repository under this user's own prefs
+  directory, keyed to the folder's identity, and never the default. A clone **outside** a trusted
+  folder cannot arrive trusted; one inside does. A grant from before covers its own folder only.
+  The nearest decision wins, and stopping trust for one folder inside is kept by path, so it
+  survives deleting and cloning again. Home, what holds it, and a disk's root cannot be covered.
   Every path that could set it by accident — an older store with no such field, a file that will
   not parse — reads as untrusted, and there is a test for each.
 - Withdrawable, from the status bar, keeping the rules already approved. Granting something you

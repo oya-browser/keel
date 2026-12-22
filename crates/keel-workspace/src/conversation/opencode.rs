@@ -17,6 +17,7 @@ const KEEL_SERVER: &str = "keel";
 
 impl Decoder {
     pub(super) fn opencode(&mut self, r: &Value, out: &mut Vec<Frame>, now: Instant) {
+        let r = &crate::opencode::normal(r.clone());
         let part = &r["part"];
         match r["type"].as_str() {
             Some("user") => self.opencode_user(r, out),
@@ -149,8 +150,11 @@ impl Decoder {
 /// records can tell apart: a provider refusing the credentials, and everything else.
 fn failure_kind(name: &str, error: &Value) -> &'static str {
     let status = error["data"]["statusCode"].as_u64();
-    if name == "ProviderAuthError" || matches!(status, Some(401 | 403)) {
+    if name == "ProviderAuthError" || status == Some(401) {
         "authentication_failed"
+    } else if status == Some(403) {
+        // A sign-in without access and a plan without the model answer the same.
+        "auth_unsure"
     } else {
         "api_error"
     }
@@ -176,18 +180,21 @@ pub fn opencode_tool(name: &str, args: &Value, servers: &[&str]) -> (String, Val
     if let Some(tool) = mcp {
         return (tool, Value::Object(input));
     }
+    let name = crate::opencode::known_as(name);
+    // OpenCode 2 says `path` where 1 said `filePath`; one call carries only one of them.
     let (tool, renamed): (&str, &[(&str, &str)]) = match name {
-        "bash" => ("Bash", &[]),
-        "write" => ("Write", &[("filePath", "file_path")]),
+        "bash" => ("Bash", &[("background", "run_in_background")]),
+        "write" => ("Write", &[("filePath", "file_path"), ("path", "file_path")]),
         "edit" => (
             "Edit",
             &[
                 ("filePath", "file_path"),
+                ("path", "file_path"),
                 ("oldString", "old_string"),
                 ("newString", "new_string"),
             ],
         ),
-        "read" => ("Read", &[("filePath", "file_path")]),
+        "read" => ("Read", &[("filePath", "file_path"), ("path", "file_path")]),
         "list" => ("LS", &[]),
         "grep" => ("Grep", &[]),
         "glob" => ("Glob", &[]),
@@ -195,7 +202,7 @@ pub fn opencode_tool(name: &str, args: &Value, servers: &[&str]) -> (String, Val
         "websearch" => ("WebSearch", &[]),
         "todowrite" => ("TodoWrite", &[]),
         // A subagent is an `Agent` row named for its type, the way Claude's are.
-        "task" => ("Agent", &[]),
+        "task" => ("Agent", &[("agent", "subagent_type")]),
         _ => (name, &[]),
     };
     for (theirs, ours) in renamed {

@@ -14,9 +14,18 @@ pub(super) fn read(db: &Utf8Path, cwd: &Utf8Path, id: &str) -> Result<Option<Nat
         return Ok(None);
     }
     let c = files::database(db)?;
+    let table = crate::opencode::table_of(&c, id);
+    let messages = if table == "session_v2" {
+        "session_message WHERE type IN ('user', 'assistant') AND"
+    } else {
+        "message WHERE"
+    };
     let row = c.query_row(
-        "SELECT title, directory, time_updated, \
-         (SELECT count(*) FROM message WHERE session_id = ?1) FROM session WHERE id = ?1",
+        // OpenCode 2 leaves the title empty until its model has named the session.
+        &format!(
+            "SELECT coalesce(title, ''), directory, time_updated, \
+             (SELECT count(*) FROM {messages} session_id = ?1) FROM {table} WHERE id = ?1"
+        ),
         [id],
         |r| {
             Ok((

@@ -94,15 +94,9 @@ export interface Warning {
   path?: string;
 }
 
-/// Whether this one actually stops a lane from working: Claude Code missing or logged out. A
-/// repository's hook script is critical to *know* about, but Keel sets it aside before every
-/// run, so it blocks nothing — and calling it "Blocks lanes" said something untrue.
-export const blocks = (w: Warning) => w.id.startsWith("claude/");
-
-/// Where a warning lives, which is where its fix lands: the machine (Claude Code itself) or this
-/// folder (its files, its plugins). The popover's third group, this session, is not a property of
+/// Where a warning lives, which is where its fix lands: this folder (its files, its plugins). The popover's third group, this session, is not a property of
 /// the warning but of what was handed to a lane — see `handed` in the store.
-export const scope = (w: Warning): "global" | "folder" => (blocks(w) || w.id === "keel/unread-claude" ? "global" : "folder");
+export const scope = (_: Warning): "global" | "folder" => "folder";
 
 interface Finding {
   id: string;
@@ -123,29 +117,19 @@ export interface Readiness {
 }
 
 ///
-/// Only what stops a lane from working is a warning: the CLI missing or logged out, or a check
-/// that could not run. Suggestions (plugins, a team update, a thin CLAUDE.md, a
-/// README) live in Extensions and Readiness, where someone goes to look for them — a first run
-/// that greets a new project with "6 to set up" is friction, not help. `usesClaude` is false when
-/// every lane of the project runs Codex or Antigravity, which need no `claude` on the machine.
-export async function readSetup(ep: Endpoint, usesClaude = true): Promise<{ warnings: Warning[]; readiness?: Readiness }> {
-  const [claude, state] = await Promise.allSettled([
-    usesClaude ? get<{ installed: boolean; authenticated: boolean }>(ep, "/api/claude") : Promise.resolve({ installed: true, authenticated: true }),
-    get<{ scan: { findings: Finding[]; ignored: string[] } }>(ep, "/api/state"),
-  ]);
+/// Only a check that could not run is a warning. A missing or signed-out agent is not one: Start
+/// and the first message install it and sign it in, and a badge read once at open went on saying
+/// "Blocks lanes" after that. Suggestions live in Extensions and Readiness.
+export async function readSetup(ep: Endpoint): Promise<{ warnings: Warning[]; readiness?: Readiness }> {
+  const [state] = await Promise.allSettled([get<{ scan: { findings: Finding[]; ignored: string[] } }>(ep, "/api/state")]);
   const out: Warning[] = [];
-  if (claude.status === "fulfilled") {
-    if (!claude.value.installed) out.push({ id: "claude/not-installed", severity: "critical", title: "Claude Code is not installed", detail: "Lanes run the `claude` CLI, and it is not on this machine's PATH.", fix: "settings" });
-    else if (!claude.value.authenticated) out.push({ id: "claude/not-logged-in", severity: "critical", title: "Claude Code is not logged in", detail: "Every turn will fail until it is.", fix: "settings" });
-  } else out.push(unread("claude", "whether Claude Code is installed", claude.reason));
   let readiness: Readiness | undefined;
   if (state.status === "fulfilled") {
     const ignored = new Set(state.value.scan.ignored);
     const open = state.value.scan.findings.filter((f) => !ignored.has(f.id));
     readiness = { open: open.length, critical: open.some((f) => f.severity === "critical") };
   } else out.push(unread("scan", "the project's configuration", state.reason));
-  const rank = { critical: 0, high: 1, medium: 2 };
-  return { warnings: out.sort((a, b) => rank[a.severity] - rank[b.severity]), readiness };
+  return { warnings: out, readiness };
 }
 
 const unread = (id: string, what: string, why: unknown): Warning => ({

@@ -6,8 +6,8 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { post } from "../api";
 import { GitHubClone } from "../github-clone";
 import { useStore } from "../store";
-import { InterfaceSetting } from "./InterfaceSetting";
 import { Tabs } from "./kit";
+import { InheritsTrust } from "./InheritsTrust";
 
 const TEMPLATES = [
   { id: "empty", label: "Empty", detail: "A Git repository with Oya Factory’s agent team and checklist." },
@@ -19,7 +19,7 @@ const TEMPLATES = [
 export function NewProject() {
   const [mode, setMode] = useState<"template" | "clone">(() => (useStore.getState().creating === "clone" ? "clone" : "template"));
   const creation = useProjectCreation();
-  const { parent, setParent, busy, error, setError, created, run, reopen, resetOperation } = creation;
+  const { parent, setParent, busy, doing, error, setError, created, run, reopen, resetOperation } = creation;
   const [name, setName] = useState("");
   const [template, setTemplate] = useState<(typeof TEMPLATES)[number]["id"]>("empty");
   const location = useRef<HTMLButtonElement>(null);
@@ -46,7 +46,6 @@ export function NewProject() {
         <button onClick={close}>Cancel</button>
       </header>
       <div className="settings-body">
-        {mode === "template" && <InterfaceSetting />}
         <Tabs
           tabs={[
             { id: "template", label: "From a template" },
@@ -59,6 +58,7 @@ export function NewProject() {
           <p>
             Location <code className="project-location">{parent ?? "Finding your Oya Factory projects folder…"}</code> <button ref={location} disabled={!!busy || !!created} onClick={pick}>Change…</button>
           </p>
+          {!created && <InheritsTrust folder={parent} />}
           {error && !created && <div className="error" role="alert">{error}</div>}
           {created ? <>
             <p>{mode === "clone" ? "Cloned to" : "Project created at"} <code className="project-location">{created}</code>.</p>
@@ -86,13 +86,12 @@ export function NewProject() {
                 disabled={!valid || !parent || !!busy}
                 onClick={() => run("create", (ep, operation) => post<Made>(ep, "/api/project/new", { name: name.trim(), parent, template, operation }))}
               >
-                {busy === "create" ? "Creating project…" : "Create project"}
+                {busy === "create" ? doing ?? "Creating project…" : "Create project"}
               </button>
             </>
           )}
           {!created && <GitHubClone active={mode === "clone"} creation={creation} location={location} />}
         </section>
-        {mode === "clone" && !created && <InterfaceSetting />}
       </div>
     </div>
   );

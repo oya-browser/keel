@@ -8,10 +8,14 @@
 
 use crate::lock::Locked;
 use crate::signals::Leads;
+use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
+
+pub mod owned;
 
 /// The longest installer command shown as it is; past this it is named rather than echoed.
 const SHOWN: usize = 160;
@@ -23,28 +27,61 @@ const POLL: Duration = Duration::from_millis(200);
 /// connection, and past it the install is not going to finish while anyone is watching.
 const CEILING: Duration = Duration::from_secs(10 * 60);
 
-/// The Command Line Tools are Apple's download, hundreds of megabytes through Software Update, and
-/// a fresh Mac's first one is commonly past ten minutes.
-const GIT_CEILING: Duration = Duration::from_secs(45 * 60);
+/// Apple's tools are hundreds of megabytes through Software Update, and a new Mac's first download
+/// is commonly past ten minutes.
+const APPLE_CEILING: Duration = Duration::from_secs(45 * 60);
 
-/// Git on macOS: Apple's Command Line Tools, installed by Apple's own dialog.
-///
-/// `xcode-select --install` only opens that dialog and returns, so on its own it "finished" with
-/// nothing installed and the lane went on to a git that was still the stub. This waits for the
-/// tools to land, and stops once the dialog has been seen and closed — a person who said Cancel is
-/// not waiting forty-five minutes for a spinner — or if macOS never shows it within a minute. Measured on a fresh Mac: every git Keel ran during
-/// that install was the stub asking for it, which is how two projects failed at `git init`.
-const MAC_GIT: &str = r#"xcode-select --install >/dev/null 2>&1; echo 'macOS is installing the Command Line Tools, which include git. Choose Install in the window it opened.'; n=0; seen=; while :; do d=$(xcode-select -p 2>/dev/null) && [ -x "$d/usr/bin/git" ] && { echo 'Installed the Command Line Tools.'; exit 0; }; if pgrep -qf 'Install Command Line Developer Tools'; then seen=1; elif [ -n "$seen" ]; then echo 'The Command Line Tools window was closed before the install finished.'; exit 1; elif [ "$n" -ge 12 ]; then echo 'macOS did not open the Command Line Tools installer.'; exit 1; fi; n=$((n+1)); sleep 5; done"#;
+/// How long a program may take to answer `--version`. Slow is not broken: a Mac checks a new
+/// program the first time it runs, and that can take longer than this.
+const ANSWERS: Duration = Duration::from_secs(8);
 
-/// A vendor's own installer for one agent CLI on this OS.
+/// How long before the one more try a failed install gets.
+const AGAIN: Duration = Duration::from_secs(2);
+
+/// How one program is installed on this OS.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Installer {
     /// The name a person knows it by.
     pub who: &'static str,
-    /// The command, shown before it runs: piping a vendor script into a shell is reasonable, doing
-    /// it invisibly is not.
-    pub command: &'static str,
+    how: How,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum How {
+    /// The vendor's own command, shown before it runs: piping a vendor script into a shell is
+    /// reasonable, doing it invisibly is not.
+    Vendor(&'static str),
+    /// A pinned download of ours.
+    Owned(&'static owned::Owned),
+    /// A pinned npm package, put in our own folder with whichever npm is on PATH. npm checks it
+    /// against its registry's hash.
+    Npm(&'static str),
+    /// Apple's own tools, behind Apple's own window: only for something the person pressed.
+    Apple,
+}
+
+/// The runners that npm carries. Each needs Node first.
+const NPM: &[(&str, &str, &str)] = &[
+    ("pnpm", "pnpm", "pnpm@12.30.1"),
+    // Classic, which hands over to the version a newer project carries with it.
+    ("yarn", "Yarn", "yarn@1.22.22"),
+    ("bun", "Bun", "bun@1.5.0"),
+    ("wrangler", "Wrangler", "wrangler@4.176.2"),
+];
+
+/// Opens Apple's installer window and waits for the tools to land, or for the window to be
+/// closed: `xcode-select --install` itself returns at once. `DEVELOPER_DIR` is ours where the
+/// tools are missing, and would answer for them.
+const APPLE: &str = r#"unset DEVELOPER_DIR; xcode-select --install >/dev/null 2>&1; echo 'Choose Install in the window macOS opened. If you cannot see it, look behind this one.'; n=0; seen=; while :; do [ -x /Library/Developer/CommandLineTools/usr/bin/make ] && exit 0; if pgrep -qf 'Install Command Line Developer Tools'; then seen=1; elif [ -n "$seen" ]; then echo 'The window was closed before the install finished.'; exit 1; elif [ "$n" -ge 12 ]; then echo 'macOS did not open its installer.'; exit 1; fi; n=$((n+1)); sleep 5; done"#;
+
+/// The programs Keel downloads itself.
+const OWNED: &[(&str, &str, &owned::Owned)] = &[
+    // Git first: every lane is a git checkout, and Claude Code on Windows runs its commands in
+    // the Git Bash that ships with it.
+    ("git", "Git", &owned::GIT),
+    ("node", "Node.js", &owned::NODE),
+    ("gh", "GitHub CLI", &owned::GH),
+];
 
 /// Every agent Keel drives, and its installer on macOS/Linux and on Windows. macOS and Windows are
 /// at parity: an agent missing from either column fails `every_agent_installs_on_every_os`.
@@ -54,16 +91,6 @@ pub struct Installer {
 /// never hand a script over plain http.
 const TABLE: &[(&str, &str, &str, &str)] = &[
     // (program, who, unix, windows)
-    // Git first: every lane is a git checkout, and Claude Code on Windows runs its commands in the
-    // Git Bash that ships with it. On macOS `/usr/bin/git` is always there — a shim that puts up
-    // Apple's own "install the developer tools" dialog when used — so this row is the Windows one
-    // in practice: winget, whose installer shows the system's admin prompt (never a silent sudo).
-    (
-        "git",
-        "Git",
-        MAC_GIT,
-        "winget install --id Git.Git -e --source winget --silent --accept-package-agreements --accept-source-agreements",
-    ),
     (
         "claude",
         "Claude Code",
@@ -85,17 +112,18 @@ const TABLE: &[(&str, &str, &str, &str)] = &[
         // %LOCALAPPDATA%\agy\bin
         "irm https://antigravity.google/cli/install.ps1 | iex",
     ),
-    // OpenCode 1. Its vendor ships a shell script and no PowerShell one, so the Windows column is
-    // that script's own steps in PowerShell: the newest 1.x version from the `opencode-ai` npm
-    // record, its release zip from GitHub, unpacked into the folder the script uses. Neither
-    // column checks a signature, because the vendor publishes none.
-    // ponytail: the Windows column is read from the vendor's script and not run on Windows yet.
+    // OpenCode 2. Its vendor ships a shell script and no PowerShell one, so the Windows column is
+    // that script's own steps in PowerShell: the newest GitHub release, unpacked into the folder
+    // the script uses, once it matches the SHA-256 GitHub records for it. The baseline build is
+    // the vendor's for a processor without AVX2 and runs on every other; npm is not asked, because
+    // its newest is still OpenCode 1. The vendor publishes no signature for either column.
+    // shortcut: the Windows column has not run on Windows, check it there before a release.
     (
         "opencode",
         "OpenCode",
         "curl --proto =https --tlsv1.2 -fsSL https://opencode.ai/install | bash",
         // %USERPROFILE%\.opencode\bin
-        r#"$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; $v=(Invoke-RestMethod 'https://registry.npmjs.org/opencode-ai/latest').version; if ($v -notmatch '^1\.\d+\.\d+$') { throw 'Could not read the OpenCode version.' }; $w=Join-Path $env:TEMP ([guid]::NewGuid()); New-Item -ItemType Directory $w | Out-Null; $z=Join-Path $w 'opencode.zip'; Write-Output "Downloading OpenCode $v"; Invoke-WebRequest "https://github.com/anomalyco/opencode/releases/download/v$v/opencode-windows-x64.zip" -OutFile $z -UseBasicParsing; Expand-Archive $z -DestinationPath $w; $b=Join-Path $env:USERPROFILE '.opencode\bin'; New-Item -ItemType Directory -Force $b | Out-Null; Copy-Item (Join-Path $w 'opencode.exe') $b -Force; Remove-Item -Recurse $w; Write-Output 'Installed OpenCode.'"#,
+        r#"$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; $r=Invoke-RestMethod 'https://api.github.com/repos/anomalyco/opencode/releases/latest' -UseBasicParsing; $v=$r.tag_name; if ($v -notmatch '^v2\.\d+\.\d+$') { throw "Oya Factory does not support OpenCode $v yet." }; $a=$r.assets | Where-Object { $_.name -eq 'opencode-windows-x64-baseline.zip' }; if ($a.digest -notmatch '^sha256:[0-9a-f]{64}$') { throw 'The OpenCode release has no checksum.' }; $w=Join-Path $env:TEMP ([guid]::NewGuid()); New-Item -ItemType Directory $w | Out-Null; $z=Join-Path $w 'opencode.zip'; Write-Output "Downloading OpenCode $v"; Invoke-WebRequest "https://github.com/anomalyco/opencode/releases/download/$v/opencode-windows-x64-baseline.zip" -OutFile $z -UseBasicParsing; if ('sha256:' + (Get-FileHash $z -Algorithm SHA256).Hash.ToLower() -ne $a.digest) { Remove-Item -Recurse $w; throw 'The download did not match its checksum.' }; Expand-Archive $z -DestinationPath $w; $b=Join-Path $env:USERPROFILE '.opencode\bin'; New-Item -ItemType Directory -Force $b | Out-Null; Copy-Item (Join-Path $w 'opencode.exe') $b -Force; Remove-Item -Recurse $w; Write-Output 'Installed OpenCode.'"#,
     ),
     // Oya Browser, offered on the browser card when a lane would browse in it and it isn't here.
     // Not a program on PATH: `present` asks Keel's own detection. The current release is read from
@@ -124,13 +152,22 @@ fn installer(program: &str, oya_offered: bool) -> Option<Installer> {
     if program == "oya" && !oya_offered {
         return None;
     }
-    let (_, who, unix, windows) = TABLE.iter().find(|(p, ..)| *p == program)?;
-    // `xcode-select` is macOS's: on Linux git comes from the distribution, which Keel leaves alone.
-    if program == "git" && cfg!(all(unix, not(target_os = "macos"))) {
-        return None;
+    if let Some((_, who, owned)) = OWNED.iter().find(|(p, ..)| *p == program) {
+        let how = How::Owned(owned);
+        return owned.offered().then_some(Installer { who, how });
     }
-    let command = if cfg!(windows) { windows } else { unix };
-    Some(Installer { who, command })
+    if let Some((_, who, package)) = NPM.iter().find(|(p, ..)| *p == program) {
+        let how = How::Npm(package);
+        return Some(Installer { who, how });
+    }
+    if program == "make" {
+        let who = "Apple's developer tools";
+        let how = How::Apple;
+        return cfg!(target_os = "macos").then_some(Installer { who, how });
+    }
+    let (_, who, unix, windows) = TABLE.iter().find(|(p, ..)| *p == program)?;
+    let how = How::Vendor(if cfg!(windows) { windows } else { unix });
+    Some(Installer { who, how })
 }
 
 /// What a lane running `program` needs on the machine, in the order to install it.
@@ -138,43 +175,72 @@ pub fn needed(program: &str) -> [&str; 2] {
     ["git", program]
 }
 
-/// Whether `program` is installed: on `PATH`, or — for Oya Browser, an app — found by detection.
-fn present(program: &str) -> bool {
-    match program {
-        "oya" => crate::browser::oya_installed(),
-        // `/usr/bin/git` is always on a Mac's PATH — Apple's stub, which fails every command until
-        // the Command Line Tools are installed — so on PATH is not installed. Asked of
-        // `xcode-select`, which answers in milliseconds and never opens a dialog.
-        "git" if cfg!(target_os = "macos") => mac_git_installed(),
-        _ => crate::permissions::find_on_path(program).is_some(),
+/// Whether `program` is here and starts. On PATH is not enough: Apple's `git` is a stub without
+/// the developer tools, and an agent installed with npm stops starting when its Node is removed.
+fn works(program: &str) -> bool {
+    if program == "oya" {
+        return crate::browser::oya_installed();
     }
+    crate::permissions::usable_on_path(program)
+        && (for_program(program).is_none()
+            || crate::permissions::find_on_path(program).is_some_and(|path| starts(&path)))
 }
 
-/// Whether the developer tools git runs from are really there, not only Apple's stub.
-fn mac_git_installed() -> bool {
-    std::process::Command::new("/usr/bin/xcode-select")
-        .arg("-p")
+/// Whether the program at `path` runs: `false` only when it failed to twice in a row. Remembered
+/// for as long as the file is the same one, so a turn costs a look at the file and no process.
+fn starts(path: &Path) -> bool {
+    type Seen = (PathBuf, u64, Option<SystemTime>);
+    static SEEN: Mutex<BTreeSet<Seen>> = Mutex::new(BTreeSet::new());
+    let Ok(file) = std::fs::metadata(path) else {
+        return false;
+    };
+    let key = (path.to_path_buf(), file.len(), file.modified().ok());
+    if SEEN.locked().contains(&key) {
+        return true;
+    }
+    let works = answers(path) || answers(path);
+    if works {
+        SEEN.locked().insert(key);
+    }
+    works
+}
+
+/// Ask one program its version. Still running at the end of the wait counts as an answer.
+fn answers(path: &Path) -> bool {
+    let child = Command::new(path)
+        .arg("--version")
+        .current_dir(std::env::temp_dir())
         .stdin(Stdio::null())
+        .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .output()
-        .ok()
-        .filter(|out| out.status.success())
-        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
-        .is_some_and(|dir| std::path::Path::new(&dir).join("usr/bin/git").exists())
+        .lead_group()
+        .spawn();
+    let Ok(mut child) = child else {
+        return false;
+    };
+    let _tracked = crate::runtime::Tracked::new(child.id());
+    let deadline = Instant::now() + ANSWERS;
+    while Instant::now() < deadline {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) => std::thread::sleep(POLL / 10),
+            Err(_) => return false,
+        }
+    }
+    crate::signals::end_tree(child.id());
+    let _ = child.wait();
+    true
 }
 
-/// The installer to run when `program` is not installed; `None` when it is or Keel knows none.
+/// The installer to run when `program` is missing or does not start; `None` when it works or Keel
+/// knows none. Blocking: the first look at a program starts it.
 pub fn missing(program: &str) -> Option<Installer> {
-    (!present(program)).then(|| for_program(program)).flatten()
+    let installer = for_program(program)?;
+    (!works(program)).then_some(installer)
 }
-
-/// One install at a time. Two lanes opening on a fresh machine would otherwise run one installer
-/// twice into the same `~/.local/bin`; the second waits here and then finds the program present.
-/// ponytail: one global lock, not per agent — installs are rare and short next to a turn.
-static ONE: Mutex<()> = Mutex::new(());
 
 /// Install `program`, each output line handed to `line` as it comes. Blocking: call it from a PTY
-/// thread or through `serve::blocking`. `Err` says which installer failed and why, in words.
+/// thread or through `serve::blocking`. `Err` says why, in words.
 ///
 /// `stopped` is asked every poll: Stop, a closed window or a closed tab ends the installer's whole
 /// tree within a fifth of a second, rather than leaving a lane busy, or a thread held, for the
@@ -186,99 +252,215 @@ pub fn run(
 ) -> Result<(), String> {
     let Some(installer) = for_program(program) else {
         return Err(format!(
-            "Keel has no installer for `{program}` on this system"
+            "Oya Factory has no installer for `{program}` on this system"
         ));
     };
-    let _one = loop {
-        // Waiting behind another lane's install answers to Stop as the install itself does.
-        match ONE.try_lock() {
-            Ok(guard) => break guard,
-            Err(std::sync::TryLockError::Poisoned(_)) => break ONE.locked(),
-            Err(std::sync::TryLockError::WouldBlock) if stopped() => return Err(STOPPED.into()),
-            Err(std::sync::TryLockError::WouldBlock) => std::thread::sleep(POLL),
-        }
-    };
-    if present(program) {
+    // npm is Node's, so what npm carries brings Node with it.
+    if matches!(installer.how, How::Npm(_)) && missing("node").is_some() {
+        run(
+            "node",
+            &mut line as &mut dyn FnMut(&str),
+            &stopped as &dyn Fn() -> bool,
+        )?;
+    }
+    let _one = one_at_a_time(program, &stopped)?;
+    if works(program) {
         return Ok(());
     }
-    // The command when it is a line a person can read; a long script is named instead.
-    if installer.command.len() <= SHOWN {
-        line(&format!("$ {}", installer.command));
-    } else {
-        line(&format!("Running the {} installer…", installer.who));
+    let mut run = Run {
+        who: installer.who,
+        line: &mut line,
+        stopped: &stopped,
+        ceiling: match installer.how {
+            How::Apple => APPLE_CEILING,
+            _ => CEILING,
+        },
+    };
+    if let Err(why) = attempt(installer.how, &mut run) {
+        if why == STOPPED || why == owned::MISMATCH || installer.how == How::Apple {
+            return Err(why);
+        }
+        (run.line)(&format!("{why}. Trying once more."));
+        let again = Instant::now() + AGAIN;
+        while Instant::now() < again && !stopped() {
+            std::thread::sleep(POLL);
+        }
+        attempt(installer.how, &mut run)?;
     }
-    execute(installer, &mut line, &stopped)?;
-    if !present(program) {
-        return Err(format!(
-            "the {} installer finished, but `{program}` still isn't where Keel looks for it",
+    if works(program) {
+        return Ok(());
+    }
+    Err(match crate::permissions::find_on_path(program) {
+        Some(path) => format!(
+            "the copy at {} doesn't start. Remove it, then try again",
+            path.display()
+        ),
+        None => format!(
+            "the {} installer finished, but `{program}` still isn't where Oya Factory looks for it",
             installer.who
-        ));
-    }
-    Ok(())
+        ),
+    })
 }
 
-/// Run one installer to its end, its ceiling, or `stopped`.
-fn execute(
-    installer: Installer,
-    line: &mut impl FnMut(&str),
-    stopped: &impl Fn() -> bool,
-) -> Result<(), String> {
-    let mut child = shell(installer.command)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        // Codex's script asks "[y/N]" — from /dev/tty when the daemon has one, which would wait
-        // forever on a terminal nobody is looking at — unless told nobody is there to answer.
-        .env("CODEX_NON_INTERACTIVE", "1")
-        .lead_group()
-        .spawn()
-        .map_err(|e| format!("couldn't start the {} installer: {e}", installer.who))?;
-    let pid = child.id();
-    let (tx, rx) = std::sync::mpsc::channel::<String>();
-    let stdout = child.stdout.take().expect("piped");
-    // Drained on a thread so a chatty installer never fills the pipe and stalls mid-write.
+/// How long a request waits for Git, inside the window's own 90 seconds.
+const REQUEST_WAIT: Duration = Duration::from_secs(75);
+
+/// Git, for a request that cannot do without it. The install goes on when the wait runs out, and
+/// the next request joins it.
+pub fn git_for_a_request() -> Result<(), String> {
+    if missing("git").is_none() {
+        return Ok(());
+    }
+    let (done, wait) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let mut reader = BufReader::new(stdout);
-        let mut buf = Vec::new();
-        while reader.read_until(b'\n', &mut buf).is_ok_and(|n| n > 0) {
-            let _ = tx.send(String::from_utf8_lossy(&buf).trim_end().to_string());
-            buf.clear();
-        }
+        let _ = done.send(run("git", |_| {}, || false));
     });
-    let ceiling = if installer.who == "Git" {
-        GIT_CEILING
-    } else {
-        CEILING
-    };
-    let deadline = Instant::now() + ceiling;
+    match wait.recv_timeout(REQUEST_WAIT) {
+        Ok(result) => result.map_err(|why| format!("Couldn't install Git: {why}.")),
+        Err(_) => Err("Git is still being installed. Send your message again in a minute.".into()),
+    }
+}
+
+/// Hold `program`'s install lock. Two lanes opening on a fresh machine would otherwise run one
+/// installer twice into the same folder; the second waits here and then finds the program there.
+/// A file, because every open project is a daemon of its own; the system lets go of it in a crash.
+fn one_at_a_time(program: &str, stopped: &impl Fn() -> bool) -> Result<std::fs::File, String> {
+    let lock = crate::permissions::private_lock(&format!("install-{program}.lock"))?;
     loop {
-        if stopped() {
-            crate::signals::end_tree(pid);
-            let _ = child.wait();
-            return Err(STOPPED.into());
+        match lock.try_lock() {
+            Ok(()) => return Ok(lock),
+            Err(_) if stopped() => return Err(STOPPED.into()),
+            Err(std::fs::TryLockError::WouldBlock) => std::thread::sleep(POLL),
+            Err(std::fs::TryLockError::Error(e)) => return Err(e.to_string()),
         }
-        match rx.recv_timeout(POLL) {
-            Ok(text) => line(&text),
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
-            Err(_) if Instant::now() < deadline => {}
-            Err(_) => {
+    }
+}
+
+/// Run one installer once.
+fn attempt(how: How, run: &mut Run) -> Result<(), String> {
+    match how {
+        How::Owned(owned) => owned::install(owned, run),
+        How::Npm(package) => run.command(owned::npm(package)?),
+        How::Apple => run.command(shell(APPLE)),
+        How::Vendor(command) => {
+            // The command when it is a line a person can read; a long script is named instead.
+            (run.line)(&if command.len() <= SHOWN {
+                format!("$ {command}")
+            } else {
+                format!("Running the {} installer…", run.who)
+            });
+            run.command(shell(command))
+        }
+    }
+}
+
+/// One install under way: whose it is, where its output goes and how it hears Stop.
+struct Run<'a> {
+    who: &'static str,
+    line: &'a mut dyn FnMut(&str),
+    stopped: &'a dyn Fn() -> bool,
+    ceiling: Duration,
+}
+
+/// Install a project's own packages, with the command `prepare::packages` chose. The caller has
+/// asked about trust: an install script is the project's code.
+pub fn packages(
+    wanted: &crate::prepare::Packages,
+    mut line: impl FnMut(&str),
+    stopped: impl Fn() -> bool,
+) -> Result<(), String> {
+    // Up while it runs, so an install that was stopped half way is not taken for a finished one:
+    // the package managers make `node_modules` before they fill it.
+    let unfinished = crate::prepare::unfinished(&wanted.dir)?;
+    std::fs::write(&unfinished, []).map_err(|e| e.to_string())?;
+    let mut command = Command::new(crate::path::posix_shell());
+    command
+        .arg("-c")
+        .arg(format!("{} 2>&1", wanted.command))
+        .current_dir(&wanted.dir);
+    Run {
+        who: "project's package",
+        line: &mut line,
+        stopped: &stopped,
+        ceiling: CEILING,
+    }
+    .command(command)?;
+    std::fs::remove_file(unfinished).map_err(|e| e.to_string())
+}
+
+/// Node and the GitHub CLI, fetched quietly once somebody has a lane: an agent's `npm` and `gh`
+/// should work the first time it uses them. Never opens a window, and a failure is left for the
+/// feature that needs the tool, which tries again and says why.
+pub fn in_the_background() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        std::thread::spawn(|| {
+            for tool in ["node", "gh"] {
+                if missing(tool).is_some() {
+                    let _ = run(tool, |_| {}, || false);
+                }
+            }
+        });
+    });
+}
+
+impl Run<'_> {
+    /// Run one command to its end, its ceiling, or `stopped`.
+    fn command(&mut self, mut command: Command) -> Result<(), String> {
+        let who = self.who;
+        let mut child = command
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            // Codex's script asks "[y/N]" — from /dev/tty when the daemon has one, which would
+            // wait forever on a terminal nobody is looking at — unless told nobody is there.
+            .env("CODEX_NON_INTERACTIVE", "1")
+            .lead_group()
+            .spawn()
+            .map_err(|e| format!("couldn't start the {who} installer: {e}"))?;
+        let pid = child.id();
+        // Quitting the app ends the installer with it.
+        let _tracked = crate::runtime::Tracked::new(pid);
+        let (tx, rx) = std::sync::mpsc::channel::<String>();
+        let stdout = child.stdout.take().expect("piped");
+        // Drained on a thread so a chatty installer never fills the pipe and stalls mid-write.
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            let mut buf = Vec::new();
+            while reader.read_until(b'\n', &mut buf).is_ok_and(|n| n > 0) {
+                let _ = tx.send(String::from_utf8_lossy(&buf).trim_end().to_string());
+                buf.clear();
+            }
+        });
+        let deadline = Instant::now() + self.ceiling;
+        loop {
+            if (self.stopped)() {
                 crate::signals::end_tree(pid);
                 let _ = child.wait();
-                return Err(format!(
-                    "the {} installer was still running after {} minutes, so Keel stopped it",
-                    installer.who,
-                    ceiling.as_secs() / 60
-                ));
+                return Err(STOPPED.into());
+            }
+            match rx.recv_timeout(POLL) {
+                Ok(text) => (self.line)(&text),
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(_) if Instant::now() < deadline => {}
+                Err(_) => {
+                    crate::signals::end_tree(pid);
+                    let _ = child.wait();
+                    return Err(format!(
+                        "the {who} installer was still running after {} minutes, so Oya Factory stopped it",
+                        self.ceiling.as_secs() / 60
+                    ));
+                }
             }
         }
+        let status = child
+            .wait()
+            .map_err(|e| format!("the {who} installer: {e}"))?;
+        if !status.success() {
+            return Err(failed(who, status.code()));
+        }
+        Ok(())
     }
-    let status = child
-        .wait()
-        .map_err(|e| format!("the {} installer: {e}", installer.who))?;
-    if !status.success() {
-        return Err(failed(installer.who, status.code()));
-    }
-    Ok(())
 }
 
 /// What `run` returns when its caller went away: not a failure anyone needs telling about.
@@ -291,6 +473,12 @@ fn failed(who: &str, code: Option<i32>) -> String {
         Some(6 | 7) => format!(
             "the {who} installer couldn't reach the internet — check the connection and try again"
         ),
+        Some(23) => {
+            format!("the {who} installer couldn't save its files — check for free disk space")
+        }
+        Some(28) => {
+            format!("the {who} download stopped moving — check the connection and try again")
+        }
         Some(code) => format!("the {who} installer exited with code {code}"),
         None => format!("the {who} installer was stopped before it finished"),
     }
@@ -325,17 +513,15 @@ mod tests {
     #[test]
     fn every_agent_installs_on_every_os() {
         let programs: Vec<_> = TABLE.iter().map(|(p, ..)| *p).collect();
-        assert_eq!(
-            programs,
-            ["git", "claude", "codex", "agy", "opencode", "oya"]
-        );
+        assert_eq!(programs, ["claude", "codex", "agy", "opencode", "oya"]);
         // OpenCode has no PowerShell installer of its vendor's; Keel's follows the shell one.
-        let (_, _, unix, windows) = TABLE[4];
+        let (_, _, unix, windows) = TABLE[3];
         assert!(unix.starts_with("curl --proto =https") && unix.contains("opencode.ai/install"));
         assert!(windows.contains(
-            "https://github.com/anomalyco/opencode/releases/download/v$v/opencode-windows-x64.zip"
+            "https://github.com/anomalyco/opencode/releases/download/$v/opencode-windows-x64-baseline.zip"
         ));
-        for (program, _, unix, windows) in &TABLE[1..4] {
+        assert!(windows.contains("^v2\\.") && windows.contains("did not match its checksum"));
+        for (program, _, unix, windows) in &TABLE[..3] {
             assert!(unix.starts_with("curl --proto =https"), "{program}: {unix}");
             assert!(windows.starts_with("irm https://"), "{program}: {windows}");
         }
@@ -344,9 +530,8 @@ mod tests {
             None,
             "no installer guessed for a program Keel doesn't drive"
         );
-        assert!(TABLE[0].3.starts_with("winget install --id Git.Git"));
         // Oya: both OSes read the vendor's feed and refuse a download whose checksum differs.
-        for script in [TABLE[5].2, TABLE[5].3] {
+        for script in [TABLE[4].2, TABLE[4].3] {
             assert!(
                 script.contains("https://oyabrowser.com/downloads"),
                 "{script}"
@@ -354,9 +539,6 @@ mod tests {
             assert!(script.contains("did not match its checksum"), "{script}");
         }
         assert_eq!(needed("codex"), ["git", "codex"], "git before the agent");
-        // macOS's git waits for Apple's install to land, and gives up when its window is closed.
-        assert!(TABLE[0].2.starts_with("xcode-select --install"));
-        assert!(TABLE[0].2.contains("usr/bin/git") && TABLE[0].2.contains("exit 1"));
     }
 
     #[test]
@@ -369,23 +551,33 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_installer_for_this_os_is_the_vendors_own() {
-        assert!(
-            for_program("claude")
-                .unwrap()
-                .command
-                .contains("https://claude.ai/install.sh")
-        );
-        assert!(
-            for_program("agy")
-                .unwrap()
-                .command
-                .contains("antigravity.google/cli/install.sh")
-        );
+        for (program, script) in [
+            ("claude", "https://claude.ai/install.sh"),
+            ("agy", "antigravity.google/cli/install.sh"),
+        ] {
+            let How::Vendor(command) = for_program(program).unwrap().how else {
+                panic!("{program} is its vendor's to install");
+            };
+            assert!(command.contains(script), "{command}");
+        }
         assert_eq!(
             missing("sh"),
             None,
             "something on PATH is not installed again"
         );
+    }
+
+    /// Every agent's real installer, on a computer that has none of them. CI only, on macOS and
+    /// Windows: it writes into the home folder of whoever runs it.
+    #[test]
+    #[ignore = "installs four programs into this user's home"]
+    fn every_agents_installer_really_installs_it() {
+        crate::path::adopt_shell_path();
+        for program in ["claude", "codex", "agy", "opencode"] {
+            run(program, |line| println!("{line}"), || false)
+                .unwrap_or_else(|why| panic!("{program}: {why}"));
+            assert!(works(program), "{program}");
+        }
     }
 
     #[test]
@@ -402,21 +594,19 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_stopped_install_ends_now() {
-        let fake = Installer {
-            who: "Fake",
-            command: "echo starting; sleep 30",
-        };
         let started = Instant::now();
         let (seen, asked) = (std::cell::RefCell::new(Vec::new()), std::cell::Cell::new(0));
         let stopped = || {
             asked.set(asked.get() + 1);
             asked.get() > 3
         };
-        let result = execute(
-            fake,
-            &mut |l: &str| seen.borrow_mut().push(l.to_string()),
-            &stopped,
-        );
+        let result = Run {
+            who: "Fake",
+            line: &mut |l: &str| seen.borrow_mut().push(l.to_string()),
+            stopped: &stopped,
+            ceiling: CEILING,
+        }
+        .command(shell("echo starting; sleep 30"));
         assert_eq!(result, Err(STOPPED.into()));
         assert!(
             started.elapsed() < Duration::from_secs(5),
@@ -429,12 +619,45 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_failing_installer_says_so() {
-        let fake = Installer {
+        let result = Run {
             who: "Fake",
-            command: "echo nope; exit 3",
-        };
-        let result = execute(fake, &mut |_: &str| {}, &|| false);
+            line: &mut |_: &str| {},
+            stopped: &|| false,
+            ceiling: CEILING,
+        }
+        .command(shell("echo nope; exit 3"));
         assert_eq!(result, Err("the Fake installer exited with code 3".into()));
+    }
+
+    /// A copy that fails is broken and one that is only slow is not, and a repaired one is seen.
+    #[cfg(unix)]
+    #[test]
+    fn a_failing_copy_is_broken_and_a_repaired_one_is_not() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let tool = dir.path().join("tool");
+        let write = |body: &str| {
+            std::fs::write(&tool, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        assert!(!starts(&tool), "not there");
+        write("exit 126");
+        assert!(!starts(&tool));
+        // Fails the first time only: one bad moment is not a broken program.
+        write("[ -e \"$0.ran\" ] || { touch \"$0.ran\"; exit 1; }");
+        assert!(starts(&tool));
+    }
+
+    /// Two daemons on a fresh machine: the second waits its turn, and Stop ends the wait.
+    #[test]
+    fn a_second_install_of_one_program_waits_and_can_be_stopped() {
+        let held = one_at_a_time("fake", &|| false).unwrap();
+        let asked = std::cell::Cell::new(0);
+        let stopped = || asked.replace(asked.get() + 1) > 1;
+        assert_eq!(one_at_a_time("fake", &stopped).unwrap_err(), STOPPED);
+        assert!(one_at_a_time("another", &|| false).is_ok());
+        drop(held);
+        assert!(one_at_a_time("fake", &|| false).is_ok());
     }
 
     /// The shell folds stderr in and a failing pipeline fails: what `run` relies on to say why.

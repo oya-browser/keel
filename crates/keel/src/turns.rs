@@ -1096,9 +1096,35 @@ pub async fn finish(
             .await;
         }
         let mut problems = Vec::new();
+        // What is being installed first, then the command again. In order, and all of them
+        // written before the verdict: one landing after it would read as running for good.
+        let mut said: Option<tokio::task::JoinHandle<()>> = None;
         let verdict = crate::verify::run_all(
             &checkout,
             |event| {
+                let command = match &event {
+                    crate::verify::GateEvent::Installing(what) => Some(what.clone()),
+                    crate::verify::GateEvent::Start(_) if said.is_some() => Some(announced.clone()),
+                    _ => None,
+                };
+                if let Some(command) = command {
+                    let (before, next) = (
+                        said.take(),
+                        emit_now(Fact::Gate {
+                            status: "running".into(),
+                            command: Some(command),
+                            ms: None,
+                            problems: Vec::new(),
+                            evidence: evidence.clone().map(Box::new),
+                        }),
+                    );
+                    said = Some(tokio::spawn(async move {
+                        if let Some(before) = before {
+                            let _ = before.await;
+                        }
+                        next.await;
+                    }));
+                }
                 if let crate::verify::GateEvent::Problem(p) = event
                     && problems.len() < MAX_PROBLEMS
                 {
@@ -1108,6 +1134,9 @@ pub async fn finish(
             || !still_ours() || !window_open(),
         )
         .await;
+        if let Some(said) = said {
+            let _ = said.await;
+        }
         // The ceiling's reason rides on the verdict's command; the announced one would drop it, and
         // a check ended for running too long then read like one the person stopped.
         let command = match verdict.command.find(" (stopped: ") {

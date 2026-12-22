@@ -29,16 +29,17 @@ export function TrustDialogView({ request, name, confirm, retry, close }: {
     else if (request.error) cancel.current?.focus();
   }, [busy, request.error]);
   const dismiss = () => { if (!busy) close(); };
-  return <Dialog title="Trust this project?" onClose={dismiss}>
+  return <Dialog title="Trust this folder and everything inside it?" onClose={dismiss}>
     <div className="trust-dialog-content" aria-busy={busy}>
       <div className="trust-project-identity"><strong>{name ?? request.project.split(/[\\/]/).filter(Boolean).pop()}</strong><code>{request.project}</code></div>
       <ul className="trust-disclosure">
+        <li>This covers every project inside this folder, including ones you add or clone later. <strong>A repository cloned here, even a stranger’s, can run commands without asking.</strong></li>
         <li>Agents can make permitted file edits, run commands and use MCP tools without asking—including installs, deletes, network calls and Oya Factory Browser actions.</li>
         <li>Oya Factory can install and update its agent team, skills and suggested plugins from Anthropic’s official marketplace here, as its own commits.</li>
         <li>OpenCode lanes load this project’s opencode.json and .opencode/ plugins, which can run code on this machine.</li>
         <li>Explicit deny rules still apply. Questions and plan decisions still need your answer.</li>
       </ul>
-      <p>Trust applies only to this project and lasts until you choose <strong>Stop trusting</strong> in Settings → Project trust.</p>
+      <p>Trust lasts until you choose <strong>Stop trusting</strong> in Settings → Project trust. You can stop it for one folder inside.</p>
       <TrustLimitations />
       {request.phase === "connecting" && <p role="status">Connecting…</p>}
       {busy && <p ref={pending} tabIndex={0} role="status">Saving project trust…</p>}
@@ -46,7 +47,7 @@ export function TrustDialogView({ request, name, confirm, retry, close }: {
     </div>
     <div className="actions">
       <button ref={cancel} disabled={busy} onClick={dismiss}>Keep asking</button>
-      {request.phase === "failed" ? <button onClick={retry}>Try again</button> : <button className="primary" disabled={request.phase !== "ready"} onClick={confirm}>{busy ? "Trusting…" : "Trust this project"}</button>}
+      {request.phase === "failed" ? <button onClick={retry}>Try again</button> : <button className="primary" disabled={request.phase !== "ready"} onClick={confirm}>{busy ? "Trusting…" : "Trust folder"}</button>}
     </div>
   </Dialog>;
 }

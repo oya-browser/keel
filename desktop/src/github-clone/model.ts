@@ -1,4 +1,5 @@
 // The picker and the URL form share the same narrow checkout contract.
+import { MissingGit } from "../tools";
 import { HttpError } from "../api";
 import { MAX_OWNER, MAX_REPOSITORY } from "./constants";
 
@@ -37,11 +38,12 @@ const problems = {
   offline: "Couldn’t reach GitHub. Check your connection and try again.",
   partial: "Cloning stopped. Check the files in the destination or change location before trying again.",
   failed: "Couldn’t clone this repository. Check the URL and try again.",
-  "missing-git": "Install Git to clone this repository.",
+  "missing-git": "Couldn’t install Git. Check your connection and try again.",
 } as const;
 
 /** Unknown replies may contain paths or credentials. Never render them as a diagnostic. */
 export function cloneProblem(error: unknown): keyof typeof problems {
+  if (error instanceof MissingGit) return "missing-git";
   return error instanceof HttpError && Object.hasOwn(problems, error.message)
     ? error.message as keyof typeof problems : "failed";
 }

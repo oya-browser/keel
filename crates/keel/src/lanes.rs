@@ -181,6 +181,10 @@ pub async fn publish(Json(mut lanes): Json<Vec<Lane>>) -> Json<serde_json::Value
             .take()
             .map(|name| name.chars().take(NAME).collect());
     }
+    // Somebody has had a conversation here, so the first run is over.
+    if !cfg!(test) && lanes.iter().any(|lane| lane.known) {
+        crate::install::in_the_background();
+    }
     *published().locked() = lanes;
     Json(serde_json::json!({ "ok": true }))
 }

@@ -43,15 +43,15 @@ export function Preview({ lane }: { lane: string }) {
   const [jobUrl, jobCommand] = fromJob?.split("\n") ?? [];
   if (!dev.running && jobUrl) return <Running lane={lane} url={jobUrl} label={`started by the agent: ${jobCommand}`} />;
   if (!dev.running) return <NotRunning lane={lane} dev={dev} plain={plain} start={() => toggle(lane, true)} />;
-  return <Running lane={lane} url={dev.url ?? undefined} log={dev.log} plain={plain} stop={() => toggle(lane, false)} />;
+  return <Running lane={lane} url={dev.url ?? undefined} doing={dev.doing ?? undefined} log={dev.log} plain={plain} stop={() => toggle(lane, false)} />;
 }
 
-function Running({ lane, url, label, log, stop, plain = false }: { lane: string; url?: string; label?: string; log?: string[]; stop?: () => void; plain?: boolean }) {
+function Running({ lane, url, doing, label, log, stop, plain = false }: { lane: string; url?: string; doing?: string; label?: string; log?: string[]; stop?: () => void; plain?: boolean }) {
   const shown = url ? frameable(url) : null;
   return (
     <div className="preview">
       <div className="panel-head small">
-        <span className="change-path" title={label}>{url ?? (plain ? "Starting your app…" : "Starting…")}</span>
+        <span className="change-path" title={label}>{url ?? doing ?? (plain ? "Starting your app…" : "Starting…")}</span>
         {shown && <PickButton lane={lane} />}
         {url && (
           <button className="ghost" onClick={() => void openUrl(url)} title="Open in the browser" aria-label="Open in the browser">
@@ -71,7 +71,7 @@ function Running({ lane, url, label, log, stop, plain = false }: { lane: string;
           <button onClick={() => openUrl(url)}>{plain ? "Open in browser" : `Open ${url} in the browser`}</button>
         </div>
       ) : plain ? (
-        <div className="panel-empty"><p className="muted">Starting your app…</p>{!!log?.length && <details><summary className="small">Show what it’s printing</summary><pre className="code small">{log.slice(-30).join("\n")}</pre></details>}</div>
+        <div className="panel-empty"><p className="muted" role="status">{doing ?? "Starting your app…"}</p>{!!log?.length && <details><summary className="small">Show what it’s printing</summary><pre className="code small">{log.slice(-30).join("\n")}</pre></details>}</div>
       ) : (
         <pre className="code">{log?.slice(-30).join("\n") || "Waiting for it to say where it is listening…"}</pre>
       )}
@@ -94,7 +94,7 @@ function NotRunning({ lane, dev, start, plain = false }: { lane: string; dev: No
           <button className="primary" onClick={() => void askToRun(lane).then((ok) => setSaid(ok ? `Asked ${agent} — follow along in the chat.` : "Couldn’t send that. Try again in a moment."))}>
             {stopped ? `Ask ${agent} to fix it` : `Ask ${agent} to start it`}
           </button>
-          {dev.detected && <button onClick={start}>{stopped ? "Start again" : "Start your app"}</button>}
+          {dev.detected && <button onClick={start}>{dev.packages ? "Install packages and start" : stopped ? "Start again" : "Start your app"}</button>}
         </div>
         {dev.log.length > 0 && <details><summary className="small">Details</summary><pre className="code small preview-log">{dev.log.slice(-8).join("\n")}</pre></details>}
         {said && <p className="small faint">{said}</p>}
@@ -114,7 +114,7 @@ function NotRunning({ lane, dev, start, plain = false }: { lane: string; dev: No
         </button>
         {dev.detected && (
           <button onClick={start} title={`Oya Factory runs ${dev.detected} itself`}>
-            Start with <code>{dev.detected}</code>
+            {dev.packages ? "Install packages and start with" : "Start with"} <code>{dev.detected}</code>
           </button>
         )}
       </div>

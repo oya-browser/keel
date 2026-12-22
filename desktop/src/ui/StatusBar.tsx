@@ -1,11 +1,11 @@
 // The workspace footer shares reported usage and activity with the sidebar and Context panel.
 import { unsaved } from "../ship";
+import { useNewcomer } from "../newcomer";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { AGENT_NAME, projectTrust, useStore, type Agent, type Lane } from "../store";
 import { count } from "./Turn";
 import { Icon } from "./icons";
 import { label } from "../keys";
-import { SetupBadge } from "./SetupWarnings";
 import type { Tab } from "./Lane";
 import { activity } from "../activity";
 import { usageSummary } from "../session-usage";
@@ -49,8 +49,10 @@ function CurrentActivity({ now, elsewhere }: { now: ReturnType<typeof useNow>; e
 /** Whether this project's agent asks before acting, and the way to change it — in a chat lane's
  *  words, "runs without asking" rather than "trusted". */
 function TrustButton({ project, trusted, plain }: { project: string; trusted: boolean; plain: boolean }) {
+  const from = useStore((s) => s.trustFrom[project]);
+  if (useNewcomer() && !trusted) return null;
   return trusted ? (
-    <button className="sb-trusted" onClick={() => useStore.setState({ settings: true })} title="Permitted edits, commands, and MCP tools run without asking, including Oya Factory Browser actions. Oya Factory keeps its agent team and plugins current here. Click to change.">
+    <button className="sb-trusted" onClick={() => useStore.setState({ settings: true })} title={`${from ? `Trusted because ${from} is trusted. ` : ""}Permitted edits, commands, and MCP tools run without asking, including Oya Factory Browser actions. Oya Factory keeps its agent team and plugins current here. Click to change.`}>
       <Icon name="shield" size={14} /> {plain ? "Runs without asking" : "Trusted"}
     </button>
   ) : (
@@ -100,7 +102,6 @@ export function StatusBar({ openTab, panel, togglePanel, sidebar, toggleSidebar,
       {l && now.label && <CurrentActivity now={now} elsewhere={elsewhere} />}
       <span className="spacer" />
       {l && !plain && <SessionUsage lane={l} open={() => openTab("context")} />}
-      {l && <SetupBadge project={l.project} showTab={() => openTab("readiness")} />}
       {l && <TrustButton project={l.project} trusted={trusted} plain={plain} />}
       {project?.error ? (
         <button className="bad" onClick={() => l && useStore.getState().load(l.id)}>
