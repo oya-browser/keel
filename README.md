@@ -187,6 +187,8 @@ Never take your hands off the keyboard. Press `⌘K` to search actions, files, a
 2. **Connect Claude.** Already signed in? Oya Factory detects your setup instantly. Otherwise, **Install Claude Code** and **Log in** from Settings (`⌘,`), via Anthropic's official installer and browser flow.
 3. **Open any repository.** Readiness offers **Add the team**, then start a lane, inspect past sessions, or follow an active terminal agent.
 
+To open a public GitHub repository, choose **Clone from GitHub**, paste its HTTPS URL, check the destination and select **Clone and open**. You only need Git. If Git is missing, follow the setup instructions and select **Check again**. To browse your repositories, use **Sign in with GitHub CLI** if prompted. Private repositories require an account with access.
+
 <p align="center"><img src="docs/media/readiness.png" width="900" alt="Readiness on a new project: the agent team is incomplete, with an Add the team button, followed by findings the agent can fix."></p>
 
 Requires **macOS 13+**, **Windows** or **Linux** (x86_64, tested on Fedora 44 and Ubuntu 22.04), and an [account with Claude Code access](https://code.claude.com/docs/en/setup#authenticate).  

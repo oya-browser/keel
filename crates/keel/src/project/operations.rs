@@ -1,5 +1,5 @@
 //! Creation receipts retain outcomes so retrying a lost response cannot scaffold another project.
-use super::{Created, NewProject};
+use super::Created;
 use axum::http::StatusCode;
 use camino::Utf8Path;
 use serde::{Deserialize, Serialize};
@@ -24,10 +24,10 @@ fn receipts(parent: &Utf8Path) -> Option<camino::Utf8PathBuf> {
 }
 
 /// A receipt reserves an operation before filesystem writes and replays only a confirmed outcome.
-pub(super) fn run(
+pub(crate) fn run(
     root: &Utf8Path,
     id: &str,
-    request: &NewProject,
+    request: &impl Serialize,
     action: impl FnOnce() -> Result<Created, (StatusCode, String)>,
 ) -> Result<Created, (StatusCode, String)> {
     let bad = |e: String| (StatusCode::CONFLICT, e);
@@ -78,6 +78,7 @@ fn persist(path: &Utf8Path, receipt: &Receipt) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::project::NewProject;
     #[test]
     fn lost_creation_responses_replay_the_same_result_and_reject_changed_options() {
         let temp = tempfile::tempdir().unwrap();

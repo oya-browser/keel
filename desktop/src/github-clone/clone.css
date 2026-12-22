@@ -1,0 +1,21 @@
+/* Leave room for the repository path and setup steps in a narrow project window. */
+.github-clone { font-size: 14px; overflow-wrap: anywhere; }
+.github-clone .field { max-width: 100%; min-width: 0; gap: 8px; }
+.github-clone .field input, .github-clone input.field, .github-clone button.primary {
+  border: 1px solid var(--control-edge);
+}
+.github-clone .field input, .github-clone input.field { font-size: 14px; padding: 9px 10px; }
+.github-clone .clone-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.github-clone .clone-actions .field { flex: 1 1 240px; }
+.github-clone .banner-line { display: block; white-space: normal; }
+.github-clone .link { text-decoration: underline; text-underline-offset: 3px; }
+.github-clone .device-code { user-select: all; white-space: nowrap; font-size: 14px; }
+.github-clone .repos { margin-top: 8px; }
+.github-clone .repos .lane { min-height: 36px; width: 100%; }
+.github-clone .repos .lane-title { overflow-wrap: anywhere; white-space: normal; text-align: left; }
+.github-clone button:focus-visible, .github-clone input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (max-width: 760px) {
+  .github-clone .clone-actions { align-items: stretch; flex-direction: column; gap: 8px; }
+  .github-clone .clone-actions .field { flex: none; width: 100%; }
+  .github-clone button { white-space: normal; height: auto; }
+}

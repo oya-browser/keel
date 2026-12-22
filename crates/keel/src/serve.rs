@@ -1257,6 +1257,7 @@ async fn serve(state: AppState, port: u16) -> Result<()> {
             "/api/disconnect",
             axum::routing::post(crate::connect::disconnect),
         )
+        .route("/api/github/readiness", get(crate::connect::readiness))
         .route("/api/github/repos", get(crate::connect::repos))
         .route("/api/github/pr", get(crate::pr::create))
         .route("/api/prereview", get(crate::prereview::api_get))
@@ -1448,7 +1449,7 @@ pub(crate) async fn cors(
             );
             h.insert(
                 header::ACCESS_CONTROL_ALLOW_HEADERS,
-                HeaderValue::from_static("content-type, authorization"),
+                HeaderValue::from_static("content-type, authorization, idempotency-key"),
             );
             h.insert(
                 header::ACCESS_CONTROL_MAX_AGE,

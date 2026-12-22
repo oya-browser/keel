@@ -1,11 +1,14 @@
 //! GitHub: identity, repository listing, and cloning.
 
 use crate::credentials;
-use camino::Utf8Path;
+mod checkout;
+pub use checkout::{CloneError, Repository, clone};
 use serde::{Deserialize, Serialize};
 
 const API: &str = "https://api.github.com";
 const UA: &str = "keel";
+// Leave time for the bounded credential probe and all three pages inside a desktop request.
+const REQUEST_LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// The authenticated account.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -31,6 +34,7 @@ pub struct Repo {
 fn client() -> reqwest::Client {
     reqwest::Client::builder()
         .user_agent(UA)
+        .timeout(REQUEST_LIMIT)
         .build()
         .expect("building an HTTP client with no custom TLS config cannot fail")
 }
@@ -58,11 +62,28 @@ pub async fn verify(token: &str) -> Result<Account, String> {
         .map_err(|e| format!("unexpected response from GitHub: {e}"))
 }
 
+/// Only the recovery category crosses the picker boundary. Response bodies and authentication
+/// details never become error text on the desktop.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ListingError {
+    SignIn,
+    Denied,
+    Unavailable,
+}
+
+fn list_failure(status: reqwest::StatusCode) -> ListingError {
+    match status {
+        reqwest::StatusCode::UNAUTHORIZED => ListingError::SignIn,
+        reqwest::StatusCode::FORBIDDEN => ListingError::Denied,
+        _ => ListingError::Unavailable,
+    }
+}
+
 /// Repositories the user can push to, most recently updated first.
 ///
 /// Sorted by update time rather than name because the repository someone wants to open is
 /// overwhelmingly one they touched recently.
-pub async fn repos(token: &str) -> Result<Vec<Repo>, String> {
+pub async fn repos(token: &str) -> Result<Vec<Repo>, ListingError> {
     // `organization_member` was missing, so an account whose work is in organisations — which is
     // every work account — searched a list its own repositories were not in. It is part of the
     // endpoint's default and was lost by naming the other two.
@@ -85,13 +106,13 @@ pub async fn repos(token: &str) -> Result<Vec<Repo>, String> {
             ])
             .send()
             .await
-            .map_err(|e| format!("could not reach GitHub: {e}"))?;
+            .map_err(|_| ListingError::Unavailable)?;
 
         if !response.status().is_success() {
             // A page that fails after one that worked is a partial answer, not a failure: the
             // picker is more useful with the first hundred in it than with an error over it.
             if all.is_empty() {
-                return Err(format!("GitHub returned {}", response.status()));
+                return Err(list_failure(response.status()));
             }
             break;
         }
@@ -99,7 +120,7 @@ pub async fn repos(token: &str) -> Result<Vec<Repo>, String> {
         let batch = response
             .json::<Vec<Repo>>()
             .await
-            .map_err(|e| format!("unexpected response from GitHub: {e}"))?;
+            .map_err(|_| ListingError::Unavailable)?;
         let short = batch.len() < 100;
         all.extend(batch);
         if short {
@@ -107,92 +128,6 @@ pub async fn repos(token: &str) -> Result<Vec<Repo>, String> {
         }
     }
     Ok(all)
-}
-
-/// A credential helper that answers with the token Keel already holds, for this one `git` and
-/// nothing else.
-///
-/// The token travels in the environment, never on the command line — an argument list is world
-/// readable through `ps` — and never into `.git/config`, which an embedded `https://token@host`
-/// URL would leave on disk in the clone. The empty helper first resets the ones git would
-/// otherwise inherit, so ours is the one that answers.
-///
-/// Installed under `credential.https://github.com.helper`, which is git's own per-URL form: a
-/// helper installed as plain `credential.helper` answers for *every* host, and the URL reaching
-/// this function arrives over loopback, where any page in a browser can post one. A redirect or a
-/// crafted `clone_url` would then have git hand the person's GitHub token to whoever asked.
-/// `is_github_https` refuses the URL as well; this is the half that holds if a redirect gets past
-/// it.
-const CREDENTIAL_HELPER: &str = "!f() { test \"$1\" = get && printf 'username=x-access-token\\npassword=%s\\n' \"$KEEL_GITHUB_TOKEN\"; }; f";
-
-/// Whether this is a URL Keel will hand a GitHub token to.
-///
-/// `/api/github/clone` is reachable from any page in the browser — loopback is not a boundary —
-/// so the URL is somebody's input rather than the API's answer. A leading `-` is refused as well:
-/// `git clone` would read it as a flag rather than a URL.
-fn is_github_https(url: &str) -> bool {
-    !url.starts_with('-')
-        && (url.starts_with("https://github.com/") || url.starts_with("https://www.github.com/"))
-}
-
-/// Clone `url` into `parent/name`, returning the new path.
-///
-/// Shells out to `git` rather than linking a git library: the user's own git already has their
-/// SSH agent, proxy settings and hooks configured, and reimplementing that is how a tool ends up
-/// unable to clone from a private host.
-///
-/// What it does *not* inherit is the credentials. A private repository over HTTPS with no helper
-/// configured makes git ask for a username, and a `git` with no terminal under it fails with
-/// `could not read Username for 'https://github.com': Device not configured` — which is what a
-/// tester saw under a panel promising the clone used their `gh` credentials. It does now: the
-/// token Keel is already signed in with is handed to git for this one command.
-pub fn clone(url: &str, parent: &Utf8Path, name: &str) -> Result<camino::Utf8PathBuf, String> {
-    if !is_github_https(url) {
-        return Err(format!("{url} is not a GitHub HTTPS URL"));
-    }
-    let target = parent.join(name);
-    if target.exists() {
-        return Err(format!("{target} already exists"));
-    }
-
-    let mut command = std::process::Command::new("git");
-    command
-        .current_dir(parent)
-        // Never interactive. Without this a missing credential is a prompt, and a prompt in a
-        // process nobody can see is a request that waits for ever rather than an error anyone can
-        // read. `GIT_ASKPASS` covers the graphical prompt the same way.
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_ASKPASS", "")
-        .env("GCM_INTERACTIVE", "never");
-
-    if let Some(token) = credentials::github_token() {
-        command
-            .env("KEEL_GITHUB_TOKEN", token)
-            .args(["-c", "credential.helper="])
-            .args([
-                "-c",
-                &format!("credential.https://github.com.helper={CREDENTIAL_HELPER}"),
-            ]);
-    }
-
-    let out = command
-        .args(["clone", "--depth", "1", url, name])
-        .output()
-        .map_err(|e| format!("could not run git: {e}"))?;
-
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        // Name the cause rather than passing git's word for it along. "could not read Username"
-        // means Keel had no credential to give, and the fix for that is one screen away.
-        if credentials::github_token().is_none() && stderr.contains("could not read Username") {
-            return Err(format!(
-                "{name} is private, and Keel is not signed in to GitHub. \
-                 Connect it under Settings › Tools, then clone again."
-            ));
-        }
-        return Err(stderr);
-    }
-    Ok(target)
 }
 
 /// The currently connected account, if any.
@@ -204,19 +139,15 @@ pub async fn current() -> Option<Account> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use reqwest::StatusCode;
 
-    /// The token is only ever offered to GitHub. The URL arrives over loopback, which any page in
-    /// a browser can post to, so "it came from our own API" is not something this can assume.
     #[test]
-    fn a_clone_url_that_is_not_github_over_https_is_refused() {
-        assert!(is_github_https("https://github.com/oya-browser/keel.git"));
-        assert!(is_github_https("https://www.github.com/oya-browser/keel"));
-
-        assert!(!is_github_https("https://github.com.evil.example/x/y.git"));
-        assert!(!is_github_https("https://evil.example/x/y.git"));
-        assert!(!is_github_https("http://github.com/x/y.git"));
-        assert!(!is_github_https("git@github.com:x/y.git"));
-        assert!(!is_github_https("--upload-pack=touch /tmp/pwn"));
-        assert!(!is_github_https("file:///etc/passwd"));
+    fn account_picker_separates_rejected_credentials_from_missing_access_or_outages() {
+        assert_eq!(list_failure(StatusCode::UNAUTHORIZED), ListingError::SignIn);
+        assert_eq!(list_failure(StatusCode::FORBIDDEN), ListingError::Denied);
+        assert_eq!(
+            list_failure(StatusCode::BAD_GATEWAY),
+            ListingError::Unavailable
+        );
     }
 }

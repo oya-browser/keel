@@ -1,21 +1,13 @@
 // New projects start Empty with an optional name and the shared, visible workspace destination.
 import { UpdateButton } from "./UpdateButton";
-import { useEffect, useState } from "react";
-import { useProjectCreation, projectScratch, projectDestination, type Made } from "../project-creation";
+import { useEffect, useRef, useState } from "react";
+import { useProjectCreation, projectDestination, type Made } from "../project-creation";
 import { open } from "@tauri-apps/plugin-dialog";
-import { get, post } from "../api";
+import { post } from "../api";
+import { GitHubClone } from "../github-clone";
 import { useStore } from "../store";
 import { InterfaceSetting } from "./InterfaceSetting";
 import { Tabs } from "./kit";
-
-interface Repo {
-  full_name: string;
-  name: string;
-  private: boolean;
-  description?: string | null;
-  clone_url: string;
-  updated_at?: string | null;
-}
 
 const TEMPLATES = [
   { id: "empty", label: "Empty", detail: "A Git repository with Oya Factory’s agent team and checklist." },
@@ -23,65 +15,56 @@ const TEMPLATES = [
   { id: "stack", label: "Container stack", detail: "Next.js and Hono on Node, Postgres and Redis, kustomize for dev and prod." },
 ] as const;
 
+/** Keep destination and open recovery shared between templates and GitHub checkouts. */
 export function NewProject() {
   const [mode, setMode] = useState<"template" | "clone">(() => (useStore.getState().creating === "clone" ? "clone" : "template"));
   const creation = useProjectCreation();
   const { parent, setParent, busy, error, setError, created, run, reopen, resetOperation } = creation;
   const [name, setName] = useState("");
   const [template, setTemplate] = useState<(typeof TEMPLATES)[number]["id"]>("empty");
-  const [repos, setRepos] = useState<Repo[]>();
-  const [filter, setFilter] = useState("");
+  const location = useRef<HTMLButtonElement>(null);
   const close = () => useStore.setState({ creating: false });
   // Asked again while open (the palette's Clone from GitHub…): follow it, unless a run is under way.
   const asked = useStore((s) => s.creating);
   useEffect(() => { if (asked && !busy && !created) setMode(asked); }, [asked]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  useEffect(() => {
-    if (mode !== "clone" || repos) return;
-    let cleanup = () => {};
-    projectScratch()
-      .then(({ ep, done }) => {
-        cleanup = done;
-        return get<Repo[]>(ep, "/api/github/repos");
-      })
-      .then(setRepos, (e) => setError(/connect GitHub/.test(String(e)) ? "GitHub is not connected. Run `gh auth login` in a terminal, then come back." : String(e)))
-      .finally(() => cleanup());
-  }, [mode, repos, setError]);
-
   async function pick() {
     const dir = await open({ directory: true, title: "Where the project goes" });
-    if (typeof dir === "string") { setParent(dir); resetOperation(); }
+    if (typeof dir === "string") { setParent(dir); setError(undefined); resetOperation(); }
   }
 
   const valid = !name.trim() || /^[a-z0-9][a-z0-9-]{0,40}$/.test(name.trim());
-  const shown = (repos ?? []).filter((r) => r.full_name.toLowerCase().includes(filter.toLowerCase())).slice(0, 100);
 
   return (
     <div className="settings">
       <header className="lane-header">
         <div className="lane-heading">
           <span className="lane-name">New project</span>
-          <span className="muted small">Start one from a template, or clone one of yours from GitHub</span>
+          <span className="muted small">Start from a template or clone a repository from GitHub</span>
         </div>
         <UpdateButton />
         <button onClick={close}>Cancel</button>
       </header>
       <div className="settings-body">
-        <InterfaceSetting />
+        {mode === "template" && <InterfaceSetting />}
         <Tabs
           tabs={[
             { id: "template", label: "From a template" },
             { id: "clone", label: "Clone from GitHub" },
           ]}
           value={mode}
-          onChange={(value) => { if (!busy && !created) setMode(value); }}
+          onChange={(value) => { if (!busy && !created) { setMode(value); if (parent) setError(undefined); } }}
         />
         <section className="settings-section">
           <p>
-            Location <code className="project-location">{parent ?? "Finding your Oya Factory projects folder…"}</code> <button disabled={!!busy || !!created} onClick={pick}>Change…</button>
+            Location <code className="project-location">{parent ?? "Finding your Oya Factory projects folder…"}</code> <button ref={location} disabled={!!busy || !!created} onClick={pick}>Change…</button>
           </p>
-          {error && <div className="error" role="alert">{error}</div>}
-          {created ? <><p>Project created at <code className="project-location">{created}</code>.</p><button className="primary" disabled={!!busy} onClick={() => void reopen()}>Open project</button></> : mode === "template" ? (
+          {error && !created && <div className="error" role="alert">{error}</div>}
+          {created ? <>
+            <p>{mode === "clone" ? "Cloned to" : "Project created at"} <code className="project-location">{created}</code>.</p>
+            {error && <div className="error" role="alert">{error}</div>}
+            <button className="primary" disabled={!!busy} onClick={() => void reopen()}>Open project</button>
+          </> : mode === "template" && (
             <>
               <label className="field">
                 Name (optional)
@@ -106,34 +89,11 @@ export function NewProject() {
                 {busy === "create" ? "Creating project…" : "Create project"}
               </button>
             </>
-          ) : !repos ? (
-            !error && <p className="muted">Reading your repositories…</p>
-          ) : (
-            <>
-              <input className="field" value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Filter" aria-label="Filter repositories" />
-              <div className="repos">
-                {shown.map((r) => (
-                  <button
-                    key={r.full_name}
-                    className="lane"
-                    disabled={!!busy || !parent}
-                    title={r.description ?? undefined}
-                    onClick={() =>
-                      run(r.full_name, (ep) =>
-                        post<Made>(ep, "/api/github/clone", { clone_url: r.clone_url, name: r.name, parent }),
-                      )
-                    }
-                  >
-                    <span className="lane-title">{r.full_name}</span>
-                    <span className="muted small">{busy === r.full_name ? "cloning…" : r.private ? "private" : ""}</span>
-                  </button>
-                ))}
-              </div>
-            </>
           )}
+          {!created && <GitHubClone active={mode === "clone"} creation={creation} location={location} />}
         </section>
+        {mode === "clone" && !created && <InterfaceSetting />}
       </div>
     </div>
   );
 }
-

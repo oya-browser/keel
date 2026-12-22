@@ -8,6 +8,7 @@ use keel_generator::cloudflare::{Template, scaffold};
 mod location;
 mod operations;
 pub(crate) use location::parent as project_parent;
+pub(crate) use operations::run as run_operation;
 
 #[derive(Clone, Deserialize, Serialize)]
 pub struct NewProject {

@@ -92,14 +92,15 @@ impl DeliveryDaemon {
         let mut daemon = self.daemon.take().unwrap();
         stop_daemon(&mut daemon);
         self.daemon = Some(with_window_token(
-            Command::new(self.repo.path().join(".git/delivery-package/keel"))
-                .current_dir(self.repo.path())
-                .arg("serve")
-                .arg(self.repo.path())
-                .args(["--port", &self.port.to_string(), "--no-open"])
-                .env("GH_TOKEN", "controlled-test-token")
-                .env("SHELL", self.repo.path().join("stub-shell"))
-                .env("KEEL_PERMISSIONS_DIR", permission_test_storage()),
+            stub_daemon(
+                self.repo.path().join(".git/delivery-package/keel"),
+                self.repo.path(),
+            )
+            .current_dir(self.repo.path())
+            .arg("serve")
+            .arg(self.repo.path())
+            .args(["--port", &self.port.to_string(), "--no-open"])
+            .env("GH_TOKEN", "controlled-test-token"),
         ));
         wait_for_daemon(self.port);
     }
@@ -226,7 +227,8 @@ fn eval_supervised_delivery_survives_retries_restart_and_recurrence() {
     assert_eq!(first["task"], second["task"]);
     let task = first["task"].as_str().unwrap();
     let path = format!("/api/tasks/{task}");
-    assert_eq!(f.receipt("delivery-start")["phase"], "completed");
+    let started = f.receipt("delivery-start");
+    assert_eq!(started["phase"], "completed", "{}", started["error"]);
     let mut view = f.wait(&path, |v| v["checks_passed"] == true);
     assert_eq!(
         f.read(&format!("{path}/recover"))["lane"],

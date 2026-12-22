@@ -501,7 +501,7 @@ fn tool(id: &str) -> Option<&'static Tool> {
 /// Whether a tool runs — the same question, the same way, as `status` asks it, so "Install all"
 /// and the panel cannot disagree. A version manager's shim (mise, asdf, volta) is on PATH and
 /// fails until a version is chosen; that is not installed.
-async fn works(binary: &str) -> bool {
+pub(crate) async fn works(binary: &str) -> bool {
     let args: &[&str] = TOOLS
         .iter()
         .find(|t| t.binary == binary)
@@ -983,10 +983,12 @@ async fn run_checked(program: &str, args: &[&str]) -> Result<String, String> {
     // Through `git::output_within`, like every other bounded process here: its own group, ended
     // on timeout, and a short grace after exit rather than the whole ceiling — a tool that forks
     // an updater and exits was read as "not installed" after eight seconds.
-    let mut command = std::process::Command::new(crate::permissions::program(program));
-    command.args(args);
     let name = program.to_string();
+    let args: Vec<_> = args.iter().map(|s| s.to_string()).collect();
     let output = crate::serve::in_blocking(move || {
+        // Resolving extensions on Windows walks PATH and belongs with the subprocess.
+        let mut command = std::process::Command::new(crate::permissions::program(&name));
+        command.args(args);
         crate::git::output_within(command, std::time::Duration::from_secs(8))
     })
     .await
@@ -994,7 +996,7 @@ async fn run_checked(program: &str, args: &[&str]) -> Result<String, String> {
         if e.kind() == std::io::ErrorKind::TimedOut {
             "Connection check timed out after 8 seconds.".to_string()
         } else {
-            format!("Could not run {name}: {e}")
+            format!("Could not run {program}: {e}")
         }
     })?;
     if output.status.success() {
@@ -1263,6 +1265,9 @@ fn stream(mut command: Command) -> Sse<ReceiverStream<Result<Event, Infallible>>
                 return;
             }
         };
+        // A scratch daemon may receive parent EOF before its WebSocket close arrives. Its
+        // shutdown path uses process::exit, so kill_on_drop alone cannot end a device login.
+        let tracked = child.id().map(crate::runtime::Tracked::new);
         // These tools print the part you must act on to stderr and progress to stdout. Merge both,
         // rather than picking one and losing half the instructions.
         let (out, err) = (child.stdout.take(), child.stderr.take());
@@ -1283,6 +1288,7 @@ fn stream(mut command: Command) -> Sse<ReceiverStream<Result<Event, Infallible>>
                 return;
             }
         };
+        drop(tracked);
         let code = status.map(|s| s.code().unwrap_or(-1)).unwrap_or(-1);
         let _ = tx
             .send(Ok(Event::default().event("done").data(code.to_string())))
@@ -1444,6 +1450,7 @@ mod tests {
             .unwrap()
             .parse()
             .unwrap();
+        assert!(crate::runtime::Tracked::contains(pid));
         drop(body);
         for _ in 0..100 {
             if unsafe { libc::kill(pid as i32, 0) } != 0 {

@@ -45,17 +45,24 @@ export function url(ep: Endpoint, path: string, params?: Params): string {
   return `http://127.0.0.1:${ep.port}${path}${query(params)}`;
 }
 
-async function request<T>(ep: Endpoint, method: string, path: string, params?: Params, body?: unknown, timeout = ORDINARY): Promise<T> {
+interface RequestOptions { cancel?: AbortSignal; operation?: string }
+
+async function request<T>(ep: Endpoint, method: string, path: string, params?: Params, body?: unknown, timeout = ORDINARY, options: RequestOptions = {}): Promise<T> {
   // A failed answer the daemon reports itself (`report_failures`); no answer at all only the page sees.
+  const { cancel, operation } = options;
+  const deadline = AbortSignal.timeout(timeout);
   const response = await fetch(url(ep, path, params), {
     method,
     headers: {
       Authorization: `Bearer ${ep.token}`,
+      ...(operation ? { "Idempotency-Key": operation } : {}),
       ...(body === undefined ? {} : { "Content-Type": "application/json" }),
     },
     body: body === undefined ? undefined : JSON.stringify(body),
-    signal: AbortSignal.timeout(timeout),
+    signal: cancel && AbortSignal.any ? AbortSignal.any([cancel, deadline]) : deadline,
   }).catch((e: unknown) => {
+    // Navigating away can deliberately shut down the scratch daemon under a pending read.
+    if (cancel?.aborted) throw e;
     report(e, { failure: "daemon-unreachable", route: path.replace(/[0-9a-f-]{8,}/gi, ":id"), method }, "warning");
     throw e;
   });
@@ -65,7 +72,12 @@ async function request<T>(ep: Endpoint, method: string, path: string, params?: P
   return (text ? JSON.parse(text) : undefined) as T;
 }
 
-export const get = <T>(ep: Endpoint, path: string, params?: Params, timeout = ORDINARY) => request<T>(ep, "GET", path, params, undefined, timeout);
+/** Optional cancellation retires reads when their caller releases a temporary daemon. */
+export const get = <T>(ep: Endpoint, path: string, params?: Params, timeout = ORDINARY, cancel?: AbortSignal) =>
+  request<T>(ep, "GET", path, params, undefined, timeout, { cancel });
+/** A retry after losing a reply must recover the same checkout, even from another scratch daemon. */
+export const postOnce = <T>(ep: Endpoint, path: string, body: unknown, operation: string) =>
+  request<T>(ep, "POST", path, undefined, body, ORDINARY, { operation });
 export const post = <T>(ep: Endpoint, path: string, body?: unknown, params?: Params, timeout = ORDINARY) =>
   request<T>(ep, "POST", path, params, body, timeout);
 

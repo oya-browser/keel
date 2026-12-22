@@ -5,6 +5,7 @@ const fake = vi.hoisted(() => ({ creating: "template" as false | "template" | "c
 vi.mock("../store", () => ({ useStore: Object.assign((select: (state: typeof fake) => unknown) => select(fake), { getState: () => fake, setState: () => {} }) }));
 vi.mock("./UpdateButton", () => ({ UpdateButton: () => null }));
 vi.mock("./InterfaceSetting", () => ({ InterfaceSetting: () => null }));
+vi.mock("../streams", () => ({ open: vi.fn() }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(() => new Promise(() => {})) }));
 import { NewProject } from "./NewProject";
@@ -18,8 +19,17 @@ it("opens on the repository list when it was asked for a clone", () => {
   expect(html).not.toContain("Create project");
 });
 
+it("offers a direct clone before the GitHub account or repository list responds", () => {
+  fake.creating = "clone";
+  const html = renderToStaticMarkup(<NewProject />);
+  expect(html).toContain("GitHub repository URL");
+  expect(html).toContain("Clone and open");
+  expect(html).toContain("Public repositories need only Git.");
+});
+
 it("opens on the templates otherwise", () => {
   const html = renderToStaticMarkup(<NewProject />);
   expect(html).toContain("Create project");
+  expect(html).not.toContain("GitHub repository URL");
 });
 

@@ -411,8 +411,7 @@ fn eval_10_a_slash_command_is_resolved_by_claude_for_nothing() {
 
 /// A fake `claude` on the daemon's PATH that records its arguments and emits a valid stream.
 ///
-/// The daemon takes its PATH from the login shell (`$SHELL -lic 'printf %s "$PATH"'`), so
-/// pointing `SHELL` at a script that prints the directory we want puts the stub first.
+/// The login shell also advertises this directory, but a failed shell probe must be harmless.
 fn stub_agent(dir: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf) {
     let bin = dir.join("stub-bin");
     std::fs::create_dir_all(&bin).expect("bin");
@@ -452,6 +451,42 @@ fn chmod_x(path: &std::path::Path) {
     std::fs::set_permissions(path, perms).expect("chmod");
 }
 
+/// Keep offline evals isolated even if the daemon cannot read its login shell. Previously
+/// a failed probe fell back to the developer's PATH, credentials and real Claude subscription.
+fn stub_daemon(binary: impl AsRef<std::ffi::OsStr>, dir: &std::path::Path) -> Command {
+    let home = dir.join(".git").join("eval-home");
+    std::fs::create_dir_all(&home).unwrap();
+    let bin = dir.join("stub-bin");
+    assert!(bin.join("claude").is_file(), "missing offline CLI");
+    let mut command = Command::new(binary);
+    command
+        .env_clear()
+        .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+        .env("SHELL", dir.join("stub-shell"))
+        .env("HOME", &home)
+        .env("KEEL_HOME", &home)
+        .env("CLAUDE_CONFIG_DIR", home.join("claude"))
+        .env("CODEX_HOME", home.join("codex"))
+        .env("KEEL_PERMISSIONS_DIR", permission_test_storage());
+    command
+}
+
+#[test]
+fn offline_evals_resolve_the_fixture_without_login_shell_output() {
+    let repo = tempfile::tempdir().unwrap();
+    let dir = repo.path();
+    let (shell, _) = stub_agent(dir);
+    std::fs::remove_file(shell).unwrap();
+    let output = stub_daemon("/bin/sh", dir)
+        .args(["-c", "command -v claude"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap().trim(),
+        dir.join("stub-bin/claude").to_str().unwrap()
+    );
+}
+
 /// A project whose daemon runs the stub agent instead of the real one.
 fn stubbed_project() -> (tempfile::TempDir, u16, Child, std::path::PathBuf) {
     stubbed_project_output(Stdio::null())
@@ -489,16 +524,14 @@ fn stubbed_project_output(output: Stdio) -> (tempfile::TempDir, u16, Child, std:
                 .success()
         );
     }
-    let (shell, argv) = stub_agent(dir);
+    let (_, argv) = stub_agent(dir);
     let port = free_port();
     let daemon = with_window_output(
-        Command::new(env!("CARGO_BIN_EXE_keel"))
+        stub_daemon(env!("CARGO_BIN_EXE_keel"), dir)
             .current_dir(dir)
             .arg("serve")
             .arg(dir)
-            .args(["--port", &port.to_string(), "--no-open"])
-            .env("SHELL", &shell)
-            .env("KEEL_PERMISSIONS_DIR", permission_test_storage()),
+            .args(["--port", &port.to_string(), "--no-open"]),
         output,
     );
     wait_for_daemon(port);

@@ -99,6 +99,20 @@ fn shell_path() -> Option<String> {
         .map(str::to_string)
 }
 
+/// New scratch daemons still inherit the desktop's pre-installation PATH. Include both
+/// machine-wide installers without overriding a tool the person selected explicitly.
+#[cfg(any(windows, test))]
+fn include_git_tools(dirs: &mut Vec<std::path::PathBuf>, programs: &std::path::Path) {
+    for tool in [
+        programs.join("Git").join("cmd"),
+        programs.join("GitHub CLI"),
+    ] {
+        if !dirs.contains(&tool) {
+            dirs.push(tool);
+        }
+    }
+}
+
 /// A Windows app inherits the PATH the system keeps for the user; there is no login shell to ask
 /// and no Homebrew to add. Only the folders the agents' native installers write to, which Keel may
 /// install into after startup (`install.rs`) and must then find without a restart.
@@ -117,14 +131,14 @@ pub fn adopt_shell_path() {
             .as_ref()
             .map(|a| a.join("Programs").join("OpenAI").join("Codex").join("bin")),
         app_data.map(|a| a.join("agy").join("bin")),
-        // Git for Windows, which winget installs machine-wide (`install.rs`).
-        std::env::var_os("ProgramFiles")
-            .map(|p| std::path::PathBuf::from(p).join("Git").join("cmd")),
     ];
     for dir in installs.into_iter().flatten() {
         if !dirs.contains(&dir) {
             dirs.push(dir);
         }
+    }
+    if let Some(programs) = std::env::var_os("ProgramFiles") {
+        include_git_tools(&mut dirs, std::path::Path::new(&programs));
     }
     if let Ok(joined) = std::env::join_paths(dirs) {
         // Safety: called once, at the top of main, before any thread is spawned.
@@ -195,6 +209,17 @@ pub fn posix_shell() -> std::ffi::OsString {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stale_windows_path_finds_new_git_tools_after_existing_choices() {
+        let programs = std::path::Path::new("Program Files");
+        let chosen = std::path::PathBuf::from("tools");
+        let git = programs.join("Git").join("cmd");
+        let mut dirs = vec![chosen.clone(), git.clone()];
+        include_git_tools(&mut dirs, programs);
+        include_git_tools(&mut dirs, programs);
+        assert_eq!(dirs, [chosen, git, programs.join("GitHub CLI")]);
+    }
 
     /// No test sets an environment variable.
     ///

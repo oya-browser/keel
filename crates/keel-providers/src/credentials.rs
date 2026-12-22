@@ -63,13 +63,20 @@ pub fn clear(kind: Kind) -> Result<(), String> {
 /// personal access token when a working credential is already on the machine is friction for its own
 /// sake. Keel never stores this one — it reads it per call, so revoking `gh` revokes Keel.
 pub fn github_from_gh_cli() -> Option<String> {
+    github_from_gh_cli_tracked(|_| ())
+}
+
+/// Let a temporary daemon terminate a pending credential lookup if the form closes before
+/// its normal timeout. The owner sees only the process ID.
+pub fn github_from_gh_cli_tracked<T>(track: impl FnOnce(u32) -> T) -> Option<String> {
     // Bounded, and killed past the bound: a `gh` waiting on a keychain prompt or a network it
     // cannot reach held the connections panel with no end. Its answer goes to a file, not a
     // pipe, so a child it leaves running cannot hold the read open after it exits.
     const CEILING: std::time::Duration = std::time::Duration::from_secs(10);
     let out = tempfile::tempfile().ok()?;
     let mut command = std::process::Command::new("gh");
-    command.args(["auth", "token"]);
+    // Never offer an enterprise host's default credential to github.com.
+    command.args(["auth", "token", "--hostname", "github.com"]);
     // Its own group, so a timeout ends whatever `gh` started as well.
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
@@ -79,6 +86,7 @@ pub fn github_from_gh_cli() -> Option<String> {
         .stderr(std::process::Stdio::null())
         .spawn()
         .ok()?;
+    let _guard = track(child.id());
     let started = std::time::Instant::now();
     // Safety: the group this process spawned `gh` as the leader of, negated to address it. This
     // crate cannot reach the daemon's `signals::group`; this is the same call.

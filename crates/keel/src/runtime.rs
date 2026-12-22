@@ -36,6 +36,12 @@ fn processes() -> &'static Mutex<HashSet<u32>> {
 /// of the daemon like a runtime's, and was on no list at all.
 pub struct Tracked(u32);
 impl Tracked {
+    /// Check shutdown coverage without stopping unrelated children in parallel tests.
+    #[cfg(test)]
+    pub(crate) fn contains(pid: u32) -> bool {
+        processes().locked().contains(&pid)
+    }
+
     pub fn new(pid: u32) -> Self {
         if pid != 0 {
             processes().locked().insert(pid);

@@ -15,14 +15,8 @@ use crate::serve::AppState;
 
 type ApiResult<T> = Result<Json<T>, (StatusCode, String)>;
 
-/// What to do when git is missing, in the words of the platform it is missing on.
-#[cfg(target_os = "macos")]
-const INSTALL_GIT: &str = "macOS is installing it now, in the Command Line Tools window it \
-                           opened. Choose this repository again when that finishes.";
-#[cfg(target_os = "windows")]
-const INSTALL_GIT: &str = "Install Git for Windows, then try again.";
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
-const INSTALL_GIT: &str = "Install git, then try again.";
+mod checkout;
+pub use checkout::{clone, readiness, repos};
 
 fn bad(e: impl Into<String>) -> (StatusCode, String) {
     (StatusCode::BAD_REQUEST, e.into())
@@ -118,51 +112,9 @@ pub async fn disconnect(Json(body): Json<ProviderBody>) -> ApiResult<bool> {
     .await
 }
 
-pub async fn repos() -> ApiResult<Vec<github::Repo>> {
-    let token = crate::serve::in_blocking(credentials::github_token)
-        .await
-        .ok_or_else(|| bad("connect GitHub first"))?;
-    github::repos(&token).await.map(Json).map_err(bad)
-}
-
-#[derive(Deserialize)]
-pub struct CloneBody {
-    pub clone_url: String,
-    pub name: String,
-    /// Defaults to the shared KeelWorkspace directory on this platform.
-    pub parent: Option<String>,
-}
-
 #[derive(Serialize)]
 pub struct OpenedRepo {
     pub path: String,
-}
-
-pub async fn clone(
-    State(state): State<Arc<AppState>>,
-    Json(body): Json<CloneBody>,
-) -> ApiResult<OpenedRepo> {
-    let parent = crate::project::project_parent(body.parent.as_deref()).map_err(bad)?;
-
-    // Off the executor: this is the one call in Keel that can take minutes, and running it here
-    // stalled every other request for the whole clone — the UI simply stopped responding.
-    let (url, name) = (body.clone_url.clone(), body.name.clone());
-    // Git is asked first, so a Mac still without the Command Line Tools hears that, not a
-    // clone's half-finished error from Apple's stub.
-    let path = tokio::task::spawn_blocking(move || {
-        crate::git::available(&parent).map_err(|why| {
-            crate::project::ask_for_git();
-            format!("Cloning needs git, and git isn't installed yet. {INSTALL_GIT} (git: {why})")
-        })?;
-        github::clone(&url, &parent, &name)
-    })
-    .await
-    .map_err(|e| bad(e.to_string()))?
-    .map_err(bad)?;
-    state.set_repo(path.clone());
-    Ok(Json(OpenedRepo {
-        path: path.to_string(),
-    }))
 }
 
 #[derive(Deserialize)]

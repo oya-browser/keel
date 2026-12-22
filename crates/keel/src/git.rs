@@ -216,6 +216,8 @@ fn collect_until(
         .stderr(Stdio::piped())
         .spawn()?;
 
+    // Scratch shutdown may preempt both the checkout deadline and the version probes.
+    let tracked = crate::runtime::Tracked::new(child.id());
     // The readers append to shared buffers as bytes arrive and say when their pipe closed,
     // rather than being joined: a command can exit and leave a child of its own holding the pipes
     // open (`sleep 300 &`, an auto-updater), and a join then waits as long as that child lives —
@@ -338,6 +340,9 @@ fn collect_until(
             break;
         }
     }
+    // A helper can keep a pipe open after its leader exits. Parent EOF must still
+    // reach the group while the readers drain or wait for that helper to be stopped.
+    drop(tracked);
     check_deadline(deadline, stop)?;
     if overflow.load(std::sync::atomic::Ordering::Relaxed) {
         return Err(std::io::Error::new(
@@ -473,6 +478,34 @@ fn finish(out: std::io::Result<Output>, args: &[&str], trim: bool) -> Result<Str
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    #[test]
+    fn a_checkout_command_is_tracked_until_its_process_is_reaped() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "echo $$; exec /bin/sleep 10"]);
+        let stop = Arc::new(AtomicBool::new(false));
+        let pid = Arc::new(AtomicU32::new(0));
+        let (cancel, running) = (stop.clone(), pid.clone());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut line = Vec::new();
+        let result = stream_before(command, deadline, &stop, move |chunk| {
+            line.extend_from_slice(chunk);
+            if line.ends_with(b"\n") {
+                let id = String::from_utf8_lossy(&line).trim().parse().unwrap();
+                if crate::runtime::Tracked::contains(id) {
+                    running.store(id, Ordering::Relaxed);
+                }
+                cancel.store(true, Ordering::Relaxed);
+            }
+        });
+        assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::Interrupted);
+        let pid = pid.load(Ordering::Relaxed);
+        assert_ne!(pid, 0);
+        assert!(!crate::runtime::Tracked::contains(pid));
+    }
+
     /// Keel reads git every two seconds; a read that refreshed the index took `index.lock` from
     /// the person's own `git add` and fired `post-index-change`.
     #[cfg(unix)]
@@ -527,6 +560,35 @@ mod tests {
             started.elapsed()
         );
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "hi");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_helper_holding_the_pipe_after_leader_exit_remains_on_the_shutdown_list() {
+        use std::sync::atomic::AtomicBool;
+        let mut command = Command::new("/bin/sh");
+        // The helper waits for the leader to be reaped before publishing its group ID.
+        command.args([
+            "-c",
+            r#"leader=$$
+            (while kill -0 "$leader" 2>/dev/null; do sleep 0.01; done
+             echo "$leader"; exec sleep 10) &
+            exit 0"#,
+        ]);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut line = Vec::new();
+        stream_before(command, deadline, &AtomicBool::new(false), move |chunk| {
+            line.extend_from_slice(chunk);
+            if line.ends_with(b"\n") {
+                let pid = String::from_utf8_lossy(&line).trim().parse().unwrap();
+                let _ = tx.send((pid, crate::runtime::Tracked::contains(pid)));
+            }
+        })
+        .unwrap();
+        let (pid, tracked) = rx.try_recv().unwrap();
+        assert!(tracked);
+        assert!(!crate::runtime::Tracked::contains(pid));
     }
 
     /// A timeout ends the whole tree: a command that forked and hung left its child reparented
