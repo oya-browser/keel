@@ -213,7 +213,9 @@ fn scaffold_reserved(
         Ok(out) => Some(crate::git::failure(&out)),
         Err(e) => Some(format!("git could not be started: {e}")),
     };
-    if git_failure.is_some() {
+    if git_failure.is_none() {
+        first_commit(&root);
+    } else {
         // Owed a repository: the first lane installs git (`install::needed` puts it before the
         // agent) and then `init_owed` makes it, so nobody has to know the folder had none.
         let _ = std::fs::create_dir_all(root.join(".keel"));
@@ -226,6 +228,13 @@ fn scaffold_reserved(
         path: root.to_string(),
         git_failure,
     })
+}
+
+/// Commit what the project was made with. Without it the first turn's one file sits among the
+/// template's fifty under Changes, and a lane cannot have its own branch: there is nothing to
+/// branch from. Left uncommitted when it fails, which the Git panel shows.
+fn first_commit(root: &camino::Utf8Path) {
+    let _ = crate::worktree::checkpoint(root, "Create project");
 }
 
 /// Written into a project created while git could not run; `init_owed` makes the repository
@@ -244,6 +253,7 @@ pub(crate) fn init_owed(repo: &camino::Utf8Path) {
     init.arg("init").arg("--quiet");
     if crate::git::output(init).is_ok_and(|out| out.status.success()) {
         let _ = std::fs::remove_file(owed);
+        first_commit(repo);
     }
 }
 
@@ -263,6 +273,28 @@ mod tests {
         let said = crate::git::failure(&out);
         assert!(said.contains("exit status"), "{said}");
         assert!(said.contains(": "), "no stderr line in {said}");
+    }
+
+    /// Nothing of the template is left for the first turn to be lost in.
+    fn assert_committed(root: &Utf8Path) {
+        let git = |args: &[&str]| crate::git::run(root, args).unwrap();
+        assert_eq!(git(&["log", "--format=%s"]).trim(), "Create project");
+        assert_eq!(git(&["status", "--porcelain"]).trim(), "");
+    }
+
+    #[test]
+    fn a_new_project_starts_with_its_files_committed() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = Utf8Path::from_path(dir.path()).unwrap().to_owned();
+        for template in ["empty", "app", "stack"] {
+            let req: NewProject = serde_json::from_value(
+                serde_json::json!({"parent": parent, "name": template, "template": template}),
+            )
+            .unwrap();
+            let made = scaffold_project(&AppState::new(parent.clone()), req).unwrap();
+            assert_eq!(made.git_failure, None);
+            assert_committed(Utf8Path::new(&made.path));
+        }
     }
 
     /// A git that cannot run — missing, or Apple's stub before the Command Line Tools are
@@ -296,6 +328,7 @@ mod tests {
             init_owed(root);
             assert!(root.join(".git").exists());
             assert!(!root.join(OWED).exists());
+            assert_committed(root);
         }
     }
 

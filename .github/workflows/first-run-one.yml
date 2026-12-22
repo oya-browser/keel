@@ -1,0 +1,28 @@
+# One first run, on one system, with either the published app or this branch's.
+name: first-run-one
+on:
+  workflow_call:
+    inputs:
+      os: { type: string, required: true }
+      which: { type: string, required: true }
+permissions:
+  contents: read
+jobs:
+  use:
+    runs-on: ${{ inputs.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - if: inputs.which == 'fixed'
+        uses: actions/download-artifact@v4
+        with: { name: "app-${{ runner.os }}", path: app }
+      - if: runner.os == 'Windows'
+        shell: powershell
+        run: .github/first-run/windows.ps1 -Which ${{ inputs.which }}
+      - if: runner.os == 'macOS'
+        shell: bash
+        run: bash .github/first-run/mac.sh ${{ inputs.which }}
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: "shots-${{ runner.os }}-${{ inputs.which }}", path: shots, retention-days: 3 }

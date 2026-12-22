@@ -439,3 +439,24 @@ async fn helper_acceptance_and_rejection_are_returned_without_inventing_success(
         "broken pipe"
     );
 }
+
+/// Each system's package puts the helper somewhere else, and one that is not looked for is a chat
+/// where no message works.
+#[test]
+fn the_helper_is_found_where_every_package_puts_it() {
+    for folder in [
+        "bin/runtime",
+        "Resources/runtime",
+        "lib/Oya Factory/runtime",
+    ] {
+        let app = tempfile::tempdir().unwrap();
+        let bin = app.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(app.path().join(folder)).unwrap();
+        std::fs::write(app.path().join(folder).join("keel-runtime.mjs"), "").unwrap();
+        assert!(packaged_helper(&bin).is_none(), "{folder}: no Node yet");
+        let node = format!("keel-node{}", std::env::consts::EXE_SUFFIX);
+        std::fs::write(bin.join(node), "").unwrap();
+        assert!(packaged_helper(&bin).is_some(), "{folder}");
+    }
+}

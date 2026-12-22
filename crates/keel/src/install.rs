@@ -56,6 +56,9 @@ enum How {
     /// A pinned npm package, put in our own folder with whichever npm is on PATH. npm checks it
     /// against its registry's hash.
     Npm(&'static str),
+    /// The distribution's own package: Linux's Git, which the .deb and .rpm bring with them and an
+    /// AppImage cannot.
+    Distribution,
     /// Apple's own tools, behind Apple's own window: only for something the person pressed.
     Apple,
 }
@@ -73,6 +76,9 @@ const NPM: &[(&str, &str, &str)] = &[
 /// closed: `xcode-select --install` itself returns at once. `DEVELOPER_DIR` is ours where the
 /// tools are missing, and would answer for them.
 const APPLE: &str = r#"unset DEVELOPER_DIR; xcode-select --install >/dev/null 2>&1; echo 'Choose Install in the window macOS opened. If you cannot see it, look behind this one.'; n=0; seen=; while :; do [ -x /Library/Developer/CommandLineTools/usr/bin/make ] && exit 0; if pgrep -qf 'Install Command Line Developer Tools'; then seen=1; elif [ -n "$seen" ]; then echo 'The window was closed before the install finished.'; exit 1; elif [ "$n" -ge 12 ]; then echo 'macOS did not open its installer.'; exit 1; fi; n=$((n+1)); sleep 5; done"#;
+
+/// Said on Linux when Git or curl is missing. Installing either takes the person's password.
+const FROM_THE_DISTRIBUTION: &str = "this computer needs git and curl first. Install them with your package manager (on Ubuntu: `sudo apt install git curl`), then try again";
 
 /// The programs Keel downloads itself.
 const OWNED: &[(&str, &str, &owned::Owned)] = &[
@@ -152,6 +158,10 @@ fn installer(program: &str, oya_offered: bool) -> Option<Installer> {
         return None;
     }
     if let Some((_, who, owned)) = OWNED.iter().find(|(p, ..)| *p == program) {
+        if program == "git" && cfg!(target_os = "linux") {
+            let how = How::Distribution;
+            return Some(Installer { who, how });
+        }
         let how = How::Owned(owned);
         return owned.offered().then_some(Installer { who, how });
     }
@@ -266,6 +276,13 @@ pub fn run(
     if works(program) {
         return Ok(());
     }
+    // Every download here is curl's, which most desktops lack: "exited with code 127" said nothing.
+    if cfg!(target_os = "linux")
+        && (installer.how == How::Distribution
+            || crate::permissions::find_on_path("curl").is_none())
+    {
+        return Err(FROM_THE_DISTRIBUTION.into());
+    }
     let mut run = Run {
         who: installer.who,
         line: &mut line,
@@ -340,6 +357,7 @@ fn attempt(how: How, run: &mut Run) -> Result<(), String> {
     match how {
         How::Owned(owned) => owned::install(owned, run),
         How::Npm(package) => run.command(owned::npm(package)?),
+        How::Distribution => Err(FROM_THE_DISTRIBUTION.into()),
         How::Apple => run.command(shell(APPLE)),
         How::Vendor(command) => {
             // The command when it is a line a person can read; a long script is named instead.
@@ -618,6 +636,15 @@ mod tests {
             "the Codex installer exited with code 1"
         );
         assert!(failed("Codex", None).contains("stopped"));
+    }
+
+    /// An AppImage brings no Git, and a new Linux computer has none: it says what to install
+    /// rather than going on without it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_git_comes_from_the_distribution_and_says_so() {
+        assert_eq!(for_program("git").unwrap().how, How::Distribution);
+        assert!(FROM_THE_DISTRIBUTION.contains("sudo apt install git curl"));
     }
 
     /// Stop ends an install at once, tree and all, and says it was stopped rather than failed.

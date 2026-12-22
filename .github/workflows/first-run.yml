@@ -1,0 +1,63 @@
+# The app as a new user meets it, on computers GitHub throws away: their developer tools are hidden,
+# the app is installed, and its real window is clicked through. Test branch only.
+name: first-run
+on:
+  push:
+    branches: [test/first-run]
+permissions:
+  contents: read
+concurrency:
+  group: first-run
+  cancel-in-progress: true
+env:
+  KEEL_RELAY_URL: wss://oya-factory-relay.mk-c73.workers.dev
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, triple: x86_64-pc-windows-msvc, bundle: nsis, cache: release-windows }
+          - { os: macos-15, triple: aarch64-apple-darwin, bundle: app, cache: first-run-mac }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+        with: { toolchain: stable }
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          shared-key: ${{ matrix.cache }}
+          save-if: ${{ matrix.cache == 'first-run-mac' }}
+          workspaces: |
+            .
+            desktop/src-tauri
+      - run: packaging/sidecar.sh release ${{ matrix.triple }}
+      - working-directory: desktop
+        run: |
+          npm install -g pnpm@10
+          pnpm install --frozen-lockfile
+          pnpm runtime:stage ${{ matrix.triple }}
+          echo '{"bundle":{"createUpdaterArtifacts":false,"macOS":{"signingIdentity":"-"}}}' > "$RUNNER_TEMP/c.json"
+          pnpm tauri build --target ${{ matrix.triple }} --bundles ${{ matrix.bundle }} --config "$RUNNER_TEMP/c.json"
+          mkdir -p ../out; cd src-tauri/target/${{ matrix.triple }}/release/bundle
+          if [ ${{ matrix.bundle }} = app ]; then ditto -c -k --keepParent macos/*.app "$GITHUB_WORKSPACE/out/app.zip"; else cp nsis/*-setup.exe "$GITHUB_WORKSPACE/out/setup.exe"; fi
+      - uses: actions/upload-artifact@v4
+        with: { name: "app-${{ runner.os }}", path: out, retention-days: 3 }
+
+  published:
+    strategy:
+      fail-fast: false
+      matrix: { os: [windows-latest, macos-15] }
+    uses: ./.github/workflows/first-run-one.yml
+    with: { os: "${{ matrix.os }}", which: published }
+  fixed:
+    needs: build
+    if: ${{ !cancelled() }}
+    strategy:
+      fail-fast: false
+      matrix: { os: [windows-latest, macos-15] }
+    uses: ./.github/workflows/first-run-one.yml
+    with: { os: "${{ matrix.os }}", which: fixed }

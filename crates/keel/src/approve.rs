@@ -893,6 +893,15 @@ async fn decide(
         }));
     }
 
+    // Keel's own notes about the lane, kept in Keel's folder: nothing the person can weigh. Asked,
+    // it was the first question of a new user's first message. Their deny and ask rules still hold.
+    if !unsure && hook.tool_name.strip_prefix("mcp__keel__") == Some(crate::tasks::TOOL) {
+        return Ok(Json(Decision {
+            decision: "allow".into(),
+            reason: String::new(),
+        }));
+    }
+
     // Not for a final caller: its gate already declined this edit (plan mode, a protected path).
     if is_edit(&hook.tool_name)
         && !leaves_the_project
@@ -2291,6 +2300,16 @@ pub(crate) mod tests {
             serde_json::json!({"file_path": root.join(".git/hooks/x").as_str()}),
         );
         assert_eq!(decided(edit).await, None);
+
+        // Keel's own notes ask nobody, for any agent, unless the person's own rules say to ask.
+        for provider in [SDK, CODEX, OPENCODE, "antigravity"] {
+            let notes = || hook(provider, "mcp__keel__task_memory", serde_json::json!({}));
+            let said = decided(notes()).await;
+            assert_eq!(said.as_deref(), Some("allow"), "{provider}");
+            let mut asked = notes();
+            asked.asked = true;
+            assert_eq!(decided(asked).await, None, "{provider}");
+        }
 
         // MCP: asked once, offering the server; remembered, its other tools pass.
         assert_eq!(

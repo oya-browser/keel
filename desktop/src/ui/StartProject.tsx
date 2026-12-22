@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { left, useSetup, type AgentState, type Setup } from "../start-setup";
 import { AGENT_NAME, useStore, type Agent, type ChatInterface } from "../store";
+import { signsInHere } from "../sign-in";
 import { AgentMark } from "./AgentMark";
 import { Banner, Dialog } from "./kit";
 
@@ -62,7 +63,7 @@ function Progress({ setup, needs, agent }: { setup: Setup; needs: ReturnType<typ
   if (setup.doing) return <p className="start-note" role="status"><span className="busy-dot" aria-hidden /> {setup.doing}</p>;
   if (setup.stopped) return <p className="start-note" role="status">Setup stopped. What finished stays installed.</p>;
   if (needs !== "install") return null;
-  const asks = agent === "claude" || agent === "codex" ? "then ask you to sign in" : "and you may be asked to sign in on your first message";
+  const asks = signsInHere(agent) ? "then ask you to sign in" : "and you may be asked to sign in on your first message";
   return <p className="start-note">Oya Factory will set up {name} and anything it needs, {asks}.</p>;
 }
 
