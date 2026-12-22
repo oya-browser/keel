@@ -21,7 +21,15 @@ $t = Get-Date; $p = Start-Process "$drv\setup.exe" -ArgumentList '/S' -Wait -Pas
 $exe = Get-ChildItem $env:LOCALAPPDATA -Recurse -Filter keel-desktop.exe -ErrorAction SilentlyContinue | Select-Object -First 1
 if (-not $exe) { throw 'the app was not installed' }
 $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9222'
+foreach ($hive in 'HKCU:','HKLM:') { $k = "$hive\Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments"; New-Item $k -Force | Out-Null; New-ItemProperty $k -Name 'keel-desktop.exe' -Value '--remote-debugging-port=9222' -Force | Out-Null }
 $app = Start-Process $exe.FullName -PassThru
+Start-Sleep 15
+"app alive: $(-not $app.HasExited) exit: $($app.ExitCode) window: '$((Get-Process -Id $app.Id -ErrorAction SilentlyContinue).MainWindowTitle)'"
+"webview: " + ((Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | Select-Object -First 1).CommandLine)
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+$b = [Windows.Forms.SystemInformation]::VirtualScreen; $i = New-Object Drawing.Bitmap $b.Width, $b.Height
+[Drawing.Graphics]::FromImage($i).CopyFromScreen($b.Location, [Drawing.Point]::Empty, $b.Size); $i.Save("$shots\00-desktop.png")
+Get-WinEvent -FilterHashtable @{LogName='Application'; Level=2; StartTime=$t} -ErrorAction SilentlyContinue | Select-Object -First 3 | ForEach-Object { $_.Message }
 Remove-Item env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS
 $ErrorActionPreference = 'Continue'
 & "$drv\node.exe" "$drv\flow.mjs" windows $shots; $code = $LASTEXITCODE

@@ -130,7 +130,44 @@ const CEILING: Duration = Duration::from_secs(60);
 /// and the timeout is the only thing that ends it. `git log` on a real repository is well past
 /// 64 KB.
 pub fn output(command: Command) -> std::io::Result<Output> {
-    output_within(command, CEILING)
+    let mut named = same(&command);
+    let out = output_within(command, CEILING)?;
+    // Git's advice for a commit by nobody. The setting's name is the part no language translates.
+    let nobody = !out.status.success()
+        && String::from_utf8_lossy(&out.stderr).contains("git config --global user.name");
+    if !nobody {
+        return Ok(out);
+    }
+    // `NOBODY` gave it an email, so the name is what is missing: a Linux account without a full
+    // name has none, and nothing below the person's own settings can supply one beforehand.
+    let name = ["USER", "USERNAME"]
+        .iter()
+        .find_map(|key| {
+            std::env::var(key)
+                .ok()
+                .filter(|name| !name.trim().is_empty())
+        })
+        .unwrap_or_else(|| "Oya Factory".into());
+    named
+        .env("GIT_AUTHOR_NAME", &name)
+        .env("GIT_COMMITTER_NAME", &name);
+    output_within(named, CEILING)
+}
+
+/// The same program, arguments, folder and environment, to run a second time.
+fn same(command: &Command) -> Command {
+    let mut again = Command::new(command.get_program());
+    again.args(command.get_args());
+    if let Some(dir) = command.get_current_dir() {
+        again.current_dir(dir);
+    }
+    for (key, value) in command.get_envs() {
+        match value {
+            Some(value) => again.env(key, value),
+            None => again.env_remove(key),
+        };
+    }
+    again
 }
 
 /// The same, with the ceiling named — so a test can assert the timeout without sitting through it.
@@ -706,5 +743,9 @@ mod tests {
         git(&["config", "user.email", "me@example.com"]);
         git(&["commit", "-q", "--allow-empty", "-m", "two"]);
         assert_eq!(git(&["log", "-1", "--format=%ae"]), "me@example.com");
+        // What an account with no full name gives Git.
+        git(&["config", "user.name", ""]);
+        git(&["commit", "-q", "--allow-empty", "-m", "three"]);
+        assert!(!git(&["log", "-1", "--format=%an"]).is_empty());
     }
 }

@@ -1,7 +1,7 @@
 # A Mac with no developer tools: hide them, install the app, click through it.
 set -u
 root=$PWD; shots=$root/shots; drv=/tmp/drv; mkdir -p "$shots" $drv
-cp "$(command -v node)" $drv/node; cp .github/first-run/*.mjs $drv/
+curl -fsSL "https://nodejs.org/dist/v24.24.0/node-v24.24.0-darwin-$(uname -m | sed s/x86_64/x64/).tar.gz" | tar xz -C $drv --strip-components 2 "*/bin/node"; $drv/node --version || exit 1; cp .github/first-run/*.mjs $drv/
 swiftc -O .github/first-run/ax.swift -o $drv/ax || exit 1
 if [ "$1" = published ]; then
   curl -fsSL -o $drv/a.dmg https://github.com/oya-browser/keel-releases/releases/download/v0.4.166/OyaFactory.dmg
