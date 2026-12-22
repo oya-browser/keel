@@ -117,7 +117,6 @@ const TABLE: &[(&str, &str, &str, &str)] = &[
     // the script uses, once it matches the SHA-256 GitHub records for it. The baseline build is
     // the vendor's for a processor without AVX2 and runs on every other; npm is not asked, because
     // its newest is still OpenCode 1. The vendor publishes no signature for either column.
-    // shortcut: the Windows column has not run on Windows, check it there before a release.
     (
         "opencode",
         "OpenCode",
@@ -408,24 +407,28 @@ impl Run<'_> {
     /// Run one command to its end, its ceiling, or `stopped`.
     fn command(&mut self, mut command: Command) -> Result<(), String> {
         let who = self.who;
+        // One pipe for both, joined here and not by the shell: PowerShell writes the reason a
+        // script ended to stderr, and its own redirection turns a program's notes into failures.
+        let (output, both) = std::io::pipe().map_err(|e| e.to_string())?;
         let mut child = command
             .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stdout(both.try_clone().map_err(|e| e.to_string())?)
+            .stderr(both)
             // Codex's script asks "[y/N]" — from /dev/tty when the daemon has one, which would
             // wait forever on a terminal nobody is looking at — unless told nobody is there.
             .env("CODEX_NON_INTERACTIVE", "1")
             .lead_group()
             .spawn()
             .map_err(|e| format!("couldn't start the {who} installer: {e}"))?;
+        // It holds this end of the pipe, which would never close.
+        drop(command);
         let pid = child.id();
         // Quitting the app ends the installer with it.
         let _tracked = crate::runtime::Tracked::new(pid);
         let (tx, rx) = std::sync::mpsc::channel::<String>();
-        let stdout = child.stdout.take().expect("piped");
         // Drained on a thread so a chatty installer never fills the pipe and stalls mid-write.
         std::thread::spawn(move || {
-            let mut reader = BufReader::new(stdout);
+            let mut reader = BufReader::new(output);
             let mut buf = Vec::new();
             while reader.read_until(b'\n', &mut buf).is_ok_and(|n| n > 0) {
                 let _ = tx.send(String::from_utf8_lossy(&buf).trim_end().to_string());
@@ -491,7 +494,10 @@ fn shell(command: &str) -> Command {
     {
         let mut c = Command::new("powershell");
         c.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command"])
-            .arg(format!("& {{ {command} }} *>&1"));
+            .arg(command)
+            // Started from PowerShell 7, this would load 7's modules and lose `Get-FileHash`,
+            // which the vendors' scripts check their downloads with.
+            .env_remove("PSModulePath");
         c
     }
     #[cfg(not(windows))]
@@ -573,11 +579,35 @@ mod tests {
     #[ignore = "installs four programs into this user's home"]
     fn every_agents_installer_really_installs_it() {
         crate::path::adopt_shell_path();
+        let mut failed = Vec::new();
         for program in ["claude", "codex", "agy", "opencode"] {
-            run(program, |line| println!("{line}"), || false)
-                .unwrap_or_else(|why| panic!("{program}: {why}"));
-            assert!(works(program), "{program}");
+            match run(program, |line| println!("{line}"), || false) {
+                Ok(()) if works(program) => {}
+                other => failed.push(format!("{program}: {other:?}")),
+            }
         }
+        assert!(failed.is_empty(), "{failed:#?}");
+    }
+
+    /// PowerShell's own error once went nowhere, and the person read "exited with code 1".
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_installer_that_fails_says_why() {
+        let mut seen = String::new();
+        let result = Run {
+            who: "Fake",
+            line: &mut |line: &str| seen.push_str(line),
+            stopped: &|| false,
+            ceiling: CEILING,
+        }
+        .command(shell(
+            "cmd /c 'echo a note>&2'; Get-FileHash $env:ComSpec | Out-Null; throw 'the reason'",
+        ));
+        assert!(result.is_err());
+        assert!(
+            seen.contains("a note") && seen.contains("the reason"),
+            "{seen}"
+        );
     }
 
     #[test]
