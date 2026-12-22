@@ -593,6 +593,15 @@ pub const QA_AGENT: &str = include_str!("team/agents/qa.md");
 mod tests {
     use super::*;
 
+    /// A Windows checkout without `.gitattributes` embeds CRLF, and no agent file is parsed.
+    #[test]
+    fn embedded_agents_keep_their_names_in_every_agents_form() {
+        for (path, body) in agents() {
+            assert!(!body.contains('\r'), "{path} was embedded with CRLF");
+            assert!(antigravity_agent(body).contains("\nname: "), "{path}");
+        }
+    }
+
     /// Focused CI review has four coverage areas and no orchestration; coding retains its team.
     #[test]
     fn ci_review_uses_one_reviewer_and_explicit_coverage() {

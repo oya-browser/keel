@@ -130,7 +130,7 @@ const CEILING: Duration = Duration::from_secs(60);
 /// and the timeout is the only thing that ends it. `git log` on a real repository is well past
 /// 64 KB.
 pub fn output(command: Command) -> std::io::Result<Output> {
-    let mut named = same(&command);
+    let mut named = same(&command, true);
     let out = output_within(command, CEILING)?;
     // Git's advice for a commit by nobody. The setting's name is the part no language translates.
     let nobody = !out.status.success()
@@ -138,6 +138,25 @@ pub fn output(command: Command) -> std::io::Result<Output> {
     if !nobody {
         return Ok(out);
     }
+    let answer = |args: &[&str]| {
+        let mut ask = same(&named, false);
+        ask.args(args);
+        output_within(ask, CEILING)
+            .is_ok_and(|said| said.status.success() && said.stdout.trim_ascii() != b"false")
+    };
+    // They told Git to refuse rather than guess who they are.
+    if answer(&["config", "--bool", "user.useConfigOnly"]) {
+        return Ok(out);
+    }
+    // Only the half nobody set: `author.name` may be there without a `user.name`.
+    let missing: Vec<&str> = [
+        ("GIT_AUTHOR_IDENT", "GIT_AUTHOR_NAME"),
+        ("GIT_COMMITTER_IDENT", "GIT_COMMITTER_NAME"),
+    ]
+    .into_iter()
+    .filter(|(ident, _)| !answer(&["var", ident]))
+    .map(|(_, name)| name)
+    .collect();
     // `NOBODY` gave it an email, so the name is what is missing: a Linux account without a full
     // name has none, and nothing below the person's own settings can supply one beforehand.
     let name = ["USER", "USERNAME"]
@@ -148,16 +167,18 @@ pub fn output(command: Command) -> std::io::Result<Output> {
                 .filter(|name| !name.trim().is_empty())
         })
         .unwrap_or_else(|| "Oya Factory".into());
-    named
-        .env("GIT_AUTHOR_NAME", &name)
-        .env("GIT_COMMITTER_NAME", &name);
+    for key in missing {
+        named.env(key, &name);
+    }
     output_within(named, CEILING)
 }
 
-/// The same program, arguments, folder and environment, to run a second time.
-fn same(command: &Command) -> Command {
+/// The same program, folder and environment, and its arguments where `whole`, to run again.
+fn same(command: &Command, whole: bool) -> Command {
     let mut again = Command::new(command.get_program());
-    again.args(command.get_args());
+    if whole {
+        again.args(command.get_args());
+    }
     if let Some(dir) = command.get_current_dir() {
         again.current_dir(dir);
     }
@@ -747,5 +768,14 @@ mod tests {
         git(&["config", "user.name", ""]);
         git(&["commit", "-q", "--allow-empty", "-m", "three"]);
         assert!(!git(&["log", "-1", "--format=%an"]).is_empty());
+        // The half that is set stays theirs.
+        git(&["config", "author.name", "Real Person"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "four"]);
+        assert_eq!(git(&["log", "-1", "--format=%an"]), "Real Person");
+        // Told to refuse rather than guess, Git's refusal stands.
+        git(&["config", "user.useConfigOnly", "true"]);
+        let mut refused = command(root);
+        refused.args(["commit", "-q", "--allow-empty", "-m", "five"]);
+        assert!(!output(refused).unwrap().status.success());
     }
 }

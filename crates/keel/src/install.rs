@@ -276,10 +276,11 @@ pub fn run(
     if works(program) {
         return Ok(());
     }
-    // Every download here is curl's, which most desktops lack: "exited with code 127" said nothing.
+    // Every download but npm's is curl's, which most desktops lack: "exited with code 127" said nothing.
     if cfg!(target_os = "linux")
         && (installer.how == How::Distribution
-            || crate::permissions::find_on_path("curl").is_none())
+            || !matches!(installer.how, How::Npm(_))
+                && crate::permissions::find_on_path("curl").is_none())
     {
         return Err(FROM_THE_DISTRIBUTION.into());
     }

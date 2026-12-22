@@ -14,6 +14,7 @@ All notable changes to Keel are recorded here. Format follows Keep a Changelog.
 - Fixed work not being saved on a computer where Git has no name or email.
 - New projects start with their files committed, so Changes shows only your work and a lane can have its own branch from the start.
 - Starting the preview or running the checks of a new project no longer leaves changed files you didn't make.
+- Fixed the agent team on Windows: Codex and Antigravity members had no name, and Antigravity's were moved out of the project.
 - Agents no longer ask permission to use Oya Factory's own task notes.
 - Fixed the Start window showing "Not installed" for an agent it had just installed.
 - Added a default workspace in Settings.

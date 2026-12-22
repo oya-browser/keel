@@ -297,7 +297,13 @@ fn have_what_they_need(
 ) {
     static TRIED: std::sync::Mutex<std::collections::BTreeSet<String>> =
         std::sync::Mutex::new(std::collections::BTreeSet::new());
-    let first = |what: &str| !stopped() && (TRIED.locked().insert(what.to_string()) || asked);
+    // Once a press as well: repositories side by side that need the same missing tool.
+    let now = std::cell::RefCell::new(std::collections::BTreeSet::new());
+    let first = |what: &str| {
+        !stopped()
+            && now.borrow_mut().insert(what.to_string())
+            && (TRIED.locked().insert(what.to_string()) || asked)
+    };
     let packages_too = may_install_packages(root, asked);
     for check in checks {
         let dir = root.join(&check.dir);

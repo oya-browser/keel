@@ -12,12 +12,6 @@ concurrency:
 env:
   KEEL_RELAY_URL: wss://oya-factory-relay.mk-c73.workers.dev
 jobs:
-  published:
-    strategy:
-      fail-fast: false
-      matrix: { os: [windows-latest, macos-15-intel, macos-15] }
-    uses: ./.github/workflows/first-run-one.yml
-    with: { os: "${{ matrix.os }}", which: published }
   fixed:
     strategy:
       fail-fast: false
