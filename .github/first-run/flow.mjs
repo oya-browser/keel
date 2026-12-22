@@ -21,7 +21,7 @@ async function windows() {
   const at = (pick) => run(`(()=>{const e=${pick}; if(!e) return null; e.scrollIntoView({block:'nearest'}); const r=e.getBoundingClientRect(); return [r.x+r.width/2,r.y+r.height/2]})()`);
   return {
     text: () => run("document.body.innerText"),
-    click: async (words) => { const p = await at(`[...document.querySelectorAll('button,[role=radio],[role=menuitem],[role=tab]')].filter(e=>!e.disabled&&e.offsetParent&&e.innerText.trim().startsWith(${JSON.stringify(words)})).at(-1)`); if (p) await press(p); return !!p; },
+    click: async (words) => { const p = await at(`[...document.querySelectorAll('button,[role=radio],[role=menuitem],[role=tab]')].filter(e=>!e.disabled&&e.offsetParent&&(e.innerText.trim().startsWith(${JSON.stringify(words)})||(e.ariaLabel??"").startsWith(${JSON.stringify(words)}))).at(-1)`); if (p) await press(p); return !!p; },
     type: async (words) => { const p = await at("[...document.querySelectorAll('textarea')].filter(e=>e.offsetParent).at(-1)"); if (!p) return false; await press(p); await send("Input.insertText", { text: words }); await sleep(300); for (const type of ["keyDown", "keyUp"]) await send("Input.dispatchKeyEvent", { type, key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: type === "keyDown" ? "\r" : undefined }); return true; },
     shot: async (file) => writeFileSync(file, Buffer.from((await send("Page.captureScreenshot")).data, "base64")),
   };
@@ -38,7 +38,7 @@ async function until(words, seconds) {
   while (Date.now() < end) { text = (await ui.text()) ?? ""; const hit = words.find((w) => text.includes(w)); if (hit) return hit; await sleep(1000); }
   say("waited for", words.join(" | "), "and saw:", text.replace(/\s+/g, " ").slice(-700));
 }
-async function click(words, wait = 1500) { for (let i = 0; i < 8; i++) { if (await ui.click(words)) { await sleep(wait); return true; } await sleep(1000); } say("no button:", words); await shot("no-button"); return false; }
+async function click(words, wait = 1500) { for (let i = 0; i < 8; i++) { for (const w of [words].flat()) if (await ui.click(w)) { await sleep(wait); return true; } await sleep(1000); } say("no button:", words); await shot("no-button"); return false; }
 const fail = (why) => { bad.push(why); say("PROBLEM:", why); };
 const line = async (re) => ((await ui.text()) ?? "").split("\n").filter((l) => re.test(l)).slice(0, 4).join(" / ");
 
@@ -48,17 +48,19 @@ await click("New project"); await until(["Create project"], 10); await shot("new
 await click("Create project");
 if (!await until(["Set up and start"], 60)) fail("the project was not created");
 await shot("start");
+let done = 0;
 for (const agent of ["Claude", "Codex", "Antigravity"]) {
   await click(agent);
   const began = Date.now();
-  if (!await click("Set up and start", 500) && !await click("Continue setup", 500)) { fail(`${agent}: nothing to press`); continue; }
+  if (!await click(["Set up and start", "Continue setup"], 500)) { fail(`${agent}: nothing to press`); continue; }
   const got = await until(["Finish signing in", "Couldn't", "Couldn’t", "Open lane anyway"], 240);
   await shot(agent); say(agent, "→", got, `after ${((Date.now() - began) / 1000).toFixed(0)}s`);
   if (got !== "Finish signing in") fail(`${agent}: ${await line(/Couldn/) || "no sign-in step"}`);
   await until(["Open the sign-in page"], 20); await click("Cancel", 4000); await shot(`${agent}-cancelled`);
-  if (await until(["Set up and start"], 2)) fail(`${agent}: still says it is not installed`);
+  const missing = ((await ui.text()) ?? "").split("Not installed").length - 1;
+  if (missing > 3 - done++) fail(`${agent}: still says it is not installed`);
 }
-await click("OpenCode"); await click("Set up and start", 500) || await click("Start with", 500) || await click("Continue setup", 500);
+await click("OpenCode"); await click(["Set up and start", "Start with", "Continue setup"], 500);
 if (!await until(["What are we building"], 240)) fail(`OpenCode: ${await line(/Couldn/) || "no lane"}`);
 await shot("opencode-lane");
 await ui.type("Create hello.html with a heading that says Hello") || fail("nowhere to type");
@@ -72,7 +74,7 @@ say("first message →", ended, "| questions asked:", cards, "|", await line(/No
 if (ended !== "See changes" || /Not saved|was not committed/.test(await ui.text())) fail(`first message: ${ended} ${await line(/Not saved|was not committed/)}`);
 if (cards) fail(`${cards} questions before a new file`);
 // Claude signed out: the message has to end in a way to sign in.
-await click("New lane"); await click("In the project"); await until(["What are we building"], 15);
+await click("New lane in"); await click("In the project"); await until(["What are we building"], 15);
 await ui.type("Say hello"); const out = await until(["Sign in", "Did not finish", "Failed"], 90);
 await sleep(2000); await shot("claude-signed-out"); say("signed-out Claude →", await line(/sign|log ?in|missing|Failed/i));
 if (out !== "Sign in" && !/Sign in/.test(await ui.text())) fail("signed-out Claude offers no sign-in");

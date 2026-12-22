@@ -5,10 +5,46 @@ on:
     inputs:
       os: { type: string, required: true }
       which: { type: string, required: true }
+      triple: { type: string, default: "" }
+      bundle: { type: string, default: "" }
+env:
+  KEEL_RELAY_URL: wss://oya-factory-relay.mk-c73.workers.dev
 permissions:
   contents: read
 jobs:
+  build:
+    if: inputs.which == 'fixed'
+    runs-on: ${{ inputs.os }}
+    timeout-minutes: 60
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+        with: { toolchain: stable }
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          shared-key: ${{ runner.os == 'Windows' && 'release-windows' || 'release-macos' }}
+          save-if: false
+          workspaces: |
+            .
+            desktop/src-tauri
+      - run: packaging/sidecar.sh release ${{ inputs.triple }}
+      - working-directory: desktop
+        run: |
+          npm install -g pnpm@10
+          pnpm install --frozen-lockfile
+          pnpm runtime:stage ${{ inputs.triple }}
+          echo '{"bundle":{"createUpdaterArtifacts":false,"macOS":{"signingIdentity":"-"}}}' > "$RUNNER_TEMP/c.json"
+          pnpm tauri build --target ${{ inputs.triple }} --bundles ${{ inputs.bundle }} --config "$RUNNER_TEMP/c.json"
+          mkdir -p ../out; cd src-tauri/target/${{ inputs.triple }}/release/bundle
+          if [ ${{ inputs.bundle }} = app ]; then ditto -c -k --keepParent macos/*.app "$GITHUB_WORKSPACE/out/app.zip"; else cp nsis/*-setup.exe "$GITHUB_WORKSPACE/out/setup.exe"; fi
+      - uses: actions/upload-artifact@v4
+        with: { name: "app-${{ runner.os }}", path: out, retention-days: 3 }
+
   use:
+    needs: build
+    if: ${{ !cancelled() && needs.build.result != 'failure' }}
     runs-on: ${{ inputs.os }}
     timeout-minutes: 25
     steps:
@@ -25,4 +61,4 @@ jobs:
         run: bash .github/first-run/mac.sh ${{ inputs.which }}
       - if: always()
         uses: actions/upload-artifact@v4
-        with: { name: "shots-${{ runner.os }}-${{ inputs.which }}", path: shots, retention-days: 3 }
+        with: { name: "shots-${{ inputs.os }}-${{ inputs.which }}", path: shots, retention-days: 3 }
