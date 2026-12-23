@@ -7,8 +7,16 @@ All notable changes to Keel are recorded here. Format follows Keep a Changelog.
 ### Changed
 - Oya Factory now installs what a new computer is missing: Git, Node, the GitHub CLI, pnpm, Yarn, Bun, Wrangler and the coding agents. A Mac no longer needs Apple's developer tools or Homebrew to start.
 - A signed-out agent shows a sign-in button on the message that failed. Claude Code, Codex and Antigravity finish in the browser and the message is sent again. Antigravity no longer opens a Google page by itself.
-- Preview and checks install a project's tools and packages first. A project you haven't trusted asks before installing packages.
+- Preview and checks install a project's tools and packages first. In a project you haven't trusted, packages are installed only when you press Run checks or start the preview.
 - Trusting a folder now covers the folders inside it, and trust can be stopped for one of them. Folders trusted before cover only themselves until they are trusted again.
+- Fixed Claude and Codex chat failing on every message in the Linux app.
+- The Linux .deb and .rpm now bring curl, Git and what the agents' installers need. The AppImage says what to install when they are missing.
+- Fixed work not being saved on a computer where Git has no name or email.
+- New projects start with their files committed, so Changes shows only your work and a lane can have its own branch from the start.
+- Starting the preview or running the checks of a new project no longer leaves changed files you didn't make.
+- Fixed the agent team on Windows: Codex and Antigravity members had no name, and Antigravity's were moved out of the project.
+- Agents no longer ask permission to use Oya Factory's own task notes.
+- Fixed the Start window showing "Not installed" for an agent it had just installed.
 - Added a default workspace in Settings.
 - Fixed OpenCode hanging at its first message, and put its commands and edits behind the same approvals as the other agents.
 - Fixed new Cloudflare projects failing to load in the preview.

@@ -44,7 +44,8 @@ pub struct Created {
     pub git_failure: Option<String>,
 }
 
-fn expand(path: &str) -> String {
+/// `~` at the start of a path is the person's home folder.
+pub(crate) fn expand(path: &str) -> String {
     match path.strip_prefix('~') {
         Some(rest) => keel_workspace::home()
             .map(String::from)
@@ -213,11 +214,15 @@ fn scaffold_reserved(
         Ok(out) => Some(crate::git::failure(&out)),
         Err(e) => Some(format!("git could not be started: {e}")),
     };
-    if git_failure.is_some() {
+    if git_failure.is_none() {
+        first_commit(&root);
+    } else {
         // Owed a repository: the first lane installs git (`install::needed` puts it before the
         // agent) and then `init_owed` makes it, so nobody has to know the folder had none.
         let _ = std::fs::create_dir_all(root.join(".keel"));
-        let _ = std::fs::write(root.join(OWED), "");
+        let mut made = Vec::new();
+        files_under(&root, &root, &mut made);
+        let _ = std::fs::write(root.join(OWED), made.join("\n"));
     }
 
     state.set_repo(root.clone());
@@ -228,8 +233,15 @@ fn scaffold_reserved(
     })
 }
 
-/// Written into a project created while git could not run; `init_owed` makes the repository
-/// once it can. Under `.keel/`, Keel's own folder, so it is never mistaken for the person's.
+/// Commit what the project was made with. Without it the first turn's one file sits among the
+/// template's fifty under Changes, and a lane cannot have its own branch: there is nothing to
+/// branch from. Left uncommitted when it fails, which the Git panel shows.
+fn first_commit(root: &camino::Utf8Path) {
+    let _ = crate::worktree::checkpoint(root, "Create project");
+}
+
+/// Written into a project created while git could not run, naming the files it was made with;
+/// `init_owed` makes the repository once it can. Under `.keel/`, Keel's own folder, so it is never mistaken for the person's.
 const OWED: &str = ".keel/git-init-owed";
 
 /// Make the repository a project was created without, now that git runs. Called after a lane
@@ -243,7 +255,35 @@ pub(crate) fn init_owed(repo: &camino::Utf8Path) {
     let mut init = crate::git::command(repo);
     init.arg("init").arg("--quiet");
     if crate::git::output(init).is_ok_and(|out| out.status.success()) {
+        let untouched = as_made(repo, &owed);
         let _ = std::fs::remove_file(owed);
+        let _ = crate::worktree::checkpoint_only(repo, "Create project", &untouched);
+    }
+}
+
+/// The files the marker names that nobody has written since. The person may have worked here for
+/// days before Git arrived, and their files are not part of creating the project.
+fn as_made(repo: &camino::Utf8Path, owed: &camino::Utf8Path) -> Vec<String> {
+    let written = |at: &camino::Utf8Path| std::fs::symlink_metadata(at)?.modified();
+    let Ok(made) = written(owed) else {
+        return Vec::new();
+    };
+    std::fs::read_to_string(owed)
+        .unwrap_or_default()
+        .lines()
+        .filter(|path| written(&repo.join(path)).is_ok_and(|at| at <= made))
+        .map(str::to_string)
+        .collect()
+}
+
+/// Every file below `dir`, as a path from `root`.
+fn files_under(root: &camino::Utf8Path, dir: &camino::Utf8Path, out: &mut Vec<String>) {
+    for entry in dir.read_dir_utf8().into_iter().flatten().flatten() {
+        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            files_under(root, entry.path(), out);
+        } else if let Ok(path) = entry.path().strip_prefix(root) {
+            out.push(path.as_str().replace('\\', "/"));
+        }
     }
 }
 
@@ -263,6 +303,28 @@ mod tests {
         let said = crate::git::failure(&out);
         assert!(said.contains("exit status"), "{said}");
         assert!(said.contains(": "), "no stderr line in {said}");
+    }
+
+    /// Nothing of the template is left for the first turn to be lost in.
+    fn assert_committed(root: &Utf8Path) {
+        let git = |args: &[&str]| crate::git::run(root, args).unwrap();
+        assert_eq!(git(&["log", "--format=%s"]).trim(), "Create project");
+        assert_eq!(git(&["status", "--porcelain"]).trim(), "");
+    }
+
+    #[test]
+    fn a_new_project_starts_with_its_files_committed() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = Utf8Path::from_path(dir.path()).unwrap().to_owned();
+        for template in ["empty", "app", "stack"] {
+            let req: NewProject = serde_json::from_value(
+                serde_json::json!({"parent": parent, "name": template, "template": template}),
+            )
+            .unwrap();
+            let made = scaffold_project(&AppState::new(parent.clone()), req).unwrap();
+            assert_eq!(made.git_failure, None);
+            assert_committed(Utf8Path::new(&made.path));
+        }
     }
 
     /// A git that cannot run — missing, or Apple's stub before the Command Line Tools are
@@ -296,7 +358,29 @@ mod tests {
             init_owed(root);
             assert!(root.join(".git").exists());
             assert!(!root.join(OWED).exists());
+            assert_committed(root);
         }
+    }
+
+    /// Days may pass before Git arrives, and what the person did meanwhile is theirs to commit.
+    #[test]
+    fn a_late_first_commit_leaves_the_persons_own_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = Utf8Path::from_path(dir.path()).unwrap().to_owned();
+        let req: NewProject =
+            serde_json::from_value(serde_json::json!({"parent": parent, "name": "demo"})).unwrap();
+        let no_git = |_: &Utf8Path| Err(std::io::Error::from(std::io::ErrorKind::NotFound));
+        let made = scaffold_project_with(&AppState::new(parent), req, no_git).unwrap();
+        let root = Utf8Path::new(&made.path);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        std::fs::write(root.join("mine.txt"), "mine").unwrap();
+        std::fs::write(root.join("README.md"), "mine").unwrap();
+        init_owed(root);
+        let git = |args: &[&str]| crate::git::run(root, args).unwrap();
+        assert!(git(&["ls-files"]).contains("CLAUDE.md"));
+        let left = git(&["status", "--porcelain"]);
+        assert_eq!(left.lines().count(), 2, "{left}");
+        assert!(left.contains("mine.txt") && left.contains("README.md"));
     }
 
     /// Receipts written before `git_failure` existed still replay.

@@ -44,10 +44,24 @@ const QUIET: &[(&str, &str)] = &[
     ("GIT_CONFIG_VALUE_0", "false"),
 ];
 
+/// The address on a commit where nobody has set one. Git makes one up from the computer's name and
+/// refuses the commit when it cannot, which is most new Windows and Linux computers: the first
+/// turn's work was then not saved. Git reads `EMAIL` only when no `user.email` is configured.
+const NOBODY: &str = "oya-factory@localhost";
+
+/// The person's own `EMAIL` when they have one.
+fn fallback_email() -> std::ffi::OsString {
+    std::env::var_os("EMAIL")
+        .filter(|set| !set.is_empty())
+        .unwrap_or_else(|| NOBODY.into())
+}
+
 /// `git`, in `root`, that will never stop to ask a human something.
 pub fn command(root: &Utf8Path) -> Command {
     let mut c = Command::new("git");
-    c.current_dir(root).env_remove("SSH_ASKPASS");
+    c.current_dir(root)
+        .env_remove("SSH_ASKPASS")
+        .env("EMAIL", fallback_email());
     for (k, v) in QUIET {
         c.env(k, v);
     }
@@ -57,7 +71,9 @@ pub fn command(root: &Utf8Path) -> Command {
 /// The same, for the paths that stream a command's output as it runs.
 pub fn tokio_command(root: &Utf8Path) -> tokio::process::Command {
     let mut c = tokio::process::Command::new("git");
-    c.current_dir(root).env_remove("SSH_ASKPASS");
+    c.current_dir(root)
+        .env_remove("SSH_ASKPASS")
+        .env("EMAIL", fallback_email());
     for (k, v) in QUIET {
         c.env(k, v);
     }
@@ -114,7 +130,65 @@ const CEILING: Duration = Duration::from_secs(60);
 /// and the timeout is the only thing that ends it. `git log` on a real repository is well past
 /// 64 KB.
 pub fn output(command: Command) -> std::io::Result<Output> {
-    output_within(command, CEILING)
+    let mut named = same(&command, true);
+    let out = output_within(command, CEILING)?;
+    // Git's advice for a commit by nobody. The setting's name is the part no language translates.
+    let nobody = !out.status.success()
+        && String::from_utf8_lossy(&out.stderr).contains("git config --global user.name");
+    if !nobody {
+        return Ok(out);
+    }
+    let answer = |args: &[&str]| {
+        let mut ask = same(&named, false);
+        ask.args(args);
+        output_within(ask, CEILING)
+            .is_ok_and(|said| said.status.success() && said.stdout.trim_ascii() != b"false")
+    };
+    // They told Git to refuse rather than guess who they are.
+    if answer(&["config", "--bool", "user.useConfigOnly"]) {
+        return Ok(out);
+    }
+    // Only the half nobody set: `author.name` may be there without a `user.name`.
+    let missing: Vec<&str> = [
+        ("GIT_AUTHOR_IDENT", "GIT_AUTHOR_NAME"),
+        ("GIT_COMMITTER_IDENT", "GIT_COMMITTER_NAME"),
+    ]
+    .into_iter()
+    .filter(|(ident, _)| !answer(&["var", ident]))
+    .map(|(_, name)| name)
+    .collect();
+    // `NOBODY` gave it an email, so the name is what is missing: a Linux account without a full
+    // name has none, and nothing below the person's own settings can supply one beforehand.
+    let name = ["USER", "USERNAME"]
+        .iter()
+        .find_map(|key| {
+            std::env::var(key)
+                .ok()
+                .filter(|name| !name.trim().is_empty())
+        })
+        .unwrap_or_else(|| "Oya Factory".into());
+    for key in missing {
+        named.env(key, &name);
+    }
+    output_within(named, CEILING)
+}
+
+/// The same program, folder and environment, and its arguments where `whole`, to run again.
+fn same(command: &Command, whole: bool) -> Command {
+    let mut again = Command::new(command.get_program());
+    if whole {
+        again.args(command.get_args());
+    }
+    if let Some(dir) = command.get_current_dir() {
+        again.current_dir(dir);
+    }
+    for (key, value) in command.get_envs() {
+        match value {
+            Some(value) => again.env(key, value),
+            None => again.env_remove(key),
+        };
+    }
+    again
 }
 
 /// The same, with the ceiling named — so a test can assert the timeout without sitting through it.
@@ -664,5 +738,44 @@ mod tests {
         let error =
             bounded_before(command, Instant::now() + Duration::from_secs(5), 1024).unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+    }
+
+    /// A new computer's Git has no name or email, and a turn's work is committed all the same.
+    /// One that is set is the one used.
+    #[test]
+    fn a_commit_needs_no_git_identity_and_keeps_one_that_is_set() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = Utf8Path::from_path(dir.path()).unwrap();
+        let git = |args: &[&str]| {
+            let mut c = command(root);
+            c.args(args)
+                .env("GIT_CONFIG_GLOBAL", root.join("none"))
+                .env("GIT_CONFIG_NOSYSTEM", "1");
+            let out = output(c).unwrap();
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
+        };
+        git(&["init", "-q"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "one"]);
+        assert_eq!(
+            git(&["log", "-1", "--format=%ae"]),
+            fallback_email().to_string_lossy()
+        );
+        git(&["config", "user.email", "me@example.com"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "two"]);
+        assert_eq!(git(&["log", "-1", "--format=%ae"]), "me@example.com");
+        // What an account with no full name gives Git.
+        git(&["config", "user.name", ""]);
+        git(&["commit", "-q", "--allow-empty", "-m", "three"]);
+        assert!(!git(&["log", "-1", "--format=%an"]).is_empty());
+        // The half that is set stays theirs.
+        git(&["config", "author.name", "Real Person"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "four"]);
+        assert_eq!(git(&["log", "-1", "--format=%an"]), "Real Person");
+        // Told to refuse rather than guess, Git's refusal stands.
+        git(&["config", "user.useConfigOnly", "true"]);
+        let mut refused = command(root);
+        refused.args(["commit", "-q", "--allow-empty", "-m", "five"]);
+        assert!(!output(refused).unwrap().status.success());
     }
 }

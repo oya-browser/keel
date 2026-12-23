@@ -61,11 +61,13 @@
     },
     "linux": {
       "deb": {
+        "depends": ["curl", "git", "perl", "xdg-utils"],
         "files": {
           "/usr/share/metainfo/ai.oya.factory.metainfo.xml": "linux/ai.oya.factory.metainfo.xml"
         }
       },
       "rpm": {
+        "depends": ["curl", "git", "/usr/bin/shasum", "xdg-utils"],
         "files": {
           "/usr/share/metainfo/ai.oya.factory.metainfo.xml": "linux/ai.oya.factory.metainfo.xml"
         }

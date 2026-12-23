@@ -546,10 +546,8 @@ pub fn commit_all(checkout: &Utf8Path, message: &str) -> Result<bool, String> {
 /// `am` is under way, because finishing the person's operation under a turn's prompt is not
 /// Keel's to do.
 ///
-/// Over the whole tree, so tests only now: a turn commits its own files, through
-/// `checkpoint_only`. Kept because the refusals above are the automatic commit's either way, and
-/// these are the tests that pin them.
-#[cfg(test)]
+/// Over the whole tree, so only for a project Keel has just written: a turn commits its own files,
+/// through `checkpoint_only`.
 pub fn checkpoint(checkout: &Utf8Path, message: &str) -> Result<bool, String> {
     commit_every(checkout, message, true, None)
 }

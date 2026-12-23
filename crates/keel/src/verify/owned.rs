@@ -1,5 +1,5 @@
 //! Manual checks use the ordinary checkout claim and persist their exact execution-time captures.
-use super::{GateEvent, run_all};
+use super::{GateEvent, run_asked};
 use crate::{
     delivery::CheckEvidence,
     serve::{AppState, Held},
@@ -71,7 +71,7 @@ pub(crate) async fn check_owned(
         Ok::<_, String>((held, token, key, evidence))
     })
     .await?;
-    let verdict = run_all(&checkout, sink, || {
+    let verdict = run_asked(&checkout, sink, || {
         cancelled()
             || state.repo() != root
             || state.was_interrupted(&key, token)

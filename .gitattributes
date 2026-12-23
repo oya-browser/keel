@@ -1,0 +1,3 @@
+# The daemon embeds its templates as they are checked out. Git for Windows converts to CRLF unless
+# told otherwise, and a Windows release then wrote agent files with no name or description.
+* text=auto eol=lf

@@ -190,23 +190,29 @@ fn runtime_command(
     command
 }
 
+/// Node and the helper as each package lays them out: beside the binary on Windows, in the
+/// bundle's Resources on macOS, and in the package's library folder on Linux. Without the last,
+/// every Claude and Codex chat message on Linux failed.
+fn packaged_helper(dir: &std::path::Path) -> Option<(std::path::PathBuf, std::path::PathBuf)> {
+    let node = dir.join(format!("keel-node{}", std::env::consts::EXE_SUFFIX));
+    [
+        "runtime",
+        "../Resources/runtime",
+        "../lib/Oya Factory/runtime",
+    ]
+    .map(|folder| dir.join(folder).join("keel-runtime.mjs"))
+    .into_iter()
+    .find(|helper| node.is_file() && helper.is_file())
+    .map(|helper| (node, helper))
+}
+
 fn helper_paths() -> Result<(std::path::PathBuf, std::path::PathBuf), String> {
     let executable = std::env::current_exe().map_err(|e| e.to_string())?;
     let dir = executable
         .parent()
         .ok_or("The executable has no directory")?;
-    let node = dir.join(if cfg!(windows) {
-        "keel-node.exe"
-    } else {
-        "keel-node"
-    });
-    for helper in [
-        dir.join("runtime/keel-runtime.mjs"),
-        dir.join("../Resources/runtime/keel-runtime.mjs"),
-    ] {
-        if node.is_file() && helper.is_file() {
-            return Ok((node, helper));
-        }
+    if let Some(packaged) = packaged_helper(dir) {
+        return Ok(packaged);
     }
     #[cfg(debug_assertions)]
     {

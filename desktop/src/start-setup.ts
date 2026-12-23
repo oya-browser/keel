@@ -47,6 +47,8 @@ export function useSetup(path: string | undefined, ready: () => void) {
     useStore.getState().ensure(path).then(read).then(put, () => put(null));
     return () => { live = false; clearTimeout(late); run.current?.stream?.close(); run.current = undefined; };
   }, [path]);
+  // What finished before a stop or a failure is on the cards too, which said "Not installed" still.
+  const look = () => { if (path) void useStore.getState().ensure(path).then(read).then(setAgents, () => {}); };
   async function start(agent: Agent) {
     if (!path || run.current) return;
     const mine: { stream?: Stream } = {};
@@ -58,12 +60,14 @@ export function useSetup(path: string | undefined, ready: () => void) {
       if (run.current === mine) ready();
     } catch (e) {
       say({ failed: e instanceof Error ? e.message : String(e) });
+      look();
     } finally { if (run.current === mine) run.current = undefined; }
   }
   function cancel() {
     run.current?.stream?.close();
     run.current = undefined;
     setSetup({ stopped: true });
+    look();
   }
   return { agents, setup, start, cancel };
 }

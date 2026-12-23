@@ -548,9 +548,13 @@ fn developer_shim(path: &std::path::Path) -> bool {
     const SHIMS: &[&str] = &[
         "git", "python3", "pip3", "make", "clang", "cc", "swift", "xcrun",
     ];
-    path.file_name()
-        .and_then(|n| n.to_str())
-        .is_some_and(|n| SHIMS.contains(&n))
+    // Only a Mac has them. Asked on Linux, every distribution's own Git, make and Python counted
+    // as missing.
+    cfg!(target_os = "macos")
+        && path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| SHIMS.contains(&n))
 }
 
 /// The first `name` on `PATH`, found by reading the directories — never by running it.
@@ -1095,6 +1099,14 @@ pub async fn remove(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A distribution's own Git is a real one.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_has_no_apple_stubs() {
+        assert!(!developer_shim(std::path::Path::new("/usr/bin/git")));
+    }
+
     use camino::Utf8PathBuf;
     use tempfile::TempDir;
 
