@@ -5,6 +5,8 @@ All notable changes to Keel are recorded here. Format follows Keep a Changelog.
 ## [Unreleased]
 
 ### Changed
+- Saving your work for a pull request and opening one now wait for the running turn and then happen by themselves, instead of failing with "An agent or Git operation is using this checkout".
+- An agent's `gh pr create` is now reviewed in the folder and branch it names. One run from another folder no longer asks you to save work in the project.
 - Oya Factory now installs what a new computer is missing: Git, Node, the GitHub CLI, pnpm, Yarn, Bun, Wrangler and the coding agents. A Mac no longer needs Apple's developer tools or Homebrew to start.
 - A signed-out agent shows a sign-in button on the message that failed. Claude Code, Codex and Antigravity finish in the browser and the message is sent again. Antigravity no longer opens a Google page by itself.
 - Preview and checks install a project's tools and packages first. In a project you haven't trusted, packages are installed only when you press Run checks or start the preview.

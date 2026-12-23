@@ -1,8 +1,9 @@
 // "Open pull request" in one click, for people who have never branched or committed: Oya Factory takes
 // the git steps itself — a branch when the lane is on the project's main line, a commit of
 // everything, then the pull request, which pushes. Each step is an existing daemon route.
-import { post, type Endpoint } from "./api";
-import { openPullRequest } from "./prereview";
+import { create } from "zustand";
+import { HttpError, post, type Endpoint } from "./api";
+import { openPullRequest, startReview } from "./prereview";
 import { promptAttachments } from "./prompt-attachments";
 import type { Lane } from "./store";
 
@@ -70,24 +71,82 @@ export function branchName(title: string, suffix = Math.random().toString(36).sl
 /** Whether the lane is on a branch a pull request cannot come from, and so needs one of its own. */
 export const needsBranch = (l: Pick<Lane, "wt" | "git">) => !l.wt && (!l.git?.branch || MAIN_LINE.test(l.git.branch));
 
-/** Branch if needed, commit if needed, open. Resolves once the opening has started; its progress
- *  and its link are the pull-request run's, which the dock already draws. */
-export async function ship(lane: string, l: Lane, ep: Endpoint, step: (s: ShipStep) => void): Promise<boolean> {
-  const title = shipTitle(l);
-  await prepare(l, ep, title, step);
-  step("open");
-  return openPullRequest(ep, l.wt, { title, draft: false }, lane);
+/** A lane's save under way. Kept here, not in the card: a card unmounts when its lane is switched,
+ *  and coming back to an idle button over a save still waiting invited a second branch. */
+export interface Saving { id?: symbol; step?: ShipStep; waiting?: boolean; error?: string }
+const useSavings = create<Record<string, Saving | undefined>>(() => ({}));
+export const useSaving = (lane: string) => useSavings((s) => s[lane]);
+export const clearSaving = (lane: string) => useSavings.setState({ [lane]: undefined });
+
+/** The lane as it is now, its git read again: one closed meanwhile is nothing, and ends its save. */
+type Current = () => Promise<Lane | undefined>;
+
+/** How often a save tries again for a folder in use, and when it gives up: Open's own ceiling. */
+const RETRY_MS = 1000;
+const WAIT_MS = 15 * 60 * 1000;
+const CONFLICT = 409;
+const GAVE_UP = "the folder stayed in use for 15 minutes. Try again when the work in it finishes.";
+
+/** Run `git`, again and again while a turn holds the folder. Refusing instead was the whole
+ *  failure: the card appears because the agent asked for a pull request, so its own turn is still
+ *  running when the person presses Save. False when the person cancelled it: the record is gone, or is a later save's. */
+async function whenFree(lane: string, id: symbol, current: Current, git: (l: Lane) => Promise<unknown>): Promise<boolean> {
+  const until = Date.now() + WAIT_MS;
+  const cancelled = () => useSavings.getState()[lane]?.id !== id;
+  for (;;) {
+    try {
+      const l = await current();
+      if (!l && !cancelled()) clearSaving(lane);
+      if (!l || cancelled()) return false;
+      await git(l);
+      return !cancelled();
+    } catch (e) {
+      if (!(e instanceof HttpError) || e.status !== CONFLICT) throw e;
+      if (Date.now() > until) throw new Error(GAVE_UP, { cause: e });
+    }
+    if (cancelled()) return false;
+    useSavings.setState((s) => ({ [lane]: { ...s[lane], waiting: true } }));
+    await new Promise((resolve) => setTimeout(resolve, RETRY_MS));
+    if (cancelled()) return false;
+  }
 }
 
-/** The git half on its own: a branch off the main line, then everything committed as `message`.
- *  Shared with "Commit your changes first", which otherwise had no way off `main`. */
-export async function prepare(l: Lane, ep: Endpoint, message: string, step: (s: ShipStep) => void = () => {}): Promise<void> {
-  if (needsBranch(l)) {
-    step("branch");
-    await post(ep, "/api/git/branch", { action: "create", name: branchName(message) });
-  }
-  if (l.git && unsaved(l.git)) {
+/** A branch off the main line if needed, everything committed as `message`, then `next`. One at a
+ *  time per lane. `current` is read again on every try, because the turn waited for may have
+ *  branched or committed itself. */
+async function save(lane: string, current: Current, ep: Endpoint, message: string, next: () => Promise<unknown>): Promise<void> {
+  if (useSavings.getState()[lane]?.step) return;
+  const id = Symbol(lane);
+  const step = (now: ShipStep) => useSavings.setState({ [lane]: { id, step: now } });
+  step("branch");
+  try {
+    const branched = await whenFree(lane, id, current, async (l) => {
+      if (needsBranch(l)) await post(ep, "/api/git/branch", { action: "create", name: branchName(message) });
+    });
+    if (!branched) return;
     step("commit");
-    await post(ep, "/api/git/commit", { message }, { wt: l.wt });
+    const saved = await whenFree(lane, id, current, async (l) => {
+      if (l.git && unsaved(l.git)) await post(ep, "/api/git/commit", { message }, { wt: l.wt });
+    });
+    if (!saved) return;
+    step("open");
+    await next();
+    clearSaving(lane);
+  } catch (e) {
+    if (useSavings.getState()[lane]?.id === id) useSavings.setState({ [lane]: { error: e instanceof Error ? e.message : String(e) } });
   }
 }
+
+/** Save, then open. The opening's progress and link are the pull-request run's, which the dock draws. */
+export async function ship(lane: string, current: Current, ep: Endpoint): Promise<void> {
+  const l = await current();
+  if (!l) return;
+  const title = shipTitle(l);
+  return save(lane, current, ep, title, async () => {
+    if (!(await openPullRequest(ep, l.wt, { title, draft: false }, lane))) throw new Error("Couldn’t start. Try again in a moment.");
+  });
+}
+
+/** Save under the person's own name for it, then review: "Save and continue". */
+export const saveAndReview = (lane: string, current: Current, ep: Endpoint, message: string): Promise<void> =>
+  save(lane, current, ep, message, async () => startReview(lane, ep, (await current())?.wt));

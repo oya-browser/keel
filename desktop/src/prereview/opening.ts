@@ -1,18 +1,21 @@
 // Stream ownership survives panel remounts and cannot convert a failed/partial open into success.
 import { url, type Endpoint } from "../api";
-import { clear, runOf, start, useRun } from "../runs";
+import { cancel, clear, runOf, start, useRun } from "../runs";
+import type { Waiting } from "../delivery/model";
 import type { Arrived } from "../stream.worker";
 import { LOG_LINES } from "./constants";
 
 /** User input travels with explicit target guards instead of relying on a later current branch. */
 export interface OpeningInput { title: string; body?: string; draft: boolean; base?: string; head?: string; branch?: string }
 /** Stream completion and a returned PR link are separate facts, preserving uncertain results. */
-export interface PrRun { lines: string[]; result?: "done" | "failed"; complete?: boolean; error?: string; link?: string; existing?: boolean; actualHead?: string; /** What went into it: the last commit's title, and how many commits and files the base lacked. */ saved?: { title?: string; commits?: number; files?: number }; target?: { branch?: string; head?: string; base?: string } }
+export interface PrRun { lines: string[]; /** Who holds the folder while this waits for it. */ waiting?: Waiting | null; result?: "done" | "failed"; complete?: boolean; error?: string; link?: string; existing?: boolean; actualHead?: string; /** What went into it: the last commit's title, and how many commits and files the base lacked. */ saved?: { title?: string; commits?: number; files?: number }; target?: { branch?: string; head?: string; base?: string } }
 
 /** A restarted daemon at a reused port cannot inherit another endpoint's publication state. */
 export const prKey = (ep: Endpoint, wt?: string) => JSON.stringify(["pr", ep.port, ep.token, wt]);
 export const usePrRun = (ep: Endpoint, wt?: string) => useRun<PrRun>(prKey(ep, wt));
 export const prRun = (ep: Endpoint, wt?: string) => runOf<PrRun>(prKey(ep, wt));
+/** Closing the stream is what tells the daemon to stop waiting. */
+export const stopWaiting = (ep: Endpoint, wt?: string) => cancel(prKey(ep, wt));
 export const clearOpening = (ep: Endpoint, wt?: string) => clear(prKey(ep, wt));
 
 /** A completed PR for an earlier branch must not replace the new branch's form and actions. */
@@ -23,6 +26,7 @@ export function prForTarget(run: ReturnType<typeof prRun>, branch?: string) {
 /** Only terminal completion confirms success; fatal state survives a later zero exit. */
 export function prStep(state: PrRun, event: Arrived): PrRun {
   if (event.event === "line") return { ...state, lines: [...state.lines, String(event.data)].slice(-LOG_LINES) };
+  if (event.event === "waiting") return { ...state, waiting: event.data as Waiting | null };
   if (event.event === "fatal") return { ...state, error: String(event.data), result: "failed", lines: [...state.lines, String(event.data)].slice(-LOG_LINES) };
   if (event.event === "done") return { ...state, complete: true, result: state.result !== "failed" && String(event.data) === "0" ? "done" : "failed" };
   if (event.event === "pr") {

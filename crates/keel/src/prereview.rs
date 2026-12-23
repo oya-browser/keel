@@ -524,11 +524,7 @@ pub fn opening(command: &str) -> Opening {
             .enumerate()
             .fold(v, |v, (n, body)| v.replace(&placeholder(n), body))
     };
-    let Some(at) = words.windows(3).position(|w| {
-        w[0].rsplit('/').next() == Some("gh")
-            && w[1] == "pr"
-            && matches!(w[2].as_str(), "create" | "new")
-    }) else {
+    let Some(at) = gh_at(&words) else {
         return out;
     };
     let mut args = words[at + 3..]
@@ -554,6 +550,75 @@ pub fn opening(command: &str) -> Opening {
         }
     }
     out
+}
+
+/// Where `gh pr create` starts in a command's words.
+fn gh_at(words: &[String]) -> Option<usize> {
+    words.windows(3).position(|w| {
+        w[0].rsplit('/').next() == Some("gh")
+            && w[1] == "pr"
+            && matches!(w[2].as_str(), "create" | "new")
+    })
+}
+
+/// The folder a command's `gh pr create` runs in, following the `cd`s before it that still hold
+/// there, and the branch its `--head` names (empty when it names none). A `cd` that cannot be
+/// followed — a variable, a folder the command itself makes — leaves the folder as it was.
+pub fn opens_from(command: &str, cwd: &Utf8Path) -> (Utf8PathBuf, String) {
+    let (mut dir, mut head) = (cwd.to_owned(), String::new());
+    let lifted = lift_heredocs(command).0;
+    let words = shlex::split(&crate::approve::without_heredocs(&lifted)).unwrap_or_default();
+    let Some(at) = gh_at(&words) else {
+        return (dir, head);
+    };
+    let (mut before, mut outer, mut going) = (dir.clone(), Vec::new(), false);
+    for word in &words[..at] {
+        // A subshell's `cd` ends with it.
+        if word.starts_with('(') || word.contains("$(") {
+            outer.push(dir.clone());
+        }
+        if going {
+            let path = word.trim_end_matches([';', ')']);
+            let to = if path == "-" {
+                before.clone()
+            } else {
+                dir.join(shell_path(path))
+            };
+            if to.is_dir() {
+                before = std::mem::replace(&mut dir, to);
+            }
+        }
+        going = word.trim_start_matches('(') == "cd";
+        if word.trim_end_matches(';').ends_with(')')
+            && let Some(back) = outer.pop()
+        {
+            dir = back;
+        }
+    }
+    let mut args = words[at + 3..]
+        .iter()
+        .take_while(|w| !matches!(w.as_str(), "&&" | "||" | ";" | "|"));
+    while let Some(arg) = args.next() {
+        if arg == "--head" || arg == "-H" {
+            head = args.next().cloned().unwrap_or_default();
+        } else if let Some(value) = arg.strip_prefix("--head=") {
+            head = value.into();
+        }
+    }
+    // `owner:branch` names a fork's branch.
+    let branch = head.rsplit(':').next().unwrap_or_default();
+    (dir, branch.trim_end_matches([';', ')']).into())
+}
+
+/// A path as the shell reads it: `~/` is home, and Git Bash writes a Windows drive as `/c/`.
+fn shell_path(path: &str) -> Utf8PathBuf {
+    #[cfg(windows)]
+    if let [b'/', drive, b'/', ..] = path.as_bytes()
+        && drive.is_ascii_alphabetic()
+    {
+        return format!("{}:{}", *drive as char, &path[2..]).into();
+    }
+    crate::project::expand(path).into()
 }
 
 fn placeholder(n: usize) -> String {
@@ -612,8 +677,8 @@ fn lift_heredocs(command: &str) -> (String, Vec<String>) {
 
 /// The refusal the agent's `gh pr create` gets when Keel has started the review instead.
 pub const STARTED: &str = "Not opened: Keel is reviewing this branch with the project's team \
-    before the pull request opens, outside this turn. Nothing was pushed and no pull request \
-    exists. The findings will appear in the lane, and the person opens the pull request from \
+    before the pull request opens, outside this turn. Nothing was pushed, no other \
+    part of this command ran, and no pull request exists. The findings will appear in the lane, and the person opens the pull request from \
     there, with your title and description, or after fixing what the review finds. Do not run \
     `gh pr create` again, and do not open the pull request another way (`gh api`, `git push` and \
     a browser included). Do not say the pull request is open. Say that Keel is reviewing the \
@@ -626,11 +691,25 @@ pub const RUNNING: &str = "Not opened: Keel is already reviewing this branch bef
     running and end your turn.";
 
 /// The hook's answer to the agent's `gh pr create` in `dir`: the review starts, the call does not.
-pub fn refuse(state: Arc<AppState>, lane: &str, dir: Utf8PathBuf, command: &str) -> &'static str {
+///
+/// A branch that cannot carry a pull request is the agent's to put right, so it is told and no
+/// review starts: that review could only end by handing the person a git step to take. Uncommitted
+/// work is the exception, because the turn's own checkpoint commits it and the review waits for it.
+pub fn refuse(state: Arc<AppState>, lane: &str, dir: Utf8PathBuf, command: &str) -> String {
+    let base = crate::pr::base_for(&state.repo(), &dir);
+    if let Err(why) = crate::pr::precheck(&dir, &base)
+        && why != crate::pr::UNCOMMITTED
+    {
+        return format!(
+            "Not opened, and no other part of this command ran, its commits and pushes included. \
+             {why} Put the change on its own branch and commit it in a command of its own, then \
+             run `gh pr create` by itself from that folder."
+        );
+    }
     if start(state, lane, dir, opening(command), true) {
-        STARTED
+        STARTED.into()
     } else {
-        RUNNING
+        RUNNING.into()
     }
 }
 
@@ -981,6 +1060,47 @@ mod tests {
         ] {
             assert!(!opens_pull_request(c), "false positive: {c}");
         }
+    }
+
+    /// The folder and branch are the command's own: its `cd` and its `--head`, not only the turn's.
+    #[test]
+    fn a_pull_request_is_opened_from_where_the_command_goes() {
+        let (_d, root) = project();
+        std::fs::create_dir(root.join("web")).unwrap();
+        let web = root.join("web");
+        let from = |c: &str| opens_from(c, &root);
+        assert_eq!(from("gh pr create"), (root.clone(), String::new()));
+        assert_eq!(from("cd web; gh pr create").0, web);
+        assert_eq!(
+            from("(cd web && gh pr create -H fix)"),
+            (web.clone(), "fix".into())
+        );
+        assert_eq!(
+            from(&format!(
+                "cd {web} && cat > b <<'E'\ncd /\nE\ngh pr create -R o/r --head=o:fix -t x"
+            ))
+            .1,
+            "fix"
+        );
+        assert_eq!(from("cd \"$WHERE\" && gh pr create").0, root);
+        assert_eq!(from("gh pr create && cd web").0, root);
+        // A `cd` that no longer holds when `gh` runs, or that is only text, is not followed.
+        assert_eq!(from("(cd web && ls); gh pr create").0, root);
+        assert_eq!(from("n=$(cd web && ls) && gh pr create").0, root);
+        assert_eq!(from("cd web && ls && cd - && gh pr create").0, root);
+        assert_eq!(from("cat > b <<'E'\ncd web\nE\ngh pr create").0, root);
+    }
+
+    /// `main` cannot carry a pull request: the agent is told what to do, and no card asks the person.
+    #[test]
+    fn an_agent_on_main_is_told_to_branch_and_no_review_starts() {
+        let (_d, root) = project();
+        crate::git::run(&root, &["checkout", "-q", "main"]).unwrap();
+        let state = Arc::new(AppState::new(root.clone()));
+        let why = refuse(state, "main-lane", root, "git commit -am x && gh pr create");
+        assert!(why.contains("no other part of this command ran"), "{why}");
+        assert!(why.contains("on its own branch"), "{why}");
+        assert_eq!(phase("main-lane"), "");
     }
 
     /// The agent's title, body, base and draft are what the person's Open will use.

@@ -37,6 +37,11 @@ pub struct PrQuery {
     pub branch: String,
 }
 
+/// Why a pull request waits on a commit. A name because a turn's own checkpoint can still clear
+/// it, which is true of no other refusal here (`prereview::refuse`).
+pub(crate) const UNCOMMITTED: &str = "There are uncommitted changes. Commit them first — a pull \
+    request only carries what is committed, and opening one now would leave the rest behind.";
+
 /// Whether `repo` can have a pull request opened from it, and the branch it would be from. The
 /// review before a pull request asks the same question first, in the same words.
 pub fn precheck(repo: &camino::Utf8Path, base: &str) -> Result<String, String> {
@@ -141,12 +146,7 @@ fn precheck_using(
         .ok()
         .filter(|s| !s.is_empty())
         .ok_or("Could not read the current branch.")?;
-    if matches!(branch.as_str(), "main" | "master" | "trunk") {
-        return Err(format!(
-            "You are on `{branch}`. Make a branch for the change first — a pull request needs \
-             somewhere to merge from."
-        ));
-    }
+    let main_line = matches!(branch.as_str(), "main" | "master" | "trunk");
     // What Keel itself keeps out of every commit is not the person's uncommitted work.
     let status = run(&["status", "--porcelain"])?;
     let uncommitted = status.lines().any(|line| {
@@ -158,12 +158,22 @@ fn precheck_using(
             .unwrap_or("");
         !path.is_empty() && !crate::worktree::kept_out(path.trim_matches('"'))
     });
+    if main_line {
+        // Nothing here to branch or commit: "make a branch" sent the person to save work that was
+        // in another folder, and left an empty branch behind.
+        if !uncommitted && ahead(base, &run) == Some(0) {
+            return Err(format!(
+                "There is nothing new on `{branch}` to open a pull request for. If the change is \
+                 on another branch or in another folder, open the pull request from there."
+            ));
+        }
+        return Err(format!(
+            "You are on `{branch}`. Make a branch for the change first — a pull request needs \
+             somewhere to merge from."
+        ));
+    }
     if uncommitted {
-        return Err(
-            "There are uncommitted changes. Commit them first — a pull request only carries what \
-             is committed, and opening one now would leave the rest behind."
-                .into(),
-        );
+        return Err(UNCOMMITTED.into());
     }
     // Nothing the base does not already have: `gh` pushed and then refused with "could not
     // compute title or body defaults: could not find any commits between origin/main and …",
@@ -209,6 +219,22 @@ mod tests {
         assert_eq!(precheck(&repo, "main").unwrap(), "feat");
         std::fs::write(repo.join("c.txt"), "c\n").unwrap();
         assert!(precheck(&repo, "main").unwrap_err().contains("uncommitted"));
+    }
+
+    /// On `main` with nothing new there is nothing to save, so it must not read as a save to make.
+    #[test]
+    fn a_clean_main_has_nothing_to_open_rather_than_work_to_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = camino::Utf8PathBuf::from_path_buf(dir.path().to_owned()).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join("a.txt"), "a\n").unwrap();
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-qm", "base"]);
+        let why = precheck(&repo, "main").unwrap_err();
+        assert!(why.starts_with("There is nothing new on `main`"), "{why}");
+        std::fs::write(repo.join("b.txt"), "b\n").unwrap();
+        let why = precheck(&repo, "main").unwrap_err();
+        assert!(why.starts_with("You are on `main`"), "{why}");
     }
 
     /// A branch with nothing its base lacks is refused before anything is pushed, in words that

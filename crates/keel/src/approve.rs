@@ -764,12 +764,22 @@ async fn decide(
         } else {
             camino::Utf8PathBuf::from(&hook.cwd)
         };
-        let root = repo.clone();
-        let checkout = crate::serve::blocking(move || pr_checkout(&root, &cwd), None).await;
-        if let Some(dir) = checkout {
+        let (root, owner) = (repo.clone(), state.clone());
+        let (lane, command) = (hook.lane.clone(), command.to_string());
+        let refused = crate::serve::blocking(
+            move || {
+                Some(match pr_checkout(&root, &cwd, &command)? {
+                    Ok(dir) => crate::prereview::refuse(owner, &lane, dir, &command),
+                    Err(why) => why,
+                })
+            },
+            None,
+        )
+        .await;
+        if let Some(reason) = refused {
             return Ok(Json(Decision {
                 decision: "deny".into(),
-                reason: crate::prereview::refuse(state.clone(), &hook.lane, dir, command).into(),
+                reason,
             }));
         }
     }
@@ -1252,9 +1262,53 @@ pub(crate) fn drives_another_browser(tool: &str) -> bool {
             || server.contains("computer_use"))
 }
 
-/// The checkout a `gh pr create` run in `cwd` would open from — the project or one of its lanes —
-/// or `None` for anywhere else, which is left to the allowlist as before.
-fn pr_checkout(root: &camino::Utf8Path, cwd: &camino::Utf8Path) -> Option<camino::Utf8PathBuf> {
+/// The checkout `command`, a `gh pr create` run in `cwd`, would open from — the project or one of
+/// its lanes — or `None` for anywhere else, which is left to the allowlist as before.
+///
+/// Read from the command as well as `cwd`: an agent with a worktree of its own wrote
+/// `cd <worktree> && … gh pr create --head fix`, and the project's folder was reviewed instead —
+/// on `main`, with nothing to save, asking the person to save it.
+///
+/// `Err` is what the agent is told when the branch it names is checked out nowhere: there is no
+/// folder to review, and letting it by would open the pull request unreviewed.
+fn pr_checkout(
+    root: &camino::Utf8Path,
+    cwd: &camino::Utf8Path,
+    command: &str,
+) -> Option<Result<camino::Utf8PathBuf, String>> {
+    let (dir, head) = crate::prereview::opens_from(command, cwd);
+    let here = own_checkout(root, &dir)?;
+    let branch = format!("refs/heads/{head}");
+    // A branch that does not exist yet is one this same command makes, so it is this checkout's.
+    if head.is_empty()
+        || crate::git::trimmed(&here, &["symbolic-ref", "HEAD"]).is_ok_and(|b| b == branch)
+        || crate::git::run(&here, &["rev-parse", "--verify", "--quiet", &branch]).is_err()
+    {
+        return Some(Ok(here));
+    }
+    let listed = crate::git::run(&here, &["worktree", "list", "--porcelain"]).ok()?;
+    let holder = listed.split("\n\n").find_map(|entry| {
+        let on = entry
+            .lines()
+            .any(|l| l.strip_prefix("branch ") == Some(&branch));
+        entry
+            .strip_prefix("worktree ")
+            .filter(|_| on)?
+            .lines()
+            .next()
+    });
+    let Some(holder) = holder else {
+        return Some(Err(format!(
+            "Not opened, and no other part of this command ran. `{head}` is not checked out, so \
+             it cannot be reviewed before its pull request opens. Check it out in a command of its \
+             own, then run `gh pr create` by itself from that folder."
+        )));
+    };
+    own_checkout(root, camino::Utf8Path::new(holder)).map(Ok)
+}
+
+/// The project's checkout or the lane's that `cwd` is inside, if it is one of those.
+fn own_checkout(root: &camino::Utf8Path, cwd: &camino::Utf8Path) -> Option<camino::Utf8PathBuf> {
     let top = crate::git::trimmed(cwd, &["rev-parse", "--show-toplevel"]).ok()?;
     let real = |p: &camino::Utf8Path| std::fs::canonicalize(p).ok();
     let (top, root) = (camino::Utf8PathBuf::from(top), root.to_owned());
@@ -2004,6 +2058,38 @@ pub(crate) mod tests {
             subagent: false,
             ..Default::default()
         }
+    }
+
+    /// An agent's pull request from a worktree of its own is not the project's to review: the
+    /// project was on `main`, and the person was asked to save work that was not there.
+    #[test]
+    fn a_pull_request_belongs_to_the_folder_and_branch_it_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = camino::Utf8PathBuf::from_path_buf(dir.path().to_owned()).unwrap();
+        let (root, away) = (base.join("project"), base.join("away"));
+        std::fs::create_dir(&root).unwrap();
+        let git = |args: &[&str]| {
+            let id = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
+            crate::git::run(&root, &[&id, args].concat()).unwrap()
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "base"]);
+        git(&["worktree", "add", "-q", "-b", "fix", away.as_str()]);
+        let lane = crate::worktree::dir(&root).join("lane-a");
+        git(&["worktree", "add", "-q", "-b", "keel/lane-a", lane.as_str()]);
+        git(&["branch", "parked"]);
+        let of = |command: &str| pr_checkout(&root, &root, command);
+        assert_eq!(of("gh pr create"), Some(Ok(root.clone())));
+        assert_eq!(of("gh pr create --head main"), Some(Ok(root.clone())));
+        assert_eq!(
+            of("gh pr create --head not-made-yet"),
+            Some(Ok(root.clone()))
+        );
+        assert_eq!(of("gh pr create --head keel/lane-a"), Some(Ok(lane)));
+        let parked = of("git switch parked && gh pr create --head parked");
+        assert!(parked.unwrap().unwrap_err().contains("not checked out"));
+        assert_eq!(of("gh pr create --head fix"), None);
+        assert_eq!(of(&format!("cd '{away}' && gh pr create")), None);
     }
 
     /// A second screen reads the open cards as often as it likes and the first still gets its

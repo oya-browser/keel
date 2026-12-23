@@ -163,6 +163,9 @@ it("opening waits for actual cancellation and keeps form/body and immutable targ
 
 it("a fatal or truncated opening stream cannot be reported as success", async () => {
   const { prStep, prEnd } = await import("./opening");
+  const waits = prStep({ lines: [] }, { event: "waiting", data: { kind: "lane", lane: "a" } });
+  expect(waits.waiting).toEqual({ kind: "lane", lane: "a" });
+  expect(prStep(waits, { event: "waiting", data: null }).waiting).toBeNull();
   const failed = prStep(prStep({ lines: [] }, { event: "fatal", data: "offline" }), { event: "done", data: "0" });
   expect(prEnd(failed).result).toBe("failed"); expect(prEnd({ lines: [] }).result).toBe("failed");
 });

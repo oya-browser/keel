@@ -55,6 +55,39 @@ async fn have_github_cli(tx: &Tx) -> Result<(), String> {
     .map_err(|e| e.to_string())?
 }
 
+/// How often a waiting open looks at who holds the checkout and whether its window has gone.
+const LOOK: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// The checkout, once the turn using it ends. Refusing here was the second wall after a save: the
+/// agent asks for the pull request, so its turn is usually still running when Open is pressed.
+/// `waiting` carries who it waits on, and nothing once it has the checkout. Closing the stream
+/// cancels a wait and only a wait: the reservation is let run to its end rather than dropped,
+/// which could leave a claim taken with nobody to give it back.
+async fn reserve(state: Arc<AppState>, repo: &camino::Utf8Path, tx: &Tx) -> Result<Held, String> {
+    let receipt = crate::context::request_id();
+    let key = format!("keel:pr:{repo}");
+    let taking = super::wait::reserve_when_free(state, repo.to_owned(), key, receipt.clone());
+    tokio::pin!(taking);
+    let mut said = None;
+    loop {
+        let taken = tokio::select! {
+            taken = &mut taking => Some(taken),
+            () = tokio::time::sleep(LOOK) => None,
+        };
+        if tx.is_closed() {
+            super::wait::cancel(&receipt);
+        }
+        let now = super::wait::holder(&receipt);
+        if now != said {
+            say(tx, "waiting", json!(now).to_string()).await;
+            said = now;
+        }
+        if let Some(taken) = taken {
+            return taken;
+        }
+    }
+}
+
 async fn open(
     state: Arc<AppState>,
     repo: camino::Utf8PathBuf,
@@ -63,16 +96,7 @@ async fn open(
 ) -> Result<(), String> {
     have_github_cli(tx).await?;
     say(tx, "line", "Checking the pull request target…").await;
-    let (s, r) = (state.clone(), repo.clone());
-    let _held = tokio::task::spawn_blocking(move || {
-        let key = format!("keel:pr:{r}");
-        let token = s
-            .reserve_checkout(&key, &r)
-            .map_err(crate::checkout_activity::for_pr)?;
-        Ok::<_, String>(Held::new(s, key, token))
-    })
-    .await
-    .map_err(|e| e.to_string())??;
+    let _held = reserve(state.clone(), &repo, tx).await?;
     crate::prereview::cancel_for_open(&repo).await?;
     let sent = tx.clone();
     let pushed = tokio::task::spawn_blocking(move || {
@@ -102,4 +126,47 @@ async fn open(
         say(tx, "line", line).await;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn checkout() -> (tempfile::TempDir, Arc<AppState>, camino::Utf8PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = camino::Utf8PathBuf::from_path_buf(dir.path().to_owned()).unwrap();
+        (dir, Arc::new(AppState::new(path.clone())), path)
+    }
+
+    /// Open pressed while a turn runs says it is waiting and goes on when the turn ends.
+    #[tokio::test]
+    async fn an_open_waits_for_the_turn_and_then_has_the_checkout() {
+        let (_dir, state, path) = checkout();
+        let token = state.claim("lane-a", &path, true).unwrap();
+        let (tx, mut rx) = mpsc::channel(8);
+        let (s, p) = (state.clone(), path.clone());
+        let opening = tokio::spawn(async move { reserve(s, &p, &tx).await.map(drop) });
+        let said = format!("{:?}", rx.recv().await.unwrap().unwrap());
+        assert!(
+            said.contains("waiting") && said.contains("lane-a"),
+            "{said}"
+        );
+        state.release("lane-a", token);
+        assert_eq!(opening.await.unwrap(), Ok(()));
+        let said = format!("{:?}", rx.recv().await.unwrap().unwrap());
+        assert!(said.contains("null"), "{said}");
+    }
+
+    /// A window that goes away while waiting opens nothing, and leaves the checkout free.
+    #[tokio::test]
+    async fn closing_the_window_cancels_the_wait() {
+        let (_dir, state, path) = checkout();
+        let token = state.claim("lane-a", &path, true).unwrap();
+        let (tx, rx) = mpsc::channel(8);
+        drop(rx);
+        let ended = reserve(state.clone(), &path, &tx).await.map(drop);
+        assert_eq!(ended, Err(super::super::wait::CANCELLED.to_string()));
+        state.release("lane-a", token);
+        assert!(state.claim("next", &path, true).is_ok());
+    }
 }

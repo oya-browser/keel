@@ -127,6 +127,7 @@ async fn reserve_within(
     );
     let _registered = Registered(receipt.clone());
     let started = Instant::now();
+    let mut unnamed = false;
     loop {
         let (s, c, k) = (state.clone(), checkout.clone(), key.clone());
         let tried = crate::serve::in_blocking(move || match s.claim(&k, &c, true) {
@@ -145,7 +146,11 @@ async fn reserve_within(
             Ok(token) => return Ok(Held::new(state, key, token)),
             Err(held_by) => held_by,
         };
-        if let Some(entry) = waiting().locked().get_mut(&receipt) {
+        // Nobody named is another window — or a turn that ended between the refusal and the
+        // question, which the next try takes. Believed only when it is said twice.
+        let ended = held_by.kind == "window" && !unnamed;
+        unnamed = held_by.kind == "window";
+        if !ended && let Some(entry) = waiting().locked().get_mut(&receipt) {
             entry.holder = Some(held_by);
         }
         if stop.load(Ordering::Relaxed) {

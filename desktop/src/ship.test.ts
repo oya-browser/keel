@@ -1,8 +1,10 @@
 // Pins the one-click pull request's naming and when it makes a branch.
-import { describe, expect, it, vi } from "vitest";
-vi.mock("./api", () => ({ post: vi.fn() }));
-vi.mock("./prereview", () => ({ openPullRequest: vi.fn() }));
-import { branchName, laneUnsaved, needsBranch, shareKey, shareOffer, shipTitle } from "./ship";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+vi.mock("./api", () => ({ post: vi.fn(), HttpError: class extends Error { constructor(m: string, readonly status: number) { super(m); } } }));
+vi.mock("./prereview", () => ({ openPullRequest: vi.fn(), startReview: vi.fn() }));
+import { HttpError, post } from "./api";
+import { startReview } from "./prereview";
+import { branchName, clearSaving, laneUnsaved, needsBranch, saveAndReview, shareKey, shareOffer, shipTitle } from "./ship";
 import type { Lane } from "./store";
 
 const conv = (prompt: string) => ({ turns: [{ prompt }] }) as unknown as Lane["conv"];
@@ -73,5 +75,74 @@ describe("a lane's uncommitted count", () => {
   });
   it("stops guessing once the turn has ended and its files are known", () => {
     expect(laneUnsaved(git, [{ files: ["src/b.ts"], dirty: [], ended: true }], true)).toBe(1);
+  });
+});
+
+describe("a save while a turn is using the folder", () => {
+  const ep = { port: 1, token: "t" };
+  const dirty = (branch: string) => ({ git: { is_repo: true, branch, changes: [{}], unsaved: 1 } }) as unknown as Lane;
+  const busy = new HttpError("in use", 409);
+  const calls = () => vi.mocked(post).mock.calls.map(([, path]) => path);
+  beforeEach(() => { vi.useFakeTimers(); vi.mocked(post).mockReset().mockResolvedValue(undefined); vi.mocked(startReview).mockReset().mockResolvedValue(true); clearSaving("l"); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it("waits for the turn and then branches, commits and reviews once each", async () => {
+    let lane = dirty("main");
+    vi.mocked(post).mockRejectedValueOnce(busy).mockRejectedValueOnce(busy).mockImplementationOnce(() => { lane = dirty("keel/x"); return Promise.resolve(undefined); }).mockRejectedValueOnce(busy);
+    const saved = saveAndReview("l", () => Promise.resolve(lane), ep, "x");
+    // A second press while it waits is the same save.
+    void saveAndReview("l", () => Promise.resolve(lane), ep, "x");
+    await vi.advanceTimersByTimeAsync(5000);
+    await saved;
+    expect(calls()).toEqual(["/api/git/branch", "/api/git/branch", "/api/git/branch", "/api/git/commit", "/api/git/commit"]);
+    expect(startReview).toHaveBeenCalledOnce();
+  });
+  it("makes no branch when the turn it waited for made one", async () => {
+    let lane = dirty("main");
+    vi.mocked(post).mockImplementationOnce(() => { lane = dirty("fix"); return Promise.reject(busy); });
+    const saved = saveAndReview("l", () => Promise.resolve(lane), ep, "x");
+    await vi.advanceTimersByTimeAsync(2000);
+    await saved;
+    expect(calls()).toEqual(["/api/git/branch", "/api/git/commit"]);
+  });
+  it("changes nothing after a cancel", async () => {
+    vi.mocked(post).mockRejectedValue(busy);
+    const saved = saveAndReview("l", () => Promise.resolve(dirty("main")), ep, "x");
+    await vi.advanceTimersByTimeAsync(10);
+    clearSaving("l");
+    await vi.advanceTimersByTimeAsync(5000);
+    await saved;
+    expect(calls()).toHaveLength(1);
+    expect(startReview).not.toHaveBeenCalled();
+  });
+  it("ends with its lane: nothing is reviewed for one closed while it waited", async () => {
+    let lane: Lane | undefined = dirty("fix");
+    vi.mocked(post).mockImplementationOnce(() => { lane = undefined; return Promise.reject(busy); });
+    const saved = saveAndReview("l", () => Promise.resolve(lane), ep, "x");
+    await vi.advanceTimersByTimeAsync(2000);
+    await saved;
+    expect(calls()).toHaveLength(1);
+    expect(startReview).not.toHaveBeenCalled();
+  });
+  it("is one save when it is cancelled and pressed again at once", async () => {
+    vi.mocked(post).mockRejectedValueOnce(busy).mockRejectedValueOnce(busy);
+    void saveAndReview("l", () => Promise.resolve(dirty("fix")), ep, "x");
+    await vi.advanceTimersByTimeAsync(10);
+    clearSaving("l");
+    const again = saveAndReview("l", () => Promise.resolve(dirty("fix")), ep, "x");
+    await vi.advanceTimersByTimeAsync(5000);
+    await again;
+    expect(calls()).toHaveLength(3);
+    expect(startReview).toHaveBeenCalledOnce();
+  });
+  it("gives up at its ceiling, and says any other failure at once", async () => {
+    vi.mocked(post).mockRejectedValue(busy);
+    const saved = saveAndReview("l", () => Promise.resolve(dirty("main")), ep, "x");
+    await vi.advanceTimersByTimeAsync(16 * 60 * 1000);
+    await saved;
+    vi.mocked(post).mockReset().mockRejectedValue(new HttpError("disk full", 500));
+    await saveAndReview("l", () => Promise.resolve(dirty("main")), ep, "x");
+    expect(calls()).toHaveLength(1);
+    expect(startReview).not.toHaveBeenCalled();
   });
 });

@@ -12,7 +12,7 @@ import { Markdown } from "./Markdown";
 import { deliverFindings, PreReviewFeedback, reviewFailure } from "./PreReviewFeedback";
 import { verdictPresentation } from "../prereview";
 import { ShipCard } from "./Ship";
-import { prepare, shipTitle } from "../ship";
+import { clearSaving, saveAndReview, shipTitle, useSaving } from "../ship";
 import type { Waiting } from "../delivery";
 
 const MAX_ROWS = 50;
@@ -92,7 +92,7 @@ export function PrLink({ link }: { link: string }) {
 function Close(p: Props & { running?: boolean }) {
   const snapshot = useReview(p.lane, p.ep, p.wt);
   const publication = usePrRun(p.ep, p.wt);
-  const close = async () => { if (await dismissReview(p.lane, p.ep, p.wt)) { after(); void useStore.getState().refreshGit(p.lane); } };
+  const close = async () => { clearSaving(p.lane); if (await dismissReview(p.lane, p.ep, p.wt)) { after(); void useStore.getState().refreshGit(p.lane); } };
   const label = p.running ? "Cancel review and close" : "Dismiss review";
   return <button className="ghost review-close" aria-label={label} title={label} disabled={!!snapshot?.operation || !!publication?.running} onClick={() => void close()}><Icon name="x" size={14} /></button>;
 }
@@ -152,23 +152,39 @@ function NotReady({ why, busy, again, ...p }: Props & { why: string; busy: boole
   // What the daemon refused for, not a count of git status: that count includes what Oya Factory keeps
   // out of every commit, so it never reached zero and the card could never be left.
   const fixable = /^(There are uncommitted|You are on `)/.test(why);
-  const [message, setMessage] = useState(() => { const l = useStore.getState().lanes[p.lane]; return l ? shipTitle(l) : ""; }), [committing, setCommitting] = useState(false), [error, setError] = useState("");
-  const commit = async () => {
-    const l = useStore.getState().lanes[p.lane];
-    if (!l) return;
-    setCommitting(true); setError("");
-    try { await prepare(l, p.ep, message.trim()); again(); }
-    catch (e) { setError(`Couldn’t save: ${e instanceof Error ? e.message : e}`); }
-    finally { setCommitting(false); }
-  };
+  const [message, setMessage] = useState(() => { const l = useStore.getState().lanes[p.lane]; return l ? shipTitle(l) : ""; });
+  const saving = useSaving(p.lane), committing = !!saving?.step;
+  if (saving?.waiting) return <><Head icon="hand" color="var(--warn)" title="Save your work first" /><SaveWaits lane={p.lane} /><Close {...p} /></>;
+  const commit = () => void saveAndReview(p.lane, () => freshLane(p.lane), p.ep, message.trim());
   return <><Head icon="hand" color="var(--warn)" title={fixable ? "Save your work first" : "Not ready for a pull request"} />
     <p className="review-body muted">{fixable ? "Oya Factory puts it on its own branch and saves it — name the change:" : why}</p>
-    {fixable && <form className="review-commit" onSubmit={(e) => { e.preventDefault(); if (message.trim()) void commit(); }}>
+    {fixable && <form className="review-commit" onSubmit={(e) => { e.preventDefault(); if (message.trim()) commit(); }}>
       <input autoFocus value={message} onChange={(e) => setMessage(e.target.value)} placeholder="What changed" aria-label="What changed" disabled={committing} />
       <button className="primary" type="submit" disabled={busy || committing || !message.trim()}>{committing ? "Saving…" : "Save and continue"}</button>
     </form>}
-    {error && <Banner tone="error">{error}</Banner>}
+    {saving?.error && <Banner tone="error">Couldn’t save: {saving.error}</Banner>}
     {!fixable && <div className="actions"><button className="primary" disabled={busy} onClick={again}>Review again</button></div>}<Close {...p} /></>;
+}
+
+/** A lane with its git read now: the last event can be a moment behind the branch a turn just made. */
+export async function freshLane(lane: string) {
+  await useStore.getState().refreshGit(lane);
+  return useStore.getState().lanes[lane];
+}
+
+/** Which turn a save is waiting on, from the lanes this window has open. */
+export function saveHolder(lanes: ReturnType<typeof useStore.getState>["lanes"], lane: string): string {
+  const mine = lanes[lane];
+  if (mine?.running) return "this lane’s turn";
+  const other = Object.values(lanes).find((l) => l.running && l.project === mine?.project && l.wt === mine?.wt);
+  return other ? holderWords({ kind: "lane", lane: other.id }, lane, () => other.title) : "other work in this folder";
+}
+
+/** A save pressed while a turn is using the folder: it happens by itself when that turn ends. */
+export function SaveWaits({ lane }: { lane: string }) {
+  const who = useStore((s) => saveHolder(s.lanes, lane));
+  return <><p className="review-body" role="status">Saves by itself when {who} finishes. Nothing to do here.</p>
+    <div className="actions"><button onClick={() => clearSaving(lane)}>Cancel</button></div></>;
 }
 
 /** Who an Open is waiting on, in the person's words. The daemon knows a kind and a lane id;
@@ -185,18 +201,19 @@ const HOLDER_TITLE = 32;
 const HOLDERS: Record<string, string> = { terminal: "the terminal session in this checkout", keel: "Oya Factory’s own work in this checkout", window: "another Oya Factory window" };
 
 /** Open was clicked while a turn holds the checkout: it opens by itself when that turn ends. */
-function WaitingForCheckout({ since, ...p }: Props & { since: number }) {
-  const snapshot = useReview(p.lane, p.ep, p.wt), now = useNow(), wait = snapshot?.waiting;
+export function WaitingForCheckout({ since, waiting, ...p }: Props & { since: number; waiting: Waiting }) {
+  const now = useNow();
   const title = (id: string) => useStore.getState().lanes[id]?.title;
-  if (!wait) return null;
-  return <><Head eyebrow="Pull request" title={`Opens when ${holderWords(wait.waiting, p.lane, title)} finishes`} meta={clock(Math.max(0, Math.floor((now - since) / 1000)))} />
+  return <><Head eyebrow="Pull request" title={`Opens when ${holderWords(waiting, p.lane, title)} finishes`} meta={clock(Math.max(0, Math.floor((now - since) / 1000)))} />
     <p className="review-body" role="status">Nothing to do here. Stopping that turn opens it too.</p>
     <div className="actions"><button onClick={() => void cancelOpening(p.lane, p.ep, p.wt)}>Cancel</button></div></>;
 }
-function useWaitStart(waiting: boolean) {
+/** Who an Open is waiting on, whichever of the two ways it was started, and since when. */
+function useOpenWait(snapshot: ReturnType<typeof useReview>, run: ReturnType<typeof usePrRun>) {
+  const who = snapshot?.waiting?.waiting ?? (run?.running ? run.state.waiting : undefined), waiting = !!who;
   const [since, setSince] = useState(0);
   useEffect(() => { setSince(waiting ? Date.now() : 0); }, [waiting]);
-  return since || Date.now();
+  return { who, since: since || Date.now() };
 }
 
 /** An existing/created link wins over a lost response; retry first reconciles the immutable target. */
@@ -217,9 +234,9 @@ export function PreReview(p: Props) {
   const reviewId = snapshot?.review?.id;
   useEffect(() => { if (reviewId) void refreshReview(p.lane, p.ep, p.wt, true); }, [p.lane, p.ep, p.wt, revision, reviewId]);
   const run = prForTarget(opened, snapshot?.target?.branch), r = snapshot?.review, o = r?.outcome;
-  const since = useWaitStart(!!snapshot?.waiting);
+  const wait = useOpenWait(snapshot, run);
   if (!snapshot || (!r && !snapshot.restarted && !run && !snapshot.operation && !snapshot.error)) return null;
-  const body = snapshot.waiting ? <WaitingForCheckout {...p} since={since} /> : run ? <PullRequestLine {...p} run={run} r={r} /> : r && o?.kind === "verdict" ? <Finished {...p} r={r} head={snapshot.head} o={o} /> : r && !o ? <Running {...p} r={r} head={snapshot.head} /> : r || snapshot.restarted ? <Ended {...p} r={r} /> : null;
+  const body = wait.who ? <WaitingForCheckout {...p} since={wait.since} waiting={wait.who} /> : run ? <PullRequestLine {...p} run={run} r={r} /> : r && o?.kind === "verdict" ? <Finished {...p} r={r} head={snapshot.head} o={o} /> : r && !o ? <Running {...p} r={r} head={snapshot.head} /> : r || snapshot.restarted ? <Ended {...p} r={r} /> : null;
   const keys = (e: React.KeyboardEvent) => { if (e.key === "Escape") { e.stopPropagation(); focusTerminal(); } };
   return <div className={p.place === "dock" ? "strip review-strip" : "review-panel"} role="region" aria-label="Pull request review" onKeyDown={keys}>
     <div className="review-row"><PreReviewFeedback scope={p} snapshot={snapshot} />{body}</div>

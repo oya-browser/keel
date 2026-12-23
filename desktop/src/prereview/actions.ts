@@ -2,7 +2,7 @@
 import { HttpError, post, type Endpoint } from "../api";
 import type { Operation, Review, Scope, Snapshot } from "./model";
 import { bindReview, currentReview, invalidateReviewReads, patchReview, refreshReview, reviewOf, updateReviewForm } from "./state";
-import { beginOpening, clearOpening, prRun, type OpeningInput } from "./opening";
+import { beginOpening, clearOpening, prRun, stopWaiting, type OpeningInput } from "./opening";
 import { STOP_WAIT, STOP_POLL, STOP_READ_FLOOR } from "./constants";
 import { cancelOpenWait, prepareTaskForm, publishTask } from "../delivery";
 import type { PrForm } from "../delivery";
@@ -110,6 +110,8 @@ export function sendFindings(lane: string, ep: Endpoint, wt: string | undefined,
 /** Ends an Open that is still waiting for the checkout. The Open's own poll then sees the
  *  receipt stopped and returns with nothing drawn as an error. */
 export async function cancelOpening(lane: string, ep: Endpoint, wt?: string): Promise<boolean> {
+  const run = prRun(ep, wt);
+  if (run?.running && run.state.waiting) { stopWaiting(ep, wt); return true; }
   const snapshot = entry({ lane, ep, wt }), wait = snapshot?.waiting;
   if (!snapshot || !wait) return false;
   try { await cancelOpenWait(ep, wait); return true; }
