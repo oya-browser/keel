@@ -28,7 +28,8 @@ export interface AttentionItem {
   disconnected: boolean;
 }
 
-function openLanes(source: AttentionSource): Lane[] {
+/** Every open lane once, in the sidebar's order. */
+export function attentionLanes(source: AttentionSource): Lane[] {
   const seen = new Set<string>();
   return source.order.flatMap((path) => (source.projects[path]?.lanes ?? []).flatMap((id) => {
     const lane = source.lanes[id];
@@ -40,15 +41,22 @@ function openLanes(source: AttentionSource): Lane[] {
 
 /** Coverage describes received state rather than presenting dormant conversations as healthy. */
 export function attentionCoverage(source: AttentionSource): { projects: number; unloaded: number } {
-  return { projects: source.order.filter((path) => !!source.projects[path]).length, unloaded: openLanes(source).filter((lane) => !lane.loaded).length };
+  return { projects: source.order.filter((path) => !!source.projects[path]).length, unloaded: attentionLanes(source).filter((lane) => !lane.loaded).length };
 }
 
+/** How the conversation part of a turn ended; `unknown` covers one still open and any ending not named here. */
+export function turnEnding(turn?: Pick<Turn, "closed" | "failures">): "done" | "stopped" | "failed" | "unknown" {
+  if (!turn?.closed) return "unknown";
+  if (turn.closed === "stopped" || turn.closed === "interrupted") return "stopped";
+  if (turn.closed === "failed" || turn.failures.some((failure) => !failure.history)) return "failed";
+  return turn.closed === "done" ? "done" : "unknown";
+}
+
+const ENDINGS = { done: "Finished", stopped: "Stopped", failed: "Did not finish", unknown: "New update" };
 /** Conversation completion and project validation are independent observations. */
 export function attentionEnding(turn?: Turn): string {
   if (!turn?.closed) return "New update";
-  const stopped = turn.closed === "stopped" || turn.closed === "interrupted";
-  const failed = turn.closed === "failed" || turn.failures.some((failure) => !failure.history);
-  const ending = stopped ? "Stopped" : failed ? "Did not finish" : turn.closed === "done" ? "Finished" : "New update";
+  const ending = ENDINGS[turnEnding(turn)];
   const checks: Record<string, string> = { passed: "Checks passed", failed: "Checks failed", running: "Checks running", none: "No checks ran" };
   return `${ending} · ${turn.gate ? Object.hasOwn(checks, turn.gate.status) ? checks[turn.gate.status] : "Check status unavailable" : "No checks ran"}`;
 }
@@ -85,7 +93,7 @@ function item(lane: Lane, source: AttentionSource): AttentionItem | undefined {
 
 /** Stable priority preserves project order and counts each extant lane once, including collapsed ones. */
 export function attentionItems(source: AttentionSource): AttentionItem[] {
-  return openLanes(source).flatMap((lane) => {
+  return attentionLanes(source).flatMap((lane) => {
     const row = item(lane, source);
     return row ? [row] : [];
   }).sort((a, b) => a.priority - b.priority);

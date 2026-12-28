@@ -24,7 +24,8 @@ export function lastWords(l?: Lane): string {
   return "";
 }
 
-function When({ at }: { at: number }) {
+/** How long ago, with the full date on hover. */
+export function When({ at }: { at: number }) {
   if (!at) return null;
   const iso = new Date(at).toISOString();
   return <time className="attention-time" dateTime={iso} title={new Date(at).toLocaleString()}>{ago(iso)}</time>;

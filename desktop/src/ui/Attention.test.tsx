@@ -5,7 +5,9 @@ import { attentionItems, type AttentionSource } from "../attention";
 import type { Lane } from "../store";
 const fake = vi.hoisted(() => ({ state: {} as AttentionSource }));
 vi.mock("../store", () => ({ useStore: (select: (state: AttentionSource) => unknown) => select(fake.state) }));
-import { AttentionButton, AttentionDialog, AttentionRow } from "./Attention";
+import { AttentionButton } from "./Attention";
+import { AttentionDialog } from "./AttentionDialog";
+import { AttentionRow } from "./AttentionRow";
 
 const lane = (id: string, over: Partial<Lane> = {}): Lane => ({ id, project: "/project", title: id, agent: "claude", known: true, isolated: false, jobs: [], queued: [], conv: { turns: [] }, running: false, loaded: true, pending: [], ...over });
 function state(lanes: Lane[]) {
@@ -43,14 +45,26 @@ it("does not call an empty partial list all clear and offers a real first-use ac
   expect((render().match(/class="primary"/g) ?? []).length).toBe(1);
 });
 
-it("puts what waits on the person above the news, answers requests in place, and offers Mark read", () => {
+it("puts what waits on the person above an unread ending, answers requests in place, and offers Mark read", () => {
   const said = { turns: [{ id: "t", key: null, prompt: "go", steps: ["b:1"], blocks: { 1: { kind: "say", text: "Moved the  store\nto disk." } }, calls: {}, children: {}, failures: [], files: [], raw: 0, ended: true, closed: "done" }] } as unknown as Lane["conv"];
   state([lane("news", { unseen: true, conv: said }), lane("ask", { pending: [{ id: "p", lane: "ask", session_id: "s", tool: "Bash", command: "ls", input: {}, rules: [] }] })]);
   const html = render();
-  expect(html.indexOf("Needs you")).toBeLessThan(html.indexOf("Updates"));
+  expect(html.indexOf("Needs you")).toBeLessThan(html.indexOf('aria-label="Done"'));
   expect(html.indexOf("Needs you")).toBeLessThan(html.indexOf('data-attention-row="ask"'));
-  expect(html.indexOf("Updates")).toBeLessThan(html.indexOf('data-attention-row="news"'));
+  expect(html.indexOf('aria-label="Done"')).toBeLessThan(html.indexOf('data-attention-row="news"'));
   expect(html).toContain("Moved the store to disk.");
   expect(html).toContain("Mark read");
   expect(html).toContain("approval-deny");
+});
+
+it("lists each lane in one group, counts only what waits, and shows how the lane on screen went", () => {
+  const turn = (over: object) => ({ turns: [{ id: "t", key: null, prompt: "Add a limit", steps: [], blocks: {}, calls: {}, children: {}, failures: [], files: [], raw: 0, ended: false, ...over }] }) as unknown as Lane["conv"];
+  state([lane("ask", { pending: [{ id: "p", lane: "ask", session_id: "s", tool: "Bash", command: "ls", input: {}, rules: [] }], conv: turn({}), running: true }), lane("busy", { running: true, conv: turn({ startedAt: new Date().toISOString() }) }), lane("read", { conv: turn({ closed: "done", ended: true, gate: { status: "passed" } }) }), lane("gone", { running: true, disconnected: true, conv: turn({}) })]);
+  (fake.state as unknown as { active: string }).active = "read";
+  const html = render();
+  for (const id of ["ask", "busy", "read"]) expect(html.split(`data-attention-row="${id}"`)).toHaveLength(2);
+  expect(html).not.toContain('data-attention-row="gone"'); expect(html).toContain("1 conversation reconnecting.");
+  expect(html.indexOf("Needs you")).toBeLessThan(html.indexOf('aria-label="Working"')); expect(html.indexOf('aria-label="Working"')).toBeLessThan(html.indexOf('aria-label="Done"'));
+  expect(html).toContain("Finished · Checks passed"); expect(html).toContain("How this job went"); expect(html).toContain("Add a limit");
+  expect(renderToStaticMarkup(<AttentionButton open={() => {}} />)).toContain('aria-label="Attention · 1 lane"');
 });

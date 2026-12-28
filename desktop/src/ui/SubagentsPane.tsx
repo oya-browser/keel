@@ -5,7 +5,7 @@ import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, typ
 import { AGENT_NAME, useStore } from "../store";
 import { terminalLease } from "../typers";
 import { requestChatFocus } from "../chat-focus";
-import { childrenOf, childScope, useChildPane, useChildReading, releaseGridText, SHORT_ID, type Invocation, type ChildOutput, type Shown } from "../subagents";
+import { childrenOf, childScope, patchPane, useChildPane, useChildReading, releaseGridText, SHORT_ID, type Invocation, type ChildOutput, type Shown } from "../subagents";
 import { gridColumns, useHeldSlots, useFlip, useLiveInvocations, useVisibleChildren, usePaneMotion, useReducedMotion, PANE_OPEN_MS, PANE_CLOSE_MS, PANE_MOVE_MS, SPLIT_LINGER_MS } from "../subagents";
 import { useGridOutput } from "../subagent-output";
 import { terminalPaneColors } from "../design/terminal";
@@ -41,9 +41,13 @@ function usePaneSizes(shown: Shown[]) {
     if (before[id] === size) delete next[id]; else next[id] = size;
     return next;
   });
+  /** Give a pane its content back, whether it was folded itself or by another being maximized. */
+  const restore = (id: string) => setSizes((before) => Object.fromEntries(Object.entries(before).filter(([key, size]) => key !== id && size !== "max")));
   const maxed = shown.find((child) => sizes[child.slot] === "max")?.slot;
   const sizeOf = (id: string): Size | undefined => maxed ? (id === maxed ? "max" : "min") : sizes[id];
-  return { sizes, sizeOf, resize, maxed, open: shown.filter((child) => !sizeOf(child.slot)) };
+  /** The slot of a helper whose card is only a header right now, whichever way it got there. */
+  const tucked = (id?: string) => shown.find((child) => child.id === id && sizeOf(child.slot) === "min")?.slot;
+  return { sizes, sizeOf, resize, restore, tucked, maxed, open: shown.filter((child) => !sizeOf(child.slot)) };
 }
 /** Tracks for the tiles on screen: a maximized tile is one row, the last open tile spans what its row
  *  leaves, and with every tile folded to its header there is no child row and the terminal takes the space back. */
@@ -78,7 +82,7 @@ export function SubagentsPane({ lane, hidden, enabled = true, surface = "termina
     setWidth(node.clientWidth); observer.observe(node); return () => observer.disconnect();
   }, []);
   const { dark } = useAppearance();
-  const { sizes, sizeOf, resize, maxed, open } = usePaneSizes(shown);
+  const { sizes, sizeOf, resize, restore, tucked, maxed, open } = usePaneSizes(shown);
   const { columns, span, template } = gridLayout(width, shown.length, open.length, !!maxed);
   const lastOpen = open.at(-1)?.slot;
   useFlip(grid, shown.map((child) => child.slot + (sizes[child.slot] ?? "")).join() + "/" + columns, reduced);
@@ -87,7 +91,7 @@ export function SubagentsPane({ lane, hidden, enabled = true, surface = "termina
   const agentName = current?.agent === "claude" ? "Claude Code" : AGENT_NAME[current?.agent ?? "claude"];
   const mainName = surface === "chat" ? "Conversation" : "Main terminal";
   const panes = shown.map((child, index) => <ChildPane key={scope + ":" + child.slot} lane={lane} scope={scope} child={child} reduced={reduced} order={index + 2} output={view.outputs[child.id]} span={child.slot === lastOpen && surface !== "chat" ? span : 1} size={sizeOf(child.slot)} onSize={(size) => resize(child.slot, size)} />);
-  if (surface === "chat") return <ChatHelpers grid={grid} main={main} label={mainName} style={style} panes={panes} ids={shown.map((c) => c.id)} working={active.filter((c) => c.status === "working").length}>{children}</ChatHelpers>;
+  if (surface === "chat") return <ChatHelpers scope={scope} reveal={view.reveal} tucked={tucked(view.reveal)} restore={restore} grid={grid} main={main} label={mainName} style={style} panes={panes} ids={shown.map((c) => c.id)} working={active.filter((c) => c.status === "working").length}>{children}</ChatHelpers>;
   return <div className={"terminal-grid-shell" + (shown.length ? " split" : "")} style={style}>
     <div ref={grid} className="terminal-grid" onScroll={(event) => setScrolled(event.currentTarget.scrollTop > 0)}>
       <section key="main" ref={main} className="terminal-grid-main" data-pane="main" aria-label={mainName}>
@@ -107,11 +111,23 @@ export function SubagentsPane({ lane, hidden, enabled = true, surface = "termina
  *  be folded to a rail that still says how many are working, or closed until a new helper starts —
  *  closing must not hide a helper the person has never seen. Folded or closed, no card is mounted,
  *  so nothing polls output for it either. */
-function ChatHelpers({ grid, main, label, style, panes, ids, working, children }: { grid: RefObject<HTMLDivElement | null>; main: RefObject<HTMLElement | null>; label: string; style: CSSProperties; panes: ReactNode[]; ids: string[]; working: number; children?: ReactNode }) {
+function ChatHelpers({ scope, reveal, tucked, restore, grid, main, label, style, panes, ids, working, children }: { scope: string; reveal?: string; tucked?: string; restore: (id: string) => void; grid: RefObject<HTMLDivElement | null>; main: RefObject<HTMLElement | null>; label: string; style: CSSProperties; panes: ReactNode[]; ids: string[]; working: number; children?: ReactNode }) {
   const [folded, setFolded] = useState(false);
   const [closedOn, setClosedOn] = useState<string[] | null>(null);
   const closed = !!closedOn && ids.every((id) => closedOn.includes(id));
   const show = panes.length > 0 && !closed;
+  // Asked for from the job strip: open the column whatever was done to it, and land on the card
+  // once it is drawn with its output — a folded column has no card, and a folded card nothing to focus.
+  const untuck = useRef(restore);
+  useEffect(() => { untuck.current = restore; });
+  useEffect(() => {
+    if (!reveal) return;
+    if (folded || closed) { setFolded(false); setClosedOn(null); return; }
+    if (tucked) { untuck.current(tucked); return; }
+    const card = grid.current?.querySelector<HTMLElement>(`[data-child-invocation="${CSS.escape(reveal)}"] .child-terminal-output`);
+    card?.scrollIntoView({ block: "nearest" }); card?.focus({ preventScroll: true });
+    patchPane(scope, { reveal: undefined });
+  }, [reveal, tucked, scope, grid, folded, closed]);
   const count = <small>{working || "none"} working</small>;
   const dot = <span className={"chat-helpers-dot" + (working ? " is-live" : "")} />;
   return <div className={"terminal-grid-shell chat-grid" + (show ? " has-helpers" : "")} style={style}>

@@ -4,7 +4,7 @@ import { UpdateButton } from "./UpdateButton";
 import { FinishNotice } from "./FinishNotice";
 import { waiting as waitingForYou } from "../activity";
 import { restoreZoom, zoom } from "../zoom";
-import { useCallback, useEffect, useState, type ReactNode, type Dispatch, type SetStateAction } from "react";
+import { lazy, Suspense, useCallback, useEffect, useState, type ReactNode, type Dispatch, type SetStateAction } from "react";
 import { Sidebar, pickProject } from "./Sidebar";
 import { Shortcuts } from "./Shortcuts";
 import { focusTerminal } from "./kit";
@@ -33,11 +33,14 @@ import { StartProject } from "./StartProject";
 import { TrustDialog } from "./TrustDialog";
 import { ideCommand } from "../ide-keys";
 import { MAC } from "../keys";
-import { AttentionButton, AttentionDialog } from "./Attention";
+import { AttentionButton } from "./Attention";
+import { JobStrip } from "./JobStrip";
 import { RecommendedButton, SearchButton, TasksButton, TasksDialog } from "./Tasks";
 import { useAttentionNavigation } from "../use-attention-navigation";
 import { OPEN_SHELL } from "../sign-in";
 import { revealAttention, ATTENTION_DRAWER_QUERY } from "../attention-navigation";
+/** Opened now and then, so it stays out of what the window loads to draw its first frame. */
+const AttentionDialog = lazy(() => import("./AttentionDialog").then((module) => ({ default: module.AttentionDialog })));
 
 const remembered = (key: string, fallback: string) => {
   try {
@@ -257,11 +260,11 @@ export function App() {
       <Sidebar attention={<nav className="sidebar-nav" aria-label="Workspace"><AttentionButton open={attention.show} /><TasksButton open={() => setTasksOpen(true)} /><RecommendedButton /><SearchButton open={() => setPalette(true)} /></nav>} showCode={showCode} explorer={ideActive && lane ? <Explorer key={lane} lane={lane} enabled={ideActive} showCode={showCode} /> : undefined} />
       <button className="sidebar-backdrop" style={{ background: "transparent" }} aria-label="Close projects" onClick={toggleSidebar} />
       <Handle name={ideActive ? "--coding-sidebar-w" : "--sidebar-w"} min={240} max={ideActive ? 480 : 360} fallback={ideActive ? 320 : 240} from="left" />
-      <WorkspaceMain lane={lane} overlay={overlay} showPanel={showPanel} expanded={expanded} ideActive={ideActive} shell={shell} setShell={setShell} closePanel={closePanel} workspace={workspace} conversation={conversation} setConversation={setConversation} showGit={showGit} />
+      <WorkspaceMain attention={attention} lane={lane} overlay={overlay} showPanel={showPanel} expanded={expanded} ideActive={ideActive} shell={shell} setShell={setShell} closePanel={closePanel} workspace={workspace} conversation={conversation} setConversation={setConversation} showGit={showGit} />
       <StatusBar attention={!sidebar && <><AttentionButton open={attention.show} /><TasksButton open={() => setTasksOpen(true)} /></>} layout={lane ? <LayoutSwitch /> : undefined} openTab={showTab} panel={showPanel} togglePanel={togglePanel} sidebar={sidebar} toggleSidebar={toggleSidebar} />
       <WorkspaceOverlays />
       {palette && <PaletteHost lane={lane} close={() => setPalette(false)} actions={{ showAttention: attention.show, showTab, togglePanel, toggleSidebar, focusTerminal, setShell, setAsking }} />}
-      {attention.open && <AttentionDialog close={attention.close} activate={attention.activate} openRecurring={(project) => { setTasksInitial({ project, recurring: true }); setTasksOpen(true); }} openProject={async () => { await pickProject(); if (useStore.getState().order.length) attention.close(); }} />}
+      {attention.open && <Suspense fallback={null}><AttentionDialog close={attention.close} activate={attention.activate} openRecurring={(project) => { setTasksInitial({ project, recurring: true }); setTasksOpen(true); }} openProject={async () => { await pickProject(); if (useStore.getState().order.length) attention.close(); }} /></Suspense>}
       {tasksOpen && <TasksDialog initial={tasksInitial} close={() => { setTasksOpen(false); setTasksInitial(undefined); }} />}
       {ideActive && navigation && lane && <FileNavigation key={`${lane}:${navigation}`} lane={lane} showCode={showCode} />}
       <Shortcuts />
@@ -318,8 +321,8 @@ function getOverlay() {
   return s.settings || s.extensions || s.creating || !!document.querySelector('[role="dialog"], [role="menu"]');
 }
 
-function WorkspaceMain({ lane, overlay, showPanel, expanded, ideActive, shell, setShell, closePanel, workspace, conversation, setConversation, showGit }: {
-  lane?: string; overlay: ReactNode; showPanel: boolean; expanded: boolean; ideActive: boolean; shell: boolean;
+function WorkspaceMain({ attention, lane, overlay, showPanel, expanded, ideActive, shell, setShell, closePanel, workspace, conversation, setConversation, showGit }: {
+  attention: JobAttention; lane?: string; overlay: ReactNode; showPanel: boolean; expanded: boolean; ideActive: boolean; shell: boolean;
   setShell: Dispatch<SetStateAction<boolean>>; closePanel: () => void; workspace: ReactNode;
   conversation: boolean; setConversation: Dispatch<SetStateAction<boolean>>; showGit: () => void;
 }) {
@@ -328,7 +331,7 @@ function WorkspaceMain({ lane, overlay, showPanel, expanded, ideActive, shell, s
     if (ideActive && questions) setConversation(true);
   }, [ideActive, questions, setConversation]);
   return (<main className={`main ${showPanel && !ideActive ? "with-panel" : ""} ${showPanel && expanded && !ideActive ? "expanded" : ""} ${shell ? "has-shell" : ""}`}>
-        <AgentPane lane={lane} hidden={!!overlay} shell={shell} setShell={setShell} closeConversation={() => setConversation(false)} />
+        <AgentPane attention={attention} lane={lane} hidden={!!overlay} shell={shell} setShell={setShell} closeConversation={() => setConversation(false)} />
         {lane && <IdeWorkspace key={`ide:${lane}`} lane={lane} enabled={ideActive} terminalOpen={shell} toggleTerminal={() => setShell((s) => !s)} showGit={showGit} showCode={showPanel ? closePanel : undefined}>{ideActive ? workspace : null}</IdeWorkspace>}
         {ideActive && <>
           <Handle name="--ide-chat-w" min={340} max={720} fallback={400} from="right" />
@@ -345,10 +348,15 @@ function WorkspaceMain({ lane, overlay, showPanel, expanded, ideActive, shell, s
       </main>);
 }
 
-function AgentPane({ lane, hidden, shell, setShell, closeConversation }: { lane?: string; hidden: boolean; shell: boolean; setShell: (value: boolean | ((current: boolean) => boolean)) => void; closeConversation: () => void }) {
+/** Where the job strip sends the person: the list of every job, or the lane that waits. */
+type JobAttention = Pick<ReturnType<typeof useAttentionNavigation>, "show" | "activate">;
+function AgentPane({ attention, lane, hidden, shell, setShell, closeConversation }: { attention: JobAttention; lane?: string; hidden: boolean; shell: boolean; setShell: (value: boolean | ((current: boolean) => boolean)) => void; closeConversation: () => void }) {
+  // A terminal is sized to its pane, so a strip arriving above it would refit the agent mid-turn.
+  const chat = useStore((s) => !!lane && s.lanes[lane]?.interface !== "terminal");
   return <section className="agent-pane" data-attention-lane={lane} style={hidden ? { display: "none" } : undefined}>
     {lane && <LaneHeader key={`header:${lane}`} lane={lane} shell={shell} toggleShell={() => setShell((s) => !s)} />}
     {lane && <LaneError lane={lane} />}
+    {lane && chat && <JobStrip key={`job:${lane}`} lane={lane} showAttention={attention.show} activate={attention.activate} />}
     <div className="agents"><Agents /></div>
     <div className="ide-chat-tools"><button className="link" onClick={closeConversation}>Close conversation</button></div>
     {lane && <LaneComposer key={`composer:${lane}`} lane={lane} />}

@@ -26,7 +26,8 @@ export function turnFacts(usage: Usage | undefined, ms: number | undefined): str
   if (usage?.context) out.push(`${tokens(usage.context)} context`);
   return out;
 }
-const tokens = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(n >= 10_000 ? 0 : 1)}k` : String(n));
+/** A token count as every surface shows it: 940, 3.1k, 81k. */
+export const tokens = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(n >= 10_000 ? 0 : 1)}k` : String(n));
 
 /** " in 1m 23s", or nothing when the agent reported no time. */
 export function duration(ms: number | undefined): string {
@@ -35,7 +36,7 @@ export function duration(ms: number | undefined): string {
 }
 
 /** Seconds rounded first, so 119.7 s reads "2m 0s" and never "1m 60s". */
-function clock(ms: number): string {
+export function clock(ms: number): string {
   const seconds = Math.round(ms / 1000);
   return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
 }

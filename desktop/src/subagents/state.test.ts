@@ -33,3 +33,10 @@ it("large cached output is evicted without removing reader identities", () => {
   expect(outputs["9"].detail).toEqual(detail);
   expect(outputs["0"].top).toBe(0);
 });
+it("a helper asked for from the job strip is remembered through a fold until its column has shown it", () => {
+  module.reconcilePane("parent", snapshot());
+  module.patchPane("parent", { reveal: "run-one" }); module.patchPane("parent", { open: false });
+  module.reconcilePane("parent", snapshot(["run-one", "run-two"]));
+  expect(module.paneOf("parent").reveal).toBe("run-one");
+  module.patchPane("parent", { reveal: undefined }); expect(module.paneOf("parent").reveal).toBeUndefined();
+});

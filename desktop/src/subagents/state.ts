@@ -4,8 +4,9 @@ import type { ChildDetail, ChildSnapshot } from "./model";
 import { OUTPUT_CACHE, OUTPUT_CACHE_BYTES, PANE_CACHE } from "./constants";
 /** A reader can pause following and keep its position independently for each selected invocation. */
 export interface ChildOutput { detail?: ChildDetail; disconnected: boolean; top: number; following: boolean }
-/** One parent conversation owns its selected child, discovery state, and bounded output history. */
-export interface PaneState { open: boolean; deliberate: boolean; revealed: boolean; selected?: string; outputs: Record<string, ChildOutput> }
+/** One parent conversation owns its selected child, discovery state, and bounded output history.
+ *  `reveal` is a helper asked for from elsewhere: its column opens on it once, then forgets it. */
+export interface PaneState { open: boolean; deliberate: boolean; revealed: boolean; selected?: string; reveal?: string; outputs: Record<string, ChildOutput> }
 const panes = new Map<string, PaneState>();
 const listeners = new Set<() => void>();
 /** Reading a preference never steals focus or starts observation by itself. */

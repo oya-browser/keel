@@ -1,0 +1,81 @@
+/* The job strip. Bars say how each stage stands; the active one is wider and carries the only moving light. */
+.job-strip { flex: none; min-width: 0; container: job / inline-size; padding: 10px 16px; background: var(--surface); box-shadow: 0 1px 0 var(--line); }
+.job-head { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.job-ask { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 14px/1.5 var(--font); }
+.job-figures { flex: 0 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--dim); font-size: 12px; font-variant-numeric: tabular-nums; }
+.job-strip .num, .job-timeline .num { font-family: inherit; font-size: inherit; }
+.job-figures > * + *::before { content: " · "; }
+.job-chip { flex: none; margin-left: auto; height: 26px; padding: 0 10px; border: 0; border-radius: var(--r-sm); background: transparent; box-shadow: none; color: var(--dim); font: 500 12px/1 var(--font); }
+.job-chip:hover { background: var(--hover); color: var(--text); }
+.job-chip.needs, .job-chip.needs:hover { background: var(--amber); color: var(--ink); font-weight: 650; }
+
+.job-stages { display: flex; gap: 4px; margin: 6px -4px -4px; }
+.job-stage { flex: 1 1 0; min-width: 0; height: auto; display: block; padding: 4px; border: 0; border-radius: var(--r-sm); background: transparent; box-shadow: none; text-align: left; color: var(--text); }
+.job-stage:hover, .job-more:hover { background: var(--hover); }
+.job-stage:is(.is-working, .is-waiting) { flex-grow: 1.7; }
+.job-more { flex: none; align-self: stretch; height: auto; padding: 4px 8px; border: 0; border-radius: var(--r-sm); background: transparent; box-shadow: none; color: var(--dim); font: 500 12px/1.4 var(--font); }
+.job-chip:focus-visible, .job-stages button:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; }
+
+.job-bar { position: relative; display: block; height: 6px; border-radius: 3px; overflow: hidden; background: color-mix(in srgb, var(--add) 70%, var(--surface)); }
+.is-working .job-bar, .is-steady .job-bar { background: var(--accent); }
+.is-steady .job-bar { opacity: .7; }
+.is-waiting .job-bar { background: var(--warn); }
+.is-failed .job-bar { background: var(--del); }
+:is(.is-stopped, .is-none, .is-unknown, .is-reconnecting) .job-bar { background: transparent; border: 1px solid var(--control-edge); }
+:is(.is-unknown, .is-reconnecting) .job-bar { border-style: dashed; }
+.is-working .job-bar::after { content: ""; position: absolute; inset: 0; transform: translateX(-100%); background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--surface) 65%, transparent), transparent); animation: job-sheen 1.6s linear infinite; }
+@keyframes job-sheen { to { transform: translateX(100%); } }
+.job-stage.is-new { animation: job-arrive var(--t-base) var(--spring); }
+@keyframes job-arrive { from { opacity: 0; transform: scale(.94); } }
+.job-stage.is-done > .job-bar { animation: job-settle var(--t-base) var(--ease); }
+@keyframes job-settle { from { transform: scaleY(1.6); } }
+
+.job-stage-words { display: block; margin-top: 5px; }
+.job-stage-name, .job-stage-who { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.job-stage-name { font: 500 13px/1.4 var(--font); }
+.job-stage-name svg { vertical-align: -1px; margin-right: 4px; color: var(--del); }
+.job-stage-who { color: var(--dim); font: 400 12px/1.4 var(--font); font-variant-numeric: tabular-nums; }
+/* Short of room, the crew name gives way and the time stays whole. */
+.job-stage-who { display: flex; }
+.job-stage-crew { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.job-stage-time { flex: none; white-space: pre; }
+.is-waiting .job-stage-who { color: var(--warn); }
+.job-now { display: none; margin: 2px 0 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--dim); font: 400 12px/1.5 var(--font); }
+
+/* Names go when they no longer fit, which is a matter of how many share the width: a few still
+   read beside the Helpers column, a dozen need the whole pane. The line below then names the active one. */
+@container job (max-width: 559px) { .job-spend { display: none; } .job-figures { flex-shrink: 0; } }
+@container job (max-width: 379px) {
+  .job-stage-words { display: none; }
+  .job-now { display: block; }
+  .job-stage { padding: 9px 2px; }
+  .job-stages { margin-bottom: -6px; }
+}
+@container job (max-width: 719px) {
+  .job-stages.is-many .job-stage-words { display: none; }
+  .job-stages.is-many + .job-now { display: block; }
+  .job-stages.is-many .job-stage { padding: 9px 2px; }
+  .job-stages.is-many { margin-bottom: -6px; }
+}
+/* A short window with a question open keeps its height for the question. */
+@media (max-height: 650px) { .agent-pane:has(> .chat-dock [data-attention-request]) > .job-strip { display: none; } }
+/* The global rule jumps an animation to its last frame, which parks the sheen across the bar. */
+@media (prefers-reduced-motion: reduce) {
+  .job-stage, .job-stage > .job-bar, .job-bar::after { animation: none !important; }
+  .is-working > .job-bar::after { display: none; }
+}
+
+/* The same bars in Attention, still: a list of jobs is read, not watched. */
+.job-mini { display: flex; gap: 3px; width: min(100%, 240px); margin-top: 8px; }
+.job-mini > span { flex: 1; }
+.job-mini .job-bar::after, .job-timeline .job-bar::after { display: none; }
+.job-mini .job-bar { height: 4px; animation: none !important; }
+.job-line { margin-top: .25rem !important; color: var(--dim); }
+.job-timeline { width: 100%; border-collapse: collapse; font-size: 13px; }
+.job-timeline :is(th, td) { padding: 6px 8px; text-align: left; font-weight: 400; vertical-align: middle; }
+.job-timeline tr + tr { box-shadow: 0 -1px 0 var(--hairline); }
+.job-timeline th { font-weight: 500; }
+.job-timeline th small { margin-left: 6px; color: var(--dim); font-size: 12px; font-weight: 400; }
+.job-timeline td:nth-child(2) { width: 34%; }
+.job-timeline td:last-child { text-align: right; color: var(--dim); font-variant-numeric: tabular-nums; }
+.job-timeline .job-bar { animation: none !important; }
