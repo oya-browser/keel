@@ -10,7 +10,6 @@ import { Shortcuts } from "./Shortcuts";
 import { focusTerminal } from "./kit";
 import { AGENT_NAME, useStore, agentName, oneShot, projectTrust, type Agent } from "../store";
 import { BROWSER_CHOICE } from "../browser-preference";
-import { Settings } from "./Settings";
 import { NewProject } from "./NewProject";
 import { Extensions } from "./Extensions";
 import { Agents, ShellDock, SidePanel, TABS, type Tab } from "./Lane";
@@ -39,6 +38,8 @@ import { RecommendedButton, SearchButton, TasksButton, TasksDialog } from "./Tas
 import { useAttentionNavigation } from "../use-attention-navigation";
 import { OPEN_SHELL } from "../sign-in";
 import { revealAttention, ATTENTION_DRAWER_QUERY } from "../attention-navigation";
+/** Loaded when opened: launch is held to 400 KB, and Settings is the largest pane nobody opens at launch. */
+const Settings = lazy(() => import("./Settings").then((module) => ({ default: module.Settings })));
 /** Opened now and then, so it stays out of what the window loads to draw its first frame. */
 const AttentionDialog = lazy(() => import("./AttentionDialog").then((module) => ({ default: module.AttentionDialog })));
 
@@ -251,7 +252,7 @@ export function App() {
   const navigation = useIde((s) => s.navigation);
   const showCode = () => { if (panel) closePanel(); };
   const showGit = () => { setSidebar(true); useIde.getState().setSidebar("git"); };
-  const overlay = creating ? <NewProject /> : extensions ? <Extensions /> : settings ? <Settings /> : !lane ? <Welcome /> : null;
+  const overlay = creating ? <NewProject /> : extensions ? <Extensions /> : settings ? <Suspense fallback={null}><Settings /></Suspense> : !lane ? <Welcome /> : null;
   const showPanel = panel && !!lane && !overlay;
   const ideActive = ide && !!lane && !overlay;
   const workspace = showPanel && lane ? <SidePanel key={lane} lane={lane} tab={tab} setTab={setTab} expanded={expanded} toggleExpanded={() => setExpanded((x) => !x)} close={closePanel} ask={(what) => setAsking(what)} /> : null;
