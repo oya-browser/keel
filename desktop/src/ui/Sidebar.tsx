@@ -366,7 +366,7 @@ function LaneRow({ id }: { id: string }) {
     </button>
     {ctx && (
       <Floating anchor={ctx} onClose={() => setCtx(null)} width={250}>
-        <LaneViewSwitch lane={id} menu onSwitch={() => { setCtx(null); select(id); }} />
+        <LaneViewSwitch lane={id} menu onSwitch={() => { setCtx(null); if (l.interface !== "terminal") select(id); }} />
         <div className="sep" />
         <button onClick={() => (setCtx(null), startRename(id))}>
           <Icon name="pencil" size={14} /> Rename… <kbd style={{ marginLeft: "auto" }}>F2</kbd>

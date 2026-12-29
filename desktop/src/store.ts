@@ -24,7 +24,7 @@ import { acceptedReceipt, fatalPatch, backToComposer, composerAfterSend, submiss
 import { requestChatFocus } from "./chat-focus";
 import { canDrain, canSteer, queuedMessage, savedQueue, stoppedDraft, type Outgoing } from "./chat-delivery";
 import { shownTool } from "./mcp-display";
-import { READ_RETRY_CEILING_MS, READ_RETRY_FIRST_MS, supportsSteering, type Effort } from "./chat-constants";
+import { READ_RETRY_CEILING_MS, READ_RETRY_FIRST_MS, TERMINAL_QUEUE_GAP_MS, supportsSteering, type Effort } from "./chat-constants";
 import { carried } from "./branch-off";
 import { createReferenceActions } from "./reference-actions";
 import { createQuestionActions } from "./question-actions";
@@ -54,7 +54,8 @@ function inactiveObservation(observed: Observation | undefined): Observation | u
   return observed ? { ...observed, running: false, background: {} } : undefined;
 }
 
-import { typeInto, interruptTerminal, terminalConnected, exitTerminal } from "./typers";
+import { typeInto, interruptTerminal, terminalOwner } from "./typers";
+import { createChatSwitch, type ChatSwitch } from "./terminal-chat";
 import { bindReview, refreshReview } from "./prereview";
 import { deliveryChanged, refreshDelivery, type Owner } from "./delivery";
 import { closeTab, onBrowser, phoneDriving, type Op as BrowserOp } from "./browser";
@@ -293,6 +294,10 @@ interface State {
   chatInterface: ChatInterface;
   setChatInterface(value: ChatInterface): void;
   switchInterface(lane: string, value: ChatInterface): Promise<void>;
+  /** Only a user action in the current dialog may interrupt the owning terminal. */
+  chatSwitch?: ChatSwitch;
+  confirmChatSwitch(prompt: ChatSwitch): Promise<void>;
+  cancelChatSwitch(): void;
   order: string[];
   projects: Record<string, Project>;
   lanes: Record<string, Lane>;
@@ -888,7 +893,7 @@ export const useStore = create<State>()((set, getState, api) => {
     const l = getState().lanes[lid];
     if (!l || !prompt.trim()) return false;
     if (l.interface === "terminal") {
-      if (!typeInto(lid, prompt)) lane(lid, { queued: [...l.queued, { id: id(), text: prompt, attachments, references, system }] });
+      if (deferInput(l) || !typeInto(lid, prompt)) enqueue(lid, l, { prompt, attachments, references, system, ownsDraft: false });
       return true;
     }
     const blocked = submissionBlock(l, prompt);
@@ -961,16 +966,21 @@ export const useStore = create<State>()((set, getState, api) => {
     } finally { lane(lid, { submitting: false, preparing: undefined }); save(getState()); drain(lid); }
   }
 
+  /** A closing terminal must leave the saved entry for the next connection or Chat replay. */
+  function deliverQueued(l: Lane) {
+    const [next, ...rest] = l.queued;
+    if (!next || !typeInto(l.id, next.text)) return false;
+    lane(l.id, { queued: rest });
+    save(getState());
+    return true;
+  }
+
   /** Reserve one entry before the first await. The saved queue still owns it until receipt creation. */
   function drain(lid: string) {
     const l = getState().lanes[lid];
-    if (!l || !canDrain(l) || awaitsSignIn(l)) return;
-    const [next, ...rest] = l.queued;
-    if (l.interface === "terminal") {
-      lane(lid, { queued: rest });
-      void sendMessage(lid, next.text, next.attachments, next.system, next.references);
-      return;
-    }
+    if (!l || !canDrain(l) || awaitsSignIn(l) || deferInput(l)) return;
+    if (l.interface === "terminal") { deliverQueued(l); return; }
+    const [next] = l.queued;
     void submit(lid, l, { prompt: next.text, attachments: next.attachments, references: next.references ?? [], system: next.system, ownsDraft: false, queued: next });
   }
 
@@ -1451,8 +1461,46 @@ export const useStore = create<State>()((set, getState, api) => {
   // And when a phone pairs later (`devices.ts` says so, by name rather than by import).
   if (typeof window !== "undefined") window.addEventListener("keel:phone-paired", () => void wake());
 
+  // A queued message that becomes ready while the agent exits must wait for Chat's replay.
+  // A terminal can connect after the dialog opened. Resume only the registration whose delivery
+  // was paused, independent of the older registration that prompted the switch.
+  let resumeInput: (() => void) | undefined;
+  function deferInput(l: Lane) {
+    const { chatSwitch, projects } = getState();
+    if (chatSwitch?.lane !== l.id || chatSwitch.step === "blocked") return false;
+    const owner = terminalOwner(l.id), scope = childScope(l), ep = projects[l.project]?.endpoint;
+    resumeInput = () => {
+      const now = getState().lanes[l.id];
+      if (!owner || owner.closing || owner !== terminalOwner(l.id) || now?.interface !== "terminal" || !canDrain(now)) return;
+      if (scope === childScope(now) && ep === getState().projects[now.project]?.endpoint) getState().connected(l.id);
+    };
+    return true;
+  }
+  const handoff = createChatSwitch({
+    read: getState, endpoint, show: (chatSwitch) => set({ chatSwitch }),
+    resume() { const resume = resumeInput; resumeInput = undefined; resume?.(); },
+    finish(current) {
+      resumeInput = undefined;
+      const lid = current.id;
+      follows.get(lid)?.close(); follows.delete(lid);
+      chats.get(lid)?.close(); chats.delete(lid);
+      lane(lid, {
+        interface: "chat", known: !!current.session && current.known, session: current.session ?? id(),
+        running: false, transcriptOpen: false, elsewhere: false, pending: [], attention: undefined, observation: undefined,
+        historyTruncated: undefined, subagents: undefined, conv: empty, cursor: 0, loaded: false, error: undefined,
+      });
+      set({ chatSwitch: undefined });
+      save(getState());
+      if (getState().active !== lid) getState().select(lid);
+      else getState().load(lid);
+      if (!getState().settings) requestChatFocus(lid);
+    },
+  });
+
   return {
     ...load(),
+    confirmChatSwitch: handoff.confirmChatSwitch,
+    cancelChatSwitch: handoff.cancelChatSwitch,
     wake: () => void wake(),
     chatInterface: (() => { try { return localStorage.getItem("keel.chat-interface") === "terminal" ? "terminal" : "chat"; } catch { return "chat"; } })(),
     setChatInterface(value) {
@@ -1462,27 +1510,13 @@ export const useStore = create<State>()((set, getState, api) => {
     async switchInterface(lid, value) {
       const l = getState().lanes[lid];
       if (!l || l.interface === value) return;
+      if (value === "chat") return handoff.request(lid);
       if (l.running || l.submitting || l.receipt) { lane(lid, { error: "Stop the active turn and resolve any unconfirmed submission before switching interfaces." }); return; }
-      // Codex and Antigravity name their conversation on the first message; the daemon finds it
-      // on disk (`discover.rs`). Before that there is nothing for the chat view to resume.
-      if (l.interface === "terminal" && l.agent !== "claude" && !l.known) {
-        lane(lid, { error: `This ${agentName(l.agent)} terminal has no conversation yet. Send it a message, then switch.` }); return;
-      }
-      if (l.interface === "terminal" && l.agent !== "claude" && terminalConnected(lid)) {
-        lane(lid, { submitting: true, error: undefined });
-        try { await exitTerminal(lid); }
-        catch (error) { lane(lid, { error: String(error) }); return; }
-        finally { lane(lid, { submitting: false }); }
-        const current = getState().lanes[lid];
-        if (!current || current.running || current.receipt || current.interface !== "terminal") return;
-      }
       const ep = await endpoint(l.project);
-      if (l.interface !== "terminal") {
-        const current = getState().lanes[lid];
-        if (!current || current.running || current.submitting || current.receipt) return;
-        try { await post(ep, "/api/chat/control", { lane: lid, method: "close" }); }
-        catch (error) { lane(lid, { error: String(error) }); return; }
-      }
+      const current = getState().lanes[lid];
+      if (!current || current.running || current.submitting || current.receipt) return;
+      try { await post(ep, "/api/chat/control", { lane: lid, method: "close" }); }
+      catch (error) { lane(lid, { error: String(error) }); return; }
       follows.get(lid)?.close(); follows.delete(lid);
       chats.get(lid)?.close(); chats.delete(lid);
       lane(lid, { interface: value, conv: empty, observation: undefined, attention: undefined, historyTruncated: undefined, cursor: 0, loaded: false, error: undefined });
@@ -1507,11 +1541,8 @@ export const useStore = create<State>()((set, getState, api) => {
 
     connected(lid) {
       const l = getState().lanes[lid];
-      if (!l?.queued.length) return;
-      const [next, ...rest] = l.queued;
-      lane(lid, { queued: rest });
-      void getState().send(lid, next.text, next.attachments, next.system, next.references);
-      if (rest.length) setTimeout(() => getState().connected(lid), 500);
+      if (!l?.queued.length || l.interface !== "terminal" || deferInput(l)) return;
+      if (deliverQueued(l) && l.queued.length > 1) setTimeout(() => getState().connected(lid), TERMINAL_QUEUE_GAP_MS);
     },
 
     async prepare(lid) {

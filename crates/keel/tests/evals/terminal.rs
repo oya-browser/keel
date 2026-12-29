@@ -42,14 +42,17 @@ impl Drop for Desktop {
     }
 }
 
-/// A title or redraw can be in flight when the client sends Close. Require the actual
-/// acknowledgment within a single deadline, including all preceding frames.
-async fn expect_close(
-    socket: &mut tokio_tungstenite::WebSocketStream<
-        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
-    >,
-) {
+type Socket =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+/// Closing the window must still get an acknowledgment during a repaint.
+async fn expect_close(socket: &mut Socket) {
     socket.close(None).await.unwrap();
+    wait_for_close(socket).await;
+}
+
+/// Ignore titles and redraws, but require the server's Close within one deadline.
+async fn wait_for_close(socket: &mut Socket) {
     timeout(CLOSE_LIMIT, async {
         while let Some(frame) = socket.next().await {
             if frame.expect("reading the terminal close reply").is_close() {
@@ -256,15 +259,8 @@ async fn an_explicit_phone_request_restores_the_published_agent_without_typing()
     }
 }
 
-/// A stuck PTY can fill its kernel buffer. Its owner still has to stop and reap it on close.
-#[tokio::test]
-async fn closing_a_terminal_reaps_a_child_that_stopped_reading_a_phone_paste() {
-    const FULL_PASTE: usize = 64 * 1024;
-    let home = tempfile::tempdir().unwrap();
-    let repo = tempfile::tempdir().unwrap();
-    std::fs::write(repo.path().join("stop-reading"), "").unwrap();
-    let port = free_port();
-    let _desktop = desktop(repo.path(), home.path(), port);
+/// A blocked agent or installer reports its pid once it is ready for the force command.
+async fn blocked_terminal(port: u16) -> (Socket, i32) {
     let mut url =
         format!("ws://127.0.0.1:{port}/api/term/ws?lane=blocked&agent=codex&session={SESSION}")
             .into_client_request()
@@ -276,21 +272,68 @@ async fn closing_a_terminal_reaps_a_child_that_stopped_reading_a_phone_paste() {
     let (mut socket, _) = connect_async(url).await.unwrap();
     let pid = timeout(LIMIT, async {
         let mut bytes = String::new();
-        while !bytes.contains('\n') {
+        loop {
             let frame = socket.next().await.unwrap().unwrap();
             if frame.is_binary() {
                 bytes.push_str(&String::from_utf8_lossy(&frame.into_data()));
+                if let Some((_, pid)) = bytes.split_once("blocked-")
+                    && let Some((pid, _)) = pid.split_once('\n')
+                {
+                    return pid.trim().parse::<i32>().unwrap();
+                }
             }
         }
-        bytes
-            .trim()
-            .strip_prefix("blocked-")
-            .unwrap()
-            .parse::<i32>()
-            .unwrap()
     })
     .await
     .unwrap();
+    (socket, pid)
+}
+
+/// The WebSocket output must stay open for the server's reply, even before a PTY exists.
+#[tokio::test]
+async fn force_switch_cancels_an_offline_installer_before_pty_start() {
+    let home = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let port = free_port();
+    let _desktop = desktop(repo.path(), home.path(), port);
+    // The fixture's stub-bin leads PATH. Fail the version probe and replace the download
+    // with a local process that sleeps until the installer's cancellation probe fires.
+    let bin = repo.path().join("stub-bin");
+    let curl = bin.join("curl");
+    std::fs::write(&curl, "#!/bin/sh\necho blocked-$$ >&2\nexec sleep 30\n").unwrap();
+    chmod_x(&curl);
+    std::fs::write(bin.join("codex"), "#!/bin/sh\nexit 1\n").unwrap();
+    let (mut socket, _) = blocked_terminal(port).await;
+    socket.send("\0close,agent".into()).await.unwrap();
+    wait_for_close(&mut socket).await;
+}
+
+/// A forced handoff waits for the owner to reap the agent before Chat may resume it.
+#[tokio::test]
+async fn force_switch_reaps_an_unresponsive_agent_before_server_close() {
+    let home = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    std::fs::write(repo.path().join("stop-reading"), "").unwrap();
+    let port = free_port();
+    let _desktop = desktop(repo.path(), home.path(), port);
+    let (mut socket, pid) = blocked_terminal(port).await;
+    socket.send("\x03\x03".into()).await.unwrap();
+    socket.send("\0close,agent".into()).await.unwrap();
+    wait_for_close(&mut socket).await;
+    // Safety: signal zero checks that this fixture exited without signalling it.
+    assert_ne!(unsafe { libc::kill(pid, 0) }, 0);
+}
+
+/// A stuck PTY can fill its kernel buffer. Its owner still has to stop and reap it on close.
+#[tokio::test]
+async fn closing_a_terminal_reaps_a_child_that_stopped_reading_a_phone_paste() {
+    const FULL_PASTE: usize = 64 * 1024;
+    let home = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    std::fs::write(repo.path().join("stop-reading"), "").unwrap();
+    let port = free_port();
+    let _desktop = desktop(repo.path(), home.path(), port);
+    let (mut socket, pid) = blocked_terminal(port).await;
     let reply = Client::builder()
         .no_proxy()
         .timeout(LIMIT)

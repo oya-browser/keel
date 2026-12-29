@@ -1582,6 +1582,16 @@ input.field,
 .template.active {
   border-color: var(--accent);
 }
+/* A template is a card somebody chooses: an icon that says what it is, and a tick on the chosen one. */
+.template { gap: 6px; padding: 14px; border-radius: var(--r-md); background: var(--surface); box-shadow: var(--shadow-sm); }
+.template:hover { background: var(--raised); }
+.template-head { display: flex; align-items: center; justify-content: space-between; width: 100%; margin-bottom: 4px; }
+.template-tile { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 9px; background: var(--raised); box-shadow: var(--shadow-xs); color: var(--dim); }
+.template.active .template-tile { background: var(--accent-fill); color: var(--on-accent); }
+.template-picked { color: var(--accent); }
+.project-step { margin: 4px 0 0; font-size: var(--t-body); }
+.project-name { margin-top: 8px; max-width: 420px; }
+
 .repos {
   max-height: 50vh;
   overflow-y: auto;
@@ -3032,3 +3042,10 @@ button.primary kbd, button.danger kbd { color: inherit; background: color-mix(in
 .chat-edit .row { min-width: max-content; font-size: 12px; }
 .chat-edit .ln { width: auto; min-width: 5ch; }
 .chat-edit .inline-diff { max-height: 320px; overflow: auto; }
+
+/* New project's two ways in read as tabs: both are visibly something to press, and a line under one says which is open.
+   The shared strip draws the open tab as a button and the other as plain text, which here read as one button and a label. */
+.tabs.project-tabs { height: auto; gap: 4px; padding: 0; background: none; border-bottom: 1px solid var(--hairline); }
+.tabs.project-tabs [role="tab"] { display: inline-flex; align-items: center; gap: 7px; height: 40px; padding: 0 14px; margin-bottom: -1px; border-radius: var(--r-sm) var(--r-sm) 0 0; border-bottom: 2px solid transparent; font-size: var(--t-body); }
+.tabs.project-tabs [role="tab"]:hover { color: var(--text); background: var(--hover); }
+.tabs.project-tabs [role="tab"][aria-selected="true"] { color: var(--text); background: none; box-shadow: none; border-bottom-color: var(--accent); font-weight: 600; }

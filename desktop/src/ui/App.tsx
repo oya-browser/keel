@@ -4,14 +4,13 @@ import { UpdateButton } from "./UpdateButton";
 import { FinishNotice } from "./FinishNotice";
 import { waiting as waitingForYou } from "../activity";
 import { restoreZoom, zoom } from "../zoom";
-import { useCallback, useEffect, useState, type ReactNode, type Dispatch, type SetStateAction } from "react";
+import { lazy, Suspense, useCallback, useEffect, useState, type ReactNode, type Dispatch, type SetStateAction } from "react";
 import { Sidebar, pickProject } from "./Sidebar";
 import { Shortcuts } from "./Shortcuts";
 import { focusTerminal } from "./kit";
 import { AGENT_NAME, useStore, agentName, oneShot, projectTrust, type Agent } from "../store";
 import { BROWSER_CHOICE } from "../browser-preference";
 import { Settings } from "./Settings";
-import { NewProject } from "./NewProject";
 import { Extensions } from "./Extensions";
 import { Agents, ShellDock, SidePanel, TABS, type Tab } from "./Lane";
 import { LaneHeader, Confirm, type Asking } from "./LaneHeader";
@@ -34,10 +33,14 @@ import { TrustDialog } from "./TrustDialog";
 import { ideCommand } from "../ide-keys";
 import { MAC } from "../keys";
 import { AttentionButton, AttentionDialog } from "./Attention";
+import { ChatSwitchDialog } from "./ChatSwitchDialog";
 import { RecommendedButton, SearchButton, TasksButton, TasksDialog } from "./Tasks";
 import { useAttentionNavigation } from "../use-attention-navigation";
 import { OPEN_SHELL } from "../sign-in";
 import { revealAttention, ATTENTION_DRAWER_QUERY } from "../attention-navigation";
+
+/** Opened on demand, so its code (the GitHub picker with it) is not part of what every launch loads. */
+const NewProject = lazy(() => import("./NewProject").then((module) => ({ default: module.NewProject })));
 
 const remembered = (key: string, fallback: string) => {
   try {
@@ -226,7 +229,7 @@ export function App() {
       [{ key: "." }, (l) => void useStore.getState().stop(l)],
     ];
     const handler = (e: KeyboardEvent) => {
-      if (document.querySelector(".attention-content")) return;
+      if (useStore.getState().chatSwitch || document.querySelector(".attention-content")) return;
       if (handleIdeShortcut(e, { setPalette, setShell, toggleSidebar, setSidebar })) return;
       for (const [c, run] of chords)
         if (matches(e, c)) {
@@ -248,7 +251,7 @@ export function App() {
   const navigation = useIde((s) => s.navigation);
   const showCode = () => { if (panel) closePanel(); };
   const showGit = () => { setSidebar(true); useIde.getState().setSidebar("git"); };
-  const overlay = creating ? <NewProject /> : extensions ? <Extensions /> : settings ? <Settings /> : !lane ? <Welcome /> : null;
+  const overlay = creating ? <Suspense fallback={null}><NewProject /></Suspense> : extensions ? <Extensions /> : settings ? <Settings /> : !lane ? <Welcome /> : null;
   const showPanel = panel && !!lane && !overlay;
   const ideActive = ide && !!lane && !overlay;
   const workspace = showPanel && lane ? <SidePanel key={lane} lane={lane} tab={tab} setTab={setTab} expanded={expanded} toggleExpanded={() => setExpanded((x) => !x)} close={closePanel} ask={(what) => setAsking(what)} /> : null;
@@ -267,6 +270,7 @@ export function App() {
       <Shortcuts />
       {asking && lane && <Confirm lane={lane} what={asking} done={() => setAsking(null)} />}
       <MoveProject /><StartProject />
+      <ChatSwitchDialog />
       <TrustDialog />
     </div>
   );

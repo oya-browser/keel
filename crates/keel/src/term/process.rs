@@ -21,6 +21,11 @@ enum State {
 pub(super) struct Process(Mutex<State>);
 
 impl Process {
+    /// A forced switch can close the terminal before an installer has yielded an agent PTY.
+    pub(super) fn closed(&self) -> bool {
+        matches!(*self.0.locked(), State::Closed)
+    }
+
     /// A close during installation or launch must also retire the late arrival.
     pub(super) fn start(&self, child: Child) -> bool {
         let mut state = self.0.locked();

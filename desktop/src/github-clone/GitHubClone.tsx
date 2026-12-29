@@ -2,9 +2,11 @@
 import { useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { projectDestination } from "../project-creation";
-import { Banner } from "../ui/kit";
-import { DEVICE_URL, PICKER_LIMIT } from "./constants";
-import { problems, type Repo } from "./model";
+import { Banner, Count } from "../ui/kit";
+import { Icon } from "../ui/icons";
+import { DEVICE_URL } from "./constants";
+import { problems } from "./model";
+import { RepoPicker } from "./RepoPicker";
 import { useCheckout, type Checkout, type CheckoutProps } from "./use-checkout";
 import "./clone.css";
 
@@ -15,64 +17,52 @@ function SetupLink({ url, children }: { url: string; children: string }) {
     {fallback && <code className="project-location"> {url}</code>}</>;
 }
 
-function CloneForm({ state: s }: { state: Checkout }) {
+/** Cloning by address: one line under the picker, for a repository that is not in the list. */
+export function CloneForm({ state: s }: { state: Checkout }) {
   const invalid = s.problem === "invalid";
-  return <form onSubmit={(e) => { e.preventDefault(); s.submit(); }} noValidate>
-    <label className="field">GitHub repository URL
-      <input ref={s.field} autoFocus className="clone-url" type="url" autoComplete="off" spellCheck={false}
-        placeholder="https://github.com/owner/repo" value={s.raw} disabled={!!s.busy}
-        aria-invalid={invalid} aria-describedby="clone-help" onChange={(e) => s.edit(e.target.value)} />
-    </label>
-    <p id="clone-help">Paste a GitHub HTTPS URL. Public repositories need no account.</p>
-    {s.parent && s.target && <p>Clone to <code className="project-location">{projectDestination(s.parent, s.target.name)}</code></p>}
+  return <form className="clone-by-url" onSubmit={(e) => { e.preventDefault(); s.submit(); }} noValidate>
+    <h3 id="clone-url-title">Or clone by URL</h3>
+    <div className="clone-url-row">
+      <label className="repo-search"><Icon name="globe" size={15} />
+        <input ref={s.field} className="clone-url" type="url" autoComplete="off" spellCheck={false} aria-labelledby="clone-url-title"
+          placeholder="https://github.com/owner/repo" value={s.raw} disabled={!!s.busy}
+          aria-invalid={invalid} aria-describedby="clone-help" onChange={(e) => s.edit(e.target.value)} />
+      </label>
+      <button className="primary" type="submit" disabled={s.disabled || !s.parent || !s.raw.trim()}>
+        {s.busy ? s.doing ?? "Cloning…" : "Clone and open"}
+      </button>
+    </div>
+    <p id="clone-help" className="repo-help">Paste a GitHub HTTPS URL. Public repositories need no account.</p>
+    {s.parent && s.target && <p className="repo-help">Clone to <code className="project-location">{projectDestination(s.parent, s.target.name)}</code></p>}
     {s.problem && <div data-not-ours><Banner tone="error">{(s.problem === "missing-git" && s.why) || problems[s.problem]}</Banner></div>}
-    <button className="primary" type="submit" disabled={s.disabled || !s.parent || !s.raw.trim()}>
-      {s.busy ? s.doing ?? "Cloning…" : "Clone and open"}
-    </button>
   </form>;
 }
 
-function SignIn({ state: s }: { state: Checkout }) {
-  if (s.installing) return <div className="clone-actions" role="status">{s.installing} <button type="button" onClick={s.cancel}>Cancel</button></div>;
-  if (s.login === "busy") return <div data-not-ours>
-    <Banner>Finish signing in to GitHub in your browser.{s.code && <> Enter code <code className="device-code">{s.code}</code>.</>}</Banner>
-    <div className="clone-actions">
-      <SetupLink url={DEVICE_URL}>Open GitHub</SetupLink>
-      <button type="button" onClick={s.cancel}>Cancel sign-in</button>
-    </div>
+/** Not signed in: one card that says what signing in gives, and one button. */
+export function SignIn({ state: s }: { state: Checkout }) {
+  const busy = s.login === "busy";
+  return <div className="repo-card repo-connect" data-not-ours>
+    <span className="repo-tile"><Icon name="lock" size={18} /></span>
+    {s.installing ? <><strong role="status">{s.installing}</strong><button type="button" onClick={s.cancel}>Cancel</button></>
+      : busy ? <>
+        <strong>{s.code ? "Finish in your browser" : "Starting GitHub sign-in…"}</strong>
+        {s.code && <p>GitHub opened in your browser. Enter this code there:</p>}
+        {s.code && <code className="device-code">{s.code}</code>}
+        <div className="clone-actions"><SetupLink url={DEVICE_URL}>Open GitHub again</SetupLink><button type="button" onClick={s.cancel}>Cancel sign-in</button></div>
+      </> : <>
+        <strong>Connect GitHub to pick from your repositories</strong>
+        <p>Sign in once and your own and your organisations’ repositories are listed here. Public repositories can be cloned by URL without it.</p>
+        {s.login === "failed" && <Banner tone="warn">Couldn’t sign in. Try again or check your connection.</Banner>}
+        <div className="clone-actions">
+          <button className="primary" disabled={s.disabled} onClick={s.loginWithGitHub}>Sign in with GitHub</button>
+          <button className="link" disabled={s.disabled} onClick={s.retry}>I’m already signed in</button>
+        </div>
+      </>}
   </div>;
-  return <div data-not-ours>
-    {s.login === "failed" && <Banner tone="warn">Couldn’t sign in. Try again or check your connection.</Banner>}
-    <div className="clone-actions">
-      <button disabled={s.disabled} onClick={s.loginWithGitHub}>Sign in with GitHub</button>
-      <button className="link" disabled={s.disabled} onClick={s.retry}>Refresh repositories</button>
-    </div>
-  </div>;
-}
-
-function RepositoryList({ repos, state: s, filter, setFilter }: {
-  repos: Repo[]; state: Checkout; filter: string; setFilter: (text: string) => void;
-}) {
-  const matches = repos.filter((r) => r.full_name.toLowerCase().includes(filter.toLowerCase())).slice(0, PICKER_LIMIT);
-  return <>
-    <div className="clone-actions">
-      <input className="field" value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Filter" aria-label="Filter repositories" />
-      <button className="link" disabled={s.disabled} onClick={s.retry}>Refresh repositories</button>
-    </div>
-    {!matches.length && <p>{repos.length ? "No matching repositories." : "No repositories found for this account."}</p>}
-    <div className="repos">
-      {matches.map((r) => <button key={r.full_name} className="lane" title={r.description ?? undefined}
-        disabled={s.disabled || !s.parent} onClick={() => s.submit(r)}>
-        <span className="lane-title">{r.full_name}</span>
-        <span className="muted small">{s.busy === r.clone_url ? "Cloning…" : r.private ? "Private" : ""}</span>
-      </button>)}
-    </div>
-  </>;
 }
 
 function Picker({ state: s }: { state: Checkout }) {
-  const [filter, setFilter] = useState("");
-  if (Array.isArray(s.picker)) return <RepositoryList repos={s.picker} state={s} filter={filter} setFilter={setFilter} />;
+  if (Array.isArray(s.picker)) return <RepoPicker repos={s.picker} state={s} />;
   if (s.picker === "loading" || (s.picker === "sign-in" && s.tools === undefined)) return <Banner>Reading your repositories…</Banner>;
   if (s.picker === "sign-in") return <SignIn state={s} />;
   return <div data-not-ours>
@@ -86,9 +76,12 @@ export function GitHubClone(props: CheckoutProps) {
   const state = useCheckout(props);
   if (!props.active) return null;
   return <div className="github-clone">
-    <CloneForm state={state} />
     {state.tools === null && <Banner>Couldn’t check Git or GitHub CLI. <button className="link" onClick={state.retry}>Check again</button></Banner>}
-    <h3>Your repositories</h3>
+    <div className="repo-heading">
+      <h3>Your repositories{Array.isArray(state.picker) && <> <Count n={state.picker.length} /></>}</h3>
+      {Array.isArray(state.picker) && <button type="button" className="ghost repo-refresh" disabled={state.disabled} onClick={state.retry}><Icon name="rotate-cw" size={13} /> Refresh</button>}
+    </div>
     <Picker state={state} />
+    <CloneForm state={state} />
   </div>;
 }

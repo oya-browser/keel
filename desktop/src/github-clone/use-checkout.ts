@@ -1,6 +1,8 @@
 // The pasted link remains local while independent account checks and browser sign-in come and go.
 import { useEffect, useRef, useState, type RefObject } from "react";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { postOnce } from "../api";
+import { DEVICE_URL } from "./constants";
 import { MissingGit } from "../tools";
 import type { Made, useProjectCreation } from "../project-creation";
 import { cloneProblem, repository, type Repo, type Tools } from "./model";
@@ -44,7 +46,11 @@ function useAccess(active: boolean, signedIn: () => void) {
   function loginWithGitHub() {
     if (cancelLogin.current) return;
     setLogin("busy");
-    cancelLogin.current = signIn(setCode, setInstalling, (ok) => {
+    // One click: the page that asks for the code opens by itself as soon as there is a code to enter. Without a
+    // terminal the CLI only prints the address, so the person had to find and press a second button.
+    let opened = false;
+    const show = (code: string) => { setCode(code); if (!opened) { opened = true; void openUrl(DEVICE_URL).catch(() => {}); } };
+    cancelLogin.current = signIn(show, setInstalling, (ok) => {
       cancelLogin.current = undefined;
       setInstalling(undefined);
       setCode("");

@@ -33,7 +33,9 @@ export function discover(tools: (value: Tools | null) => void, picker: (value: P
 }
 
 // Only the single-use device code belongs on screen, never terminal output, links or tokens.
-const CODE = /^(?:!\s*)?(?:First copy your )?one-time code:\s*([A-Z0-9]{4}-[A-Z0-9]{4})$/i;
+// The CLI has worded this two ways: "First copy your one-time code: AB12-CD34", and since it started copying the
+// code itself, "One-time code (AB12-CD34) copied to clipboard". The second matched nothing, so no code was shown.
+const CODE = /^(?:!\s*)?(?:First copy your )?one-time code(?::\s*|\s*\()([A-Z0-9]{4}-[A-Z0-9]{4})(?:\) copied to clipboard)?$/i;
 
 /** Installs the GitHub CLI first where there is none. A zero exit followed by a clean stream end triggers a fresh, authenticated repository read. */
 export function signIn(showCode: (code: string) => void, installing: (what?: string) => void, finished: (ok: boolean) => void) {

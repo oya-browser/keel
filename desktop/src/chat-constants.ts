@@ -17,6 +17,14 @@ export const CHAT_CLOCK_TICK_MS = 1000;
 export const READ_RETRY_FIRST_MS = 1500;
 export const READ_RETRY_CEILING_MS = 30_000;
 
+/** The interactive CLI's double interrupt and the longest wait for either kind of exit. */
+export const EXIT_INTERRUPT_MS = 200;
+export const TERMINAL_EXIT_MS = 10_000;
+/** Let the agent accept one queued paste before submitting the next. */
+export const TERMINAL_QUEUE_GAP_MS = 500;
+/** Reserved text control for the owning agent socket. PTY keystrokes are binary. */
+export const CLOSE_AGENT = "\0close,agent";
+
 /** Keep the names and wire values identical for the two Chat composers. */
 export const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 export type Effort = (typeof EFFORTS)[number];

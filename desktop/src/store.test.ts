@@ -387,12 +387,19 @@ describe("chat delivery", () => {
     expect(store.getState().lanes.test).toMatchObject({ running: true, queued });
   });
 
-  it("a Codex terminal without a session id retains its original view and history", async () => {
+  it("a Codex terminal without a session id keeps its history unless the person chooses a fresh Chat", async () => {
     const store = await fixture();
     store.setState((s) => ({ lanes: { test: { ...s.lanes.test, interface: "terminal", agent: "codex" } } }));
     await store.getState().switchInterface("test", "chat");
     expect(store.getState().lanes.test.interface).toBe("terminal");
-    expect(store.getState().lanes.test.error).toContain("has no conversation yet");
+    const prompt = store.getState().chatSwitch!;
+    expect(prompt).toMatchObject({ step: "confirm", fresh: true });
+    store.getState().cancelChatSwitch();
+    await store.getState().confirmChatSwitch(prompt);
+    expect(store.getState().lanes.test.interface).toBe("terminal");
+    await store.getState().switchInterface("test", "chat");
+    await store.getState().confirmChatSwitch(store.getState().chatSwitch!);
+    expect(store.getState().lanes.test).toMatchObject({ interface: "chat", known: false, draft: "Hello", agent: "codex" });
     expect(mocks.post).not.toHaveBeenCalled();
   });
 });
@@ -404,12 +411,15 @@ describe("Codex terminal handoff", () => {
     store.setState((s) => ({ lanes: { test: { ...s.lanes.test, interface: "terminal", agent: "codex", known: true, session: "saved-session" } } }));
     const load = vi.fn(); store.setState({ load });
     const write = vi.fn(); const unregister = register("test", write);
-    const switching = store.getState().switchInterface("test", "chat");
-    expect(store.getState().lanes.test).toMatchObject({ interface: "terminal", submitting: true });
+    await store.getState().switchInterface("test", "chat");
+    expect(write).not.toHaveBeenCalled();
+    const switching = store.getState().confirmChatSwitch(store.getState().chatSwitch!);
+    expect(store.getState().chatSwitch?.step).toBe("closing");
     expect(load).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(200);
     unregister(); await switching;
-    expect(store.getState().lanes.test).toMatchObject({ interface: "chat", submitting: false, session: "saved-session", known: true, draft: "Hello", error: undefined });
+    expect(store.getState().lanes.test).toMatchObject({ interface: "chat", session: "saved-session", known: true, draft: "Hello", error: undefined });
+    expect(store.getState().chatSwitch).toBeUndefined();
     expect(load).toHaveBeenCalledWith("test");
   });
   it("keeps the terminal and conversation on an exit timeout", async () => {
@@ -418,10 +428,11 @@ describe("Codex terminal handoff", () => {
     store.setState((s) => ({ lanes: { test: { ...s.lanes.test, interface: "terminal", agent: "codex", known: true, session: "saved-session" } } }));
     const load = vi.fn(); store.setState({ load });
     const unregister = register("test", vi.fn());
-    const switching = store.getState().switchInterface("test", "chat");
+    await store.getState().switchInterface("test", "chat");
+    const switching = store.getState().confirmChatSwitch(store.getState().chatSwitch!);
     await vi.advanceTimersByTimeAsync(10_000); await switching;
-    expect(store.getState().lanes.test).toMatchObject({ interface: "terminal", submitting: false, session: "saved-session", draft: "Hello" });
-    expect(store.getState().lanes.test.error).toContain("did not exit");
+    expect(store.getState().lanes.test).toMatchObject({ interface: "terminal", session: "saved-session", draft: "Hello" });
+    expect(store.getState().chatSwitch?.step).toBe("force");
     expect(load).not.toHaveBeenCalled(); unregister();
   });
 });

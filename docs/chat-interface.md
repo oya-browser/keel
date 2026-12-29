@@ -2,7 +2,13 @@
 
 First-run setup, new-project setup and Settings include **Chat interface**. Formatted chat is the default for new installs. Choose Terminal to keep using each agent's interactive CLI. The preference is stored locally as `keel.chat-interface` (`chat` or `terminal`); saved lanes retain their own choice, and lanes from earlier versions retain Terminal.
 
-An idle lane can switch from the Chat/Terminal toggle above its conversation, its right-click menu in the sidebar, or its header menu. You can also use **Apply to current lane** in Settings. Finish or stop a turn and resolve any unconfirmed submission first. Claude history is refreshed from its transcript on handoff. Codex sessions created in formatted chat retain their real thread ID and can resume in the terminal. Exit the Codex terminal before switching back to formatted chat. Older Codex terminal lanes lack a tracked thread ID, so keep those lanes open and create a new formatted-chat lane instead of discarding their history.
+To switch from Terminal to Chat, choose **Chat** above the conversation or **Switch to formatted chat** in the lane menu. The menu works in Coding Mode too. You can also right-click a lane in the sidebar, use **Apply to current lane** in Settings, or choose **Continue this task in chat** in Corrections.
+
+If the agent terminal is open, copy any unsent terminal text first. **Exit and switch** interrupts the agent and opens the saved conversation in Chat. If it still hasn’t exited after 10 seconds, **Force close and switch** ends that agent and its running commands. Unsaved work can be lost. Shell tabs stay open. Cancel before confirming to leave the terminal untouched. Canceling during shutdown stops the switch but cannot undo an interrupt already sent.
+
+If the agent hasn’t reported a conversation ID, **Start new chat** opens a fresh conversation with the same provider in the same checkout. Choose **Cancel** to stay in Terminal if you need that history. Resolve unconfirmed messages first. Conversations running in another terminal cannot be stopped from here.
+
+To switch from Chat to Terminal, finish or stop the current turn and resolve any unconfirmed submission first.
 
 Formatted chat supports Markdown and code copying, expandable tool output and reasoning, file references, attachments, model selection, Plan/Build modes, provider approvals and questions, queued messages, Stop, and per-lane drafts. Enter sends; Shift+Enter inserts a newline. The virtualized transcript follows output only while at the bottom. Provider-specific interactive CLI screens remain available through Terminal; formatted chat does not claim full CLI command parity.
 

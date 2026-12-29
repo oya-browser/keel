@@ -10,6 +10,8 @@ export interface Repo {
   private: boolean;
   description?: string | null;
   clone_url: string;
+  updated_at?: string | null;
+  language?: string | null;
 }
 
 /** Local tools are independent of permission to list a GitHub account's repositories. */

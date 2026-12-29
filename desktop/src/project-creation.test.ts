@@ -8,7 +8,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("./telemetry", () => ({ report: vi.fn() }));
 const tool = vi.hoisted(() => vi.fn());
 vi.mock("./tools", () => ({ ensureTool: tool, MissingGit: class extends Error {} }));
-import { projectActions, projectDestination, projectScratch } from "./project-creation";
+import { projectActions, projectDestination, projectName, projectScratch } from "./project-creation";
 it("preserves Windows home paths, spaces and Unicode", () => {
   expect(projectDestination("C:\\Users\\A Person\\Dev\\KeelWorkspace", "backend")).toBe("C:\\Users\\A Person\\Dev\\KeelWorkspace\\backend");
   expect(projectDestination("\\\\server\\日本語\\", "frontend")).toBe("\\\\server\\日本語\\frontend");
@@ -129,4 +129,9 @@ it("retains a lost checkout reply through template edits and returning to the sa
   expect(before).not.toBe(after);
   expect(original).not.toBe(other);
   expect(original).toBe(resumed);
+});
+
+it("turns a typed name with spaces or capitals into one the daemon takes", () => {
+  expect(projectName("My Cool App")).toBe("my-cool-app");
+  expect(projectName("shop_front  v2")).toBe("shop-front-v2");
 });

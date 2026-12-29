@@ -12,10 +12,52 @@
 .github-clone .device-code { user-select: all; white-space: nowrap; font-size: 14px; }
 .github-clone .repos { margin-top: 8px; }
 .github-clone .repos .lane { min-height: 36px; width: 100%; }
-.github-clone .repos .lane-title { overflow-wrap: anywhere; white-space: normal; text-align: left; }
+/* The repository picker: one raised card, the filters along its top, and a scrolling list of owners under them. */
+.github-clone .repo-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 20px; }
+.github-clone .repo-heading h3 { margin: 0; }
+.github-clone .repo-refresh { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; }
+.github-clone .repo-card { margin-top: 10px; border-radius: var(--r-md); background: var(--surface); box-shadow: var(--shadow-sm); overflow: hidden; }
+.github-clone .repo-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 10px; border-bottom: 1px solid var(--hairline); }
+.github-clone .repo-search { flex: 1 1 220px; display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 10px; border-radius: var(--r-sm); background: var(--well); box-shadow: var(--shadow-xs); color: var(--dim); }
+.github-clone .repo-search:focus-within { outline: 2px solid var(--accent); outline-offset: 1px; }
+.github-clone .repo-search input { flex: 1; min-width: 0; border: 0; padding: 0; background: none; color: var(--text); font-size: 14px; outline: none; }
+.github-clone .repo-toolbar select { height: 32px; max-width: 170px; font-size: 13px; }
+.github-clone .repos { margin: 0; max-height: min(52vh, 520px); overflow-y: auto; overscroll-behavior: contain; }
+.github-clone .repo-owner { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 8px; width: 100%; height: 38px; padding: 0 12px; border: 0; border-radius: 0; border-bottom: 1px solid var(--hairline); background: var(--raised); color: var(--text); font-size: 13px; font-weight: 600; }
+.github-clone .repo-avatar { display: grid; place-items: center; width: 20px; height: 20px; border-radius: 6px; background: var(--accent-fill); color: var(--on-accent); font-size: 11px; font-weight: 700; }
+.github-clone .repo-owner-name { flex: 1; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.github-clone .repo-count { padding: 1px 8px; border-radius: 999px; background: var(--hover); color: var(--dim); font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.github-clone .repo-row { display: flex; align-items: center; gap: 12px; width: 100%; height: auto; min-height: 52px; padding: 8px 12px; border: 0; border-radius: 0; border-bottom: 1px solid var(--hairline); background: none; color: var(--text); text-align: left; font-weight: 400; }
+.github-clone .repo-row:hover, .github-clone .repo-row:focus-visible { background: var(--hover); }
+.github-clone .repo-row[aria-disabled="true"] { cursor: default; }
+.github-clone .repo-tile { flex: none; display: grid; place-items: center; width: 30px; height: 30px; border-radius: 8px; background: var(--raised); box-shadow: var(--shadow-xs); color: var(--dim); }
+.github-clone .repo-text { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.github-clone .repo-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.github-clone .repo-name { font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.github-clone .repo-badge { flex: none; padding: 0 7px; border-radius: 999px; box-shadow: var(--shadow-xs); color: var(--dim); font-size: 12px; line-height: 18px; }
+.github-clone .repo-about { color: var(--dim); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; overflow-wrap: normal; }
+.github-clone .repo-fact { flex: none; color: var(--dim); font-size: 13px; white-space: nowrap; }
+/* The action shows itself on the row somebody is on, so a list of three hundred is not three hundred buttons. */
+.github-clone .repo-go { flex: none; display: none; align-items: center; gap: 4px; height: 26px; padding: 0 10px; border-radius: var(--r-sm); background: var(--accent-fill); color: var(--on-accent); font-size: 13px; font-weight: 600; }
+.github-clone .repo-row:hover .repo-go, .github-clone .repo-row:focus-visible .repo-go { display: inline-flex; }
+.github-clone .repo-help { margin-top: 10px; color: var(--dim); font-size: 13px; }
+.github-clone .repo-card .empty-state { padding: 28px 12px; }
 .github-clone button:focus-visible, .github-clone input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 @media (max-width: 760px) {
   .github-clone .clone-actions { align-items: stretch; flex-direction: column; gap: 8px; }
   .github-clone .clone-actions .field { flex: none; width: 100%; }
   .github-clone button { white-space: normal; height: auto; }
 }
+.github-clone .clone-by-url { margin-top: 24px; }
+.github-clone .clone-by-url h3 { margin: 0 0 8px; }
+.github-clone .clone-url-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.github-clone .clone-url-row .repo-search { height: 36px; background: var(--surface); }
+.github-clone .clone-url-row .repo-search input { border: 0; padding: 0; }
+.github-clone .repo-connect { display: grid; justify-items: center; gap: 8px; padding: 28px 20px; text-align: center; }
+.github-clone .repo-connect p { margin: 0; max-width: 46ch; color: var(--dim); font-size: 13px; }
+.github-clone .repo-connect .clone-actions { justify-content: center; margin-top: 6px; }
+.github-clone .repo-connect .device-code { padding: 8px 16px; border-radius: var(--r-sm); background: var(--well); box-shadow: var(--shadow-xs); font-size: 22px; letter-spacing: 0.12em; }
+/* Where a new project goes, as one quiet bar instead of a sentence with a button in it. */
+.project-where { display: flex; align-items: center; gap: 10px; padding: 10px 12px; margin-bottom: 14px; border-radius: var(--r-md); background: var(--surface); box-shadow: var(--shadow-xs); color: var(--dim); }
+.project-where-text { flex: 1; min-width: 0; display: grid; gap: 1px; }
+.project-where .project-location { color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

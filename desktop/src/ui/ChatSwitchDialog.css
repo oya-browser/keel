@@ -1,0 +1,4 @@
+/* Long lane names and the force action must fit even at high zoom. */
+.dialog .chat-switch p { overflow-wrap: anywhere; color: var(--text); font-size: 14px; line-height: 1.5; }
+.dialog .chat-switch .actions { flex-wrap: wrap; }
+.dialog .chat-switch .actions button { height: auto; min-height: 34px; white-space: normal; border-color: var(--control-edge); }

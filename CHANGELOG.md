@@ -5,6 +5,10 @@ All notable changes to Keel are recorded here. Format follows Keep a Changelog.
 ## [Unreleased]
 
 ### Changed
+- New project has a clearer layout. Templates are cards with icons, the two ways in read as tabs, and the repository list is grouped by owner with search and filters for owner, language and visibility.
+- A project name typed with spaces or capitals is turned into a valid one as you type, instead of being refused.
+- Signing in to GitHub opens the code page in your browser by itself, and the code is shown again with newer versions of the GitHub CLI.
+- Made Chat available while a lane’s agent terminal is busy. You can ask the agent to exit, then choose to force close that terminal if it does not respond.
 - Saving your work for a pull request and opening one now wait for the running turn and then happen by themselves, instead of failing with "An agent or Git operation is using this checkout".
 - An agent's `gh pr create` is now reviewed in the folder and branch it names. One run from another folder no longer asks you to save work in the project.
 - Oya Factory now installs what a new computer is missing: Git, Node, the GitHub CLI, pnpm, Yarn, Bun, Wrangler and the coding agents. A Mac no longer needs Apple's developer tools or Homebrew to start.

@@ -1,25 +1,40 @@
 // What each lane's agent terminal accepts as typed input. Keel's own prompts — "fix this
 // finding", a background job's report — go in the way a person's would, into the CLI's own
 // composer, so the CLI queues them, shows them and owns them like anything else typed there.
-interface Connection { write(text: string): boolean | void; focus?(): void; visible: boolean; visibility: symbol }
+import { EXIT_INTERRUPT_MS, TERMINAL_EXIT_MS } from "./chat-constants";
+
+/** Only this registration can confirm its agent exited, even if another one takes the same lane. */
+export interface TerminalOwner { readonly exited: boolean; readonly closing: boolean }
+interface Connection {
+  write(text: string): boolean | void; focus?(): void; force?(): boolean;
+  visible: boolean; visibility: symbol;
+  owner: { exited: boolean; closing: boolean };
+  listeners: Set<(normal: boolean) => void>;
+}
 const typers = new Map<string, Connection>();
+
+/** A hidden terminal still has an owner. Handoffs must follow that owner across dialog focus changes. */
+export const terminalOwner = (lane: string): TerminalOwner | undefined => typers.get(lane)?.owner;
 
 /** A paste cannot migrate to a reconnected or newly visible terminal after validation. */
 export interface TerminalLease { current(): boolean; focus(): void }
 
 function deliver(connection: Connection | undefined, text: string): boolean {
-  if (!connection) return false;
+  if (!connection || connection.owner.closing) return false;
   try { return connection.write(text) !== false; } catch { return false; }
 }
 
 /** Registration belongs to this socket; older cleanup cannot remove its replacement. */
-export function register(lane: string, type: (text: string) => boolean | void, options: { visible?: boolean; focus?(): void } = {}) {
-  const connection: Connection = { write: type, focus: options.focus, visible: options.visible ?? true, visibility: Symbol() };
+export function register(lane: string, type: (text: string) => boolean | void, options: { visible?: boolean; focus?(): void; force?(): boolean } = {}) {
+  const previous = typers.get(lane);
+  const connection: Connection = { write: type, ...options, visible: options.visible ?? true, visibility: Symbol(), owner: { exited: false, closing: false }, listeners: new Set() };
   typers.set(lane, connection);
-  const unregister = () => {
+  previous?.listeners.forEach((finish) => finish(false));
+  const unregister = (normal = true) => {
     if (typers.get(lane) === connection) {
       typers.delete(lane);
-      for (const closed of [...(exits.get(lane) ?? [])]) closed();
+      connection.owner.exited = normal;
+      connection.listeners.forEach((finish) => finish(normal));
     }
   };
   return Object.assign(unregister, { visible(value: boolean) {
@@ -30,9 +45,9 @@ export function register(lane: string, type: (text: string) => boolean | void, o
 /** Capture current ownership and visibility, including a switch away and back. */
 export function terminalLease(lane: string): TerminalLease | undefined {
   const connection = typers.get(lane);
-  if (!connection?.visible) return;
+  if (!connection?.visible || connection.owner.closing) return;
   const visibility = connection.visibility;
-  const current = () => typers.get(lane) === connection && connection.visible && connection.visibility === visibility;
+  const current = () => typers.get(lane) === connection && !connection.owner.closing && connection.visible && connection.visibility === visibility;
   return { current, focus: () => { try { if (current()) connection.focus?.(); } catch { /* Input was accepted; a lost focus must not report failed delivery. */ } } };
 }
 
@@ -64,31 +79,41 @@ export function interruptTerminal(lane: string): boolean {
 
 export function terminalConnected(lane: string): boolean { return typers.has(lane); }
 
-const exits = new Map<string, Set<() => void>>();
+/** Only a normal-exit timeout can offer a second, explicitly destructive action. */
+export class TerminalExitTimeout extends Error {}
 
-/** Ask the CLI to exit normally (its double Ctrl+C gesture), never kill the socket.
- * A timeout keeps the terminal mounted and its history intact. */
-export function exitTerminal(lane: string): Promise<void> {
+interface ExitOptions { force?: boolean; current?(): boolean; signal?: AbortSignal }
+/** Keep the original socket until the server confirms exit. Abandoning the request stops future
+ * keystrokes and timers, but cannot undo an interrupt already sent. */
+export function exitTerminal(lane: string, { force, current, signal }: ExitOptions = {}): Promise<void> {
   const type = typers.get(lane);
   if (!type) return Promise.resolve();
   return new Promise((resolve, reject) => {
     let second: ReturnType<typeof setTimeout> | undefined;
+    const cancel = () => finish(new Error("The terminal changed or disconnected. Try again."));
+    const closed = (normal: boolean) => normal ? finish() : cancel();
     const finish = (error?: Error) => {
       clearTimeout(timeout); clearTimeout(second);
-      exits.get(lane)?.delete(closed);
-      if (!exits.get(lane)?.size) exits.delete(lane);
+      type.listeners.delete(closed);
+      signal?.removeEventListener("abort", cancel);
       if (error) reject(error); else resolve();
     };
-    const closed = () => finish();
-    const timeout = setTimeout(() => finish(new Error("The terminal did not exit. Exit the agent in the terminal, then choose Chat again.")), 10_000);
-    const waiting = exits.get(lane) ?? new Set<() => void>();
-    waiting.add(closed); exits.set(lane, waiting);
-    try {
-      if (!deliver(type, "\x03")) throw new Error("The terminal is disconnected.");
-      second = setTimeout(() => {
-        if (typers.get(lane) !== type) return;
-        if (!deliver(type, "\x03")) finish(new Error("The terminal is disconnected."));
-      }, 200);
-    } catch (error) { finish(error instanceof Error ? error : new Error(String(error))); }
+    const timeout = setTimeout(() => finish(force
+      ? new Error("Couldn’t confirm the terminal closed. Exit the agent in Terminal and retry.")
+      : new TerminalExitTimeout("The terminal did not exit.")), TERMINAL_EXIT_MS);
+    const send = () => {
+      if (signal?.aborted || typers.get(lane) !== type || (current && !current())) return cancel();
+      try {
+        // A sent close is irreversible even if the person stops waiting before the reply.
+        if (type.owner.closing) return;
+        if (!force) { if (!deliver(type, "\x03")) cancel(); return; }
+        if (!type.force?.()) return cancel();
+        type.owner.closing = true;
+      } catch { cancel(); }
+    };
+    type.listeners.add(closed);
+    signal?.addEventListener("abort", cancel);
+    if (!force) second = setTimeout(send, EXIT_INTERRUPT_MS);
+    send();
   });
 }

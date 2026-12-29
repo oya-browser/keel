@@ -1,18 +1,19 @@
 // New projects start Empty with an optional name and the shared, visible workspace destination.
 import { UpdateButton } from "./UpdateButton";
 import { useEffect, useRef, useState } from "react";
-import { useProjectCreation, projectDestination, type Made } from "../project-creation";
+import { useProjectCreation, projectDestination, projectName, type Made } from "../project-creation";
 import { open } from "@tauri-apps/plugin-dialog";
 import { post } from "../api";
 import { GitHubClone } from "../github-clone";
 import { useStore } from "../store";
 import { Tabs } from "./kit";
+import { Icon } from "./icons";
 import { InheritsTrust } from "./InheritsTrust";
 
 const TEMPLATES = [
-  { id: "empty", label: "Empty", detail: "A Git repository with Oya Factory’s agent team and checklist." },
-  { id: "app", label: "Cloudflare app", detail: "Next.js frontend and Hono API, each a Worker, joined by a service binding." },
-  { id: "stack", label: "Container stack", detail: "Next.js and Hono on Node, Postgres and Redis, kustomize for dev and prod." },
+  { id: "empty", icon: "file", label: "Empty", detail: "A Git repository with Oya Factory’s agent team and checklist." },
+  { id: "app", icon: "globe", label: "Cloudflare app", detail: "Next.js frontend and Hono API, each a Worker, joined by a service binding." },
+  { id: "stack", icon: "terminal", label: "Container stack", detail: "Next.js and Hono on Node, Postgres and Redis, kustomize for dev and prod." },
 ] as const;
 
 /** Keep destination and open recovery shared between templates and GitHub checkouts. */
@@ -48,16 +49,19 @@ export function NewProject() {
       <div className="settings-body">
         <Tabs
           tabs={[
-            { id: "template", label: "From a template" },
-            { id: "clone", label: "Clone from GitHub" },
+            { id: "template", label: <><Icon name="file" size={15} /> From a template</> },
+            { id: "clone", label: <><Icon name="branch" size={15} /> Clone from GitHub</> },
           ]}
+          className="project-tabs"
           value={mode}
           onChange={(value) => { if (!busy && !created) { setMode(value); if (parent) setError(undefined); } }}
         />
         <section className="settings-section">
-          <p>
-            Location <code className="project-location">{parent ?? "Finding your Oya Factory projects folder…"}</code> <button ref={location} disabled={!!busy || !!created} onClick={pick}>Change…</button>
-          </p>
+          <div className="project-where">
+            <Icon name="folder" size={16} />
+            <span className="project-where-text"><span className="small muted">Projects are saved in</span><code className="project-location">{parent ?? "Finding your Oya Factory projects folder…"}</code></span>
+            <button ref={location} disabled={!!busy || !!created} onClick={pick}>Change…</button>
+          </div>
           {!created && <InheritsTrust folder={parent} />}
           {error && !created && <div className="error" role="alert">{error}</div>}
           {created ? <>
@@ -66,21 +70,23 @@ export function NewProject() {
             <button className="primary" disabled={!!busy} onClick={() => void reopen()}>Open project</button>
           </> : mode === "template" && (
             <>
-              <label className="field">
-                Name (optional)
-                <input value={name} disabled={!!busy} onChange={(e) => { setName(e.target.value.toLowerCase()); resetOperation(); }} placeholder="Automatic name" aria-describedby="project-name-help" aria-invalid={!!name.trim() && !valid} />
-              </label>
-              <p id="project-name-help" className="small muted">Leave blank and Oya Factory will create a uniquely named project folder.</p>
-              {name.trim() && !valid && <div className="small error" data-not-ours>Use lowercase letters, digits and hyphens, up to 41 characters.</div>}
-              <p className="small muted project-location">{name.trim() && valid ? projectDestination(parent ?? "", name) : "A unique project folder will be created in this location."}</p>
+              <h3 className="project-step">Start from</h3>
               <div className="templates">
                 {TEMPLATES.map((t) => (
                   <button key={t.id} className={`template ${template === t.id ? "active" : ""}`} aria-pressed={template === t.id} disabled={!!busy} onClick={() => { setTemplate(t.id); resetOperation(); }}>
+                    <span className="template-head"><span className="template-tile"><Icon name={t.icon} size={16} /></span>{template === t.id && <Icon name="check-circle" size={16} className="template-picked" />}</span>
                     <strong>{t.label}</strong>
                     <span className="small muted">{t.detail}</span>
                   </button>
                 ))}
               </div>
+              <label className="field project-name">
+                <span>Name <span className="muted">· optional</span></span>
+                <input value={name} disabled={!!busy} onChange={(e) => { setName(projectName(e.target.value)); resetOperation(); }} placeholder="my-app" aria-describedby="project-name-help" aria-invalid={!!name.trim() && !valid} />
+              </label>
+              {name.trim() && !valid
+                ? <div id="project-name-help" className="small error" data-not-ours>Use lowercase letters, digits and hyphens, up to 41 characters.</div>
+                : <p id="project-name-help" className="small muted project-location">{name.trim() ? <>Creates <code>{projectDestination(parent ?? "", name)}</code></> : "Leave it blank and a name is picked for you. Spaces become hyphens."}</p>}
               <button
                 className="primary"
                 disabled={!valid || !parent || !!busy}

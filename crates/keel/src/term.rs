@@ -15,6 +15,9 @@ use std::sync::Arc;
 mod process;
 mod submit;
 
+/// Text control on the owning socket only. Older daemons ignore this as an invalid resize.
+const CLOSE_AGENT: &str = "\0close,agent";
+
 /// The shell to run. Honour the user's own, since their prompt, aliases and PATH live there.
 #[cfg(unix)]
 fn shell() -> String {
@@ -26,17 +29,22 @@ fn shell() -> String {
 /// left them to go and find the installer themselves. Through `install::run`, the one place that
 /// knows each agent's installer per OS, so Windows gets the same path. `false` means the install
 /// failed and the terminal already says why; the agent is not started.
-fn install_first(program: &std::ffi::OsStr, out: &tokio::sync::mpsc::Sender<Out>) -> bool {
+fn install_first(
+    program: &std::ffi::OsStr,
+    out: &tokio::sync::mpsc::Sender<Out>,
+    owner: &process::Process,
+) -> bool {
     let Some(name) = program.to_str() else {
         return true;
     };
     crate::install::needed(name)
         .into_iter()
-        .all(|needed| install_one(needed, out))
+        .all(|needed| !owner.closed() && install_one(needed, out, owner))
+        && !owner.closed()
 }
 
 /// One program from [`install_first`], said in the terminal as it happens.
-fn install_one(name: &str, out: &tokio::sync::mpsc::Sender<Out>) -> bool {
+fn install_one(name: &str, out: &tokio::sync::mpsc::Sender<Out>, owner: &process::Process) -> bool {
     let Some(installer) = crate::install::missing(name) else {
         return true;
     };
@@ -47,8 +55,9 @@ fn install_one(name: &str, out: &tokio::sync::mpsc::Sender<Out>) -> bool {
         "Installing {}. This lane needs it, and starts when it is ready.\r\n",
         installer.who
     ));
-    match crate::install::run(name, say, || out.is_closed()) {
+    match crate::install::run(name, say, || out.is_closed() || owner.closed()) {
         Ok(()) => true,
+        Err(_) if owner.closed() => false,
         Err(why) => {
             say(&format!(
                 "\r\nCouldn't install {}: {why}. Close this tab and open the lane again to retry.",
@@ -893,6 +902,16 @@ async fn session(
         };
         let cmd = match msg {
             Message::Binary(b) => Cmd::Input(b.to_vec()),
+            Message::Text(t) if t == CLOSE_AGENT => {
+                // A WebSocket Close is acknowledged before cleanup. Instead let the PTY
+                // finish and the output pump send Close after the child has been reaped.
+                // Shell sockets never own a lane's typist.
+                if typist.is_some() {
+                    let owner = process.clone();
+                    let _ = tokio::task::spawn_blocking(move || owner.close()).await;
+                }
+                continue;
+            }
             Message::Text(t) => {
                 // A resize arrives as `\x00cols,rows` — out of band, since everything else the
                 // browser sends is keystrokes destined for the shell.
@@ -1186,7 +1205,11 @@ fn pty_thread(
             // asking `codex mcp list` which servers to switch off, and with no `codex` that
             // failed with "could not ask Codex which MCP servers it has (os error 2)" — the lane
             // died on a step about browsers and the installer below it never ran.
-            if !install_first(std::ffi::OsStr::new(crate::agent::program_of(&agent)), &out) {
+            if !install_first(
+                std::ffi::OsStr::new(crate::agent::program_of(&agent)),
+                &out,
+                &process,
+            ) {
                 return;
             }
             // A project made while git could not run gets its repository now that git does.

@@ -109,6 +109,9 @@ export function useProjectCreation() {
 }
 
 /** Preview the effective path using the resolved platform’s separators without reserving a name. */
+/** What is typed, as a name the daemon takes: it becomes the folder and the package name, so it is
+ * lower case and a space or an underscore is a hyphen. Without this, "my app" was simply refused. */
+export const projectName = (typed: string): string => typed.toLowerCase().replace(/[\s_]+/g, "-");
 export function projectDestination(parent: string, name: string): string {
   const separator = parent.includes("\\") ? "\\" : "/";
   return `${parent.replace(/[\\/]$/, "")}${separator}${name.trim()}`;

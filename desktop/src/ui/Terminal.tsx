@@ -5,6 +5,7 @@ import { canAutofocusTerminal, terminalConnectionFocus } from "../terminal-focus
 import { type Endpoint } from "../api";
 import { AGENT_NAME, useStore } from "../store";
 import { register } from "../typers";
+import { CLOSE_AGENT } from "../chat-constants";
 import { canRestore, type PhoneTerminal } from "../phone-terminal";
 import { nextFollow, PERSON_SCROLL_MS } from "../terminal-follow";
 import { consumeChatFocus } from "../chat-focus";
@@ -107,13 +108,16 @@ function setElsewhere(lane: string, elsewhere: boolean) {
 // Visibility belongs to a socket registration, so an old cleanup cannot invalidate its replacement.
 function providerInput(lane: string, ws: WebSocket, term: import("@xterm/xterm").Terminal, visible: () => boolean, alive: () => boolean) {
   const encoder = new TextEncoder();
-  const connection = register(lane, (text) => {
+  const send = (data: string | Uint8Array<ArrayBuffer>) => {
     if (!alive() || ws.readyState !== WebSocket.OPEN) return false;
-    ws.send(encoder.encode(text)); return true;
-  }, { visible: visible(), focus: () => term.focus() });
+    ws.send(data); return true;
+  };
+  const connection = register(lane, (text) => send(encoder.encode(text)), {
+    visible: visible(), focus: () => term.focus(), force: () => send(CLOSE_AGENT),
+  });
   const refresh = () => connection.visible(visible());
   const unwatch = useStore.subscribe((state, before) => { if (state.active !== before.active) refresh(); });
-  return { refresh, close: () => { unwatch(); connection(); } };
+  return { refresh, close: (normal: boolean) => { unwatch(); connection(normal); } };
 }
 
 /** Connection readiness applies focus policy after layout has chosen the visible destination. */
@@ -263,16 +267,16 @@ export function Terminal({ lane, agent = false, hidden = false, onExit, onTitle 
       const input = term.onData((d) => ws.readyState === WebSocket.OPEN && ws.send(encoder.encode(d)));
       // Registered while connected and only then: a prompt typed into a socket that is still
       // opening, or has closed, was lost — after its job had already been marked delivered.
-      let unregister = () => {};
+      let unregister: (normal: boolean) => void = () => {};
       ws.addEventListener("open", () => {
         if (disposed) return;
         if (!agent) { unregister = registerShell(lane, (text) => ws.readyState === WebSocket.OPEN && (ws.send(encoder.encode(text)), true)); return; }
         const connection = providerInput(lane, ws, term, () => !hiddenRef.current && useStore.getState().active === lane, () => !disposed);
         visibilityRef.current = connection.refresh;
-        unregister = () => { connection.close(); if (visibilityRef.current === connection.refresh) visibilityRef.current = () => {}; };
+        unregister = (normal) => { connection.close(normal); if (visibilityRef.current === connection.refresh) visibilityRef.current = () => {}; };
         if (!phone) useStore.getState().connected(lane);
       });
-      ws.addEventListener("close", () => { unregister(); if (!agent) shellFailed(lane, "The shell closed before it opened."); });
+      ws.addEventListener("close", (event) => { unregister(event.wasClean && event.code !== ELSEWHERE); if (!agent) shellFailed(lane, "The shell closed before it opened."); });
       // Refit once the size settles, not on every frame of a drag: each refit reflows the
       // scrollback and tells the agent's CLI its new size, and the CLI redraws its whole screen —
       // dragging the panel edge was a redraw per pointer move.
@@ -289,7 +293,7 @@ export function Terminal({ lane, agent = false, hidden = false, onExit, onTitle 
         unfont();
         untheme();
         unfollow();
-        unregister();
+        unregister(false);
         observer.disconnect();
         clearTimeout(settle);
         input.dispose();

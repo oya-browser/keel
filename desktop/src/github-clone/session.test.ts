@@ -147,3 +147,11 @@ it.each(["timeout", "cancel", "fatal", "nonzero", "disconnect", "no exit"])(
     expect(vi.getTimerCount()).toBe(0);
   },
 );
+
+it("shows the code when the CLI has copied it itself, which is how newer versions word it", async () => {
+  signIn(code, installing, finish);
+  await installed();
+  const [, , events] = vi.mocked(open).mock.calls[1];
+  events([{ event: "line", data: "! One-time code (TEST-ONLY) copied to clipboard" }, { event: "line", data: "One-time code (AAAA-BBBB) and more" }]);
+  expect(code.mock.calls).toEqual([["TEST-ONLY"]]);
+});
