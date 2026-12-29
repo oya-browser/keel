@@ -8,5 +8,6 @@ export default defineConfig({
   plugins: [react()],
   clearScreen: false,
   server: { port: 1420, strictPort: true },
-  build: { target: "es2022", chunkSizeWarningLimit: 450 },
+  // three.js apart from the café that uses it, so each stays inside the size budget for one chunk.
+  build: { target: "es2022", chunkSizeWarningLimit: 450, rollupOptions: { output: { manualChunks: (id) => id.includes("/node_modules/three/") ? "three" : undefined } } },
 });

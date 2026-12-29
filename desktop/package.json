@@ -47,6 +47,7 @@
     "react-markdown": "^10.1.0",
     "react-virtuoso": "^4",
     "remark-gfm": "^4.0.1",
+    "three": "0.188.0",
     "zustand": "^5"
   },
   "devDependencies": {
@@ -54,6 +55,7 @@
     "@tauri-apps/cli": "^2",
     "@types/react": "^19",
     "@types/react-dom": "^19",
+    "@types/three": "0.188.0",
     "@vitejs/plugin-react": "^5",
     "esbuild": "^0.28.2",
     "eslint": "^9.39.5",

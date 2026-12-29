@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 vi.mock("../store", () => ({ useStore: { getState: () => ({}) } }));
 vi.mock("../streams", () => ({ open: vi.fn() }));
 import { observeGridOutput, outputBatch } from "../subagent-output";
-import { paneOf } from "../subagents";
+import { paneOf, readOutputs } from "../subagents";
 const ep = { port: 1234, token: "synthetic" }, source = { parent: "parent", agent: "codex" };
 const detail = { items: [{ kind: "text", text: "Live" }], availability: "available", truncated: false };
 beforeEach(() => vi.useFakeTimers());
@@ -45,4 +45,11 @@ it("asks for an id the grid lists twice only once, which the daemon would refuse
   await vi.advanceTimersByTimeAsync(0);
   expect(JSON.parse(String(request.mock.calls[0][1]?.body)).invocations).toEqual(["one", "two"]);
   stop();
+});
+it("one read ends with its caller or its own time limit, whichever is first", async () => {
+  const held = () => vi.fn<typeof fetch>((_url, init) => new Promise((_resolve, reject) => init!.signal!.addEventListener("abort", () => reject(new Error("aborted")))));
+  const caller = new AbortController(), left = expect(readOutputs(ep, source, ["one"], caller.signal, held())).rejects.toThrow("aborted");
+  caller.abort(); await left;
+  const slow = expect(readOutputs(ep, source, ["one"], new AbortController().signal, held())).rejects.toThrow("aborted");
+  await vi.advanceTimersByTimeAsync(8000); await slow;
 });

@@ -16,6 +16,19 @@ export function outputBatch(ids: string[], cursor: number): string[] {
 export function readable(ids: string[]): string[] {
   return [...new Set(ids.filter(Boolean))];
 }
+/** One read of what these helpers have written, within its own time limit or the caller's. */
+export async function readOutputs(ep: Endpoint, source: GridSource, invocations: string[], signal: AbortSignal, request = fetch): Promise<Record<string, ChildDetail>> {
+  const limit = new AbortController(), stop = () => limit.abort(), timeout = setTimeout(stop, GRID_REQUEST_MS);
+  signal.addEventListener("abort", stop); if (signal.aborted) stop();
+  try {
+    const response = await request(url(ep, "/api/session/subagents/output", { wt: source.wt }), {
+      method: "POST", headers: { Authorization: "Bearer " + ep.token, "Content-Type": "application/json" },
+      body: JSON.stringify({ parent: source.parent, agent: source.agent, invocations }), signal: limit.signal,
+    });
+    if (!response.ok) throw new Error("Subagent output is unavailable.");
+    return await response.json() as Record<string, ChildDetail>;
+  } finally { clearTimeout(timeout); signal.removeEventListener("abort", stop); }
+}
 /** Cleanup aborts observation and revokes late responses without touching providers. */
 export function observeGridOutput(scope: string, selected: string[], ep: Endpoint, source: GridSource, current: () => boolean, request = fetch): () => void {
   const ids = readable(selected);
@@ -26,15 +39,9 @@ export function observeGridOutput(scope: string, selected: string[], ep: Endpoin
     const batch = outputBatch(ids, cursor);
     cursor = (cursor + batch.length) % ids.length;
     controller = new AbortController();
-    const timeout = setTimeout(() => controller?.abort(), GRID_REQUEST_MS);
     let next = GRID_POLL_MS;
     try {
-      const response = await request(url(ep, "/api/session/subagents/output", { wt: source.wt }), {
-        method: "POST", headers: { Authorization: "Bearer " + ep.token, "Content-Type": "application/json" },
-        body: JSON.stringify({ parent: source.parent, agent: source.agent, invocations: batch }), signal: controller.signal,
-      });
-      if (!response.ok) throw new Error("Subagent output is unavailable.");
-      const details = await response.json() as Record<string, ChildDetail>;
+      const details = await readOutputs(ep, source, batch, controller.signal, request);
       if (!alive || !current()) return;
       for (const id of batch) {
         const detail = details[id];
@@ -47,7 +54,6 @@ export function observeGridOutput(scope: string, selected: string[], ep: Endpoin
       for (const id of batch) patchChildOutput(scope, id, { disconnected: true });
       next = delay; delay = Math.min(RETRY_MAX, delay * RETRY_FACTOR);
     } finally {
-      clearTimeout(timeout);
       if (alive && current()) retry = setTimeout(() => void poll(), next);
     }
   };

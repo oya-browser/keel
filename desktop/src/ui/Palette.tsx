@@ -10,12 +10,14 @@ export interface Command {
   run: () => void;
 }
 
+/// Lower case without accents, letter for letter so matched positions still point at the shown text.
+const fold = (text: string) => text.toLowerCase().replace(/[\u00c0-\u024f]/g, (letter) => letter.normalize("NFD")[0]);
 /// Subsequence match with a bonus for word starts and runs: `nlb` finds "New lane on its own
 /// branch". Ported from the Swift palette's `Fuzzy`.
 export function score(query: string, text: string): { score: number; at: number[] } | null {
   if (!query) return { score: 0, at: [] };
-  const q = query.toLowerCase();
-  const t = text.toLowerCase();
+  const q = fold(query);
+  const t = fold(text);
   const at: number[] = [];
   let s = 0;
   let qi = 0;

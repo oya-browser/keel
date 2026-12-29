@@ -4,5 +4,6 @@ export { currentStage, helpersOf, jobFacts, jobOf } from "./model";
 export type { Job, JobFacts, Stage, StageState } from "./model";
 export { jobGroups, needsCount } from "./rows";
 export type { JobGroups, JobRow } from "./rows";
+export { useJob } from "./use-job";
 export { memberName } from "./names";
 export { spent } from "./spent";

@@ -22,7 +22,7 @@ it("is absent until the lane has a job", () => { expect(show()).toBe(""); });
 it("says who has the job, plain role first, with one tab stop for the row", () => {
   const html = show(turn(), [run("a", "pm"), run("b", "reviewer"), run("c", "reviewer", "working")]);
   expect(html).toContain("Limit sign-in attempts"); expect(html).toContain("Review ×2");
-  expect(html).toContain('aria-label="Review, Skald, run 2, working"'); expect(html).toContain('aria-label="Scope, Jarl, done"'); expect(html).toContain("1m 12s");
+  expect(html).toContain('aria-label="Review, run 2, working"'); expect(html).toContain('aria-label="Scope, done"'); expect(html).toContain("1m 12s");
   expect(html.match(/tabindex="0"/g)).toHaveLength(1); expect(html).toContain('role="toolbar"');
   expect(html).toContain("All jobs"); expect(html).not.toContain("$");
 });

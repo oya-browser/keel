@@ -35,9 +35,9 @@
 .job-stage-name { font: 500 13px/1.4 var(--font); }
 .job-stage-name svg { vertical-align: -1px; margin-right: 4px; color: var(--del); }
 .job-stage-who { color: var(--dim); font: 400 12px/1.4 var(--font); font-variant-numeric: tabular-nums; }
-/* Short of room, the crew name gives way and the time stays whole. */
+/* Short of room, the label gives way and the time stays whole. */
 .job-stage-who { display: flex; }
-.job-stage-crew { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.job-stage-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .job-stage-time { flex: none; white-space: pre; }
 .is-waiting .job-stage-who { color: var(--warn); }
 .job-now { display: none; margin: 2px 0 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--dim); font: 400 12px/1.5 var(--font); }
@@ -57,6 +57,18 @@
   .job-stages.is-many .job-stage { padding: 9px 2px; }
   .job-stages.is-many { margin-bottom: -6px; }
 }
+/* One line over the café: the words are in the room, on hover, and in each bar's name. */
+.job-strip.is-slim { display: flex; align-items: center; gap: 14px; padding: 5px 16px; }
+.is-slim .job-head { display: contents; }
+.is-slim .job-ask { max-width: 30%; font-size: 13px; }
+.is-slim .job-spend, .is-slim .job-stage-words { display: none !important; }
+.is-slim .job-figures { flex: none; }
+.is-slim .job-stages { flex: 1; min-width: 0; margin: 0 !important; gap: 0; }
+.is-slim .job-stages .job-stage { padding: 10px 2px; }
+.is-slim .job-bar { height: 4px; }
+.is-slim .job-now { display: block; flex: none; max-width: 24%; margin: 0; }
+.is-slim .job-chip { order: 1; margin: 0; }
+@container job (max-width: 559px) { .is-slim .job-now { display: none !important; } .is-slim .job-ask { max-width: 45%; } }
 /* A short window with a question open keeps its height for the question. */
 @media (max-height: 650px) { .agent-pane:has(> .chat-dock [data-attention-request]) > .job-strip { display: none; } }
 /* The global rule jumps an animation to its last frame, which parks the sheen across the bar. */

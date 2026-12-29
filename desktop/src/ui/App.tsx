@@ -8,6 +8,8 @@ import { lazy, Suspense, useCallback, useEffect, useState, type ReactNode, type 
 import { Sidebar, pickProject } from "./Sidebar";
 import { Shortcuts } from "./Shortcuts";
 import { focusTerminal } from "./kit";
+import { cafeOpen, closeCafe, toggleCafe } from "../focus-main";
+import { cafeButton, useCafeButton } from "../cafe/button";
 import { AGENT_NAME, useStore, agentName, oneShot, projectTrust, type Agent } from "../store";
 import { BROWSER_CHOICE } from "../browser-preference";
 import { NewProject } from "./NewProject";
@@ -39,6 +41,7 @@ import { useAttentionNavigation } from "../use-attention-navigation";
 import { OPEN_SHELL } from "../sign-in";
 import { revealAttention, ATTENTION_DRAWER_QUERY } from "../attention-navigation";
 /** Loaded when opened: launch is held to 400 KB, and Settings is the largest pane nobody opens at launch. */
+const Cafe = lazy(() => import("./Cafe"));
 const Settings = lazy(() => import("./Settings").then((module) => ({ default: module.Settings })));
 /** Opened now and then, so it stays out of what the window loads to draw its first frame. */
 const AttentionDialog = lazy(() => import("./AttentionDialog").then((module) => ({ default: module.AttentionDialog })));
@@ -160,8 +163,8 @@ export function App() {
   const [palette, setPalette] = useState(false);
   const [tasksOpen, setTasksOpen] = useState(false), [tasksInitial, setTasksInitial] = useState<{ project: string; recurring: boolean }>();
   const [conversation, setConversation] = useState(false);
-  const attention = useAttentionNavigation((_lane, destination) => revealAttention(destination,
-    { panel: setPanel, conversation: setConversation, expanded: setExpanded, tab: setTab, sidebar: setSidebar }, window.matchMedia(ATTENTION_DRAWER_QUERY).matches));
+  const attention = useAttentionNavigation((_lane, destination) => leaveCafe(() => revealAttention(destination,
+    { panel: setPanel, conversation: setConversation, expanded: setExpanded, tab: setTab, sidebar: setSidebar }, window.matchMedia(ATTENTION_DRAWER_QUERY).matches)));
   const asking = useStore((s) => s.asking);
   const setAsking = (a: Asking) => useStore.setState({ asking: a });
 
@@ -201,7 +204,7 @@ export function App() {
     const chords: [Chord, () => void][] = [
       [{ key: "k" }, () => setPalette((p) => !p)],
       [{ key: "o" }, () => void pickProject()],
-      [{ key: "l" }, focusTerminal],
+      [{ key: "l" }, focusTyping],
       [{ key: "j" }, () => setShell((x) => !x)],
       [{ key: "e", shift: true }, toggleSidebar],
       [{ key: "i", alt: true }, togglePanel],
@@ -264,7 +267,7 @@ export function App() {
       <WorkspaceMain attention={attention} lane={lane} overlay={overlay} showPanel={showPanel} expanded={expanded} ideActive={ideActive} shell={shell} setShell={setShell} closePanel={closePanel} workspace={workspace} conversation={conversation} setConversation={setConversation} showGit={showGit} />
       <StatusBar attention={!sidebar && <><AttentionButton open={attention.show} /><TasksButton open={() => setTasksOpen(true)} /></>} layout={lane ? <LayoutSwitch /> : undefined} openTab={showTab} panel={showPanel} togglePanel={togglePanel} sidebar={sidebar} toggleSidebar={toggleSidebar} />
       <WorkspaceOverlays />
-      {palette && <PaletteHost lane={lane} close={() => setPalette(false)} actions={{ showAttention: attention.show, showTab, togglePanel, toggleSidebar, focusTerminal, setShell, setAsking }} />}
+      {palette && <PaletteHost lane={lane} close={() => setPalette(false)} actions={{ showAttention: attention.show, showTab, togglePanel, toggleSidebar, focusTerminal: focusTyping, setShell, setAsking }} />}
       {attention.open && <Suspense fallback={null}><AttentionDialog close={attention.close} activate={attention.activate} openRecurring={(project) => { setTasksInitial({ project, recurring: true }); setTasksOpen(true); }} openProject={async () => { await pickProject(); if (useStore.getState().order.length) attention.close(); }} /></Suspense>}
       {tasksOpen && <TasksDialog initial={tasksInitial} close={() => { setTasksOpen(false); setTasksInitial(undefined); }} />}
       {ideActive && navigation && lane && <FileNavigation key={`${lane}:${navigation}`} lane={lane} showCode={showCode} />}
@@ -349,16 +352,28 @@ function WorkspaceMain({ attention, lane, overlay, showPanel, expanded, ideActiv
       </main>);
 }
 
+/** What needs the person may be under a terminal's café, so going to it leaves the café. */
+const leaveCafe = (go: () => void) => { useStore.setState({ cafeOver: false }); go(); };
+/** Offered wherever the button is, for a window too narrow to show it. */
+const cafeCommand = (lane: string): Command[] => cafeButton() ? [{ id: "cafe", title: cafeOpen(useStore.getState(), lane) ? "Hide the café" : "Show the café", run: () => toggleCafe(lane) }] : []
+/** Back to typing: a terminal is under the café and a chat's composer is beside it. */
+const focusTyping = () => { const { cafeOver, active, lanes } = useStore.getState(); if (cafeOver && active && lanes[active]?.interface === "terminal") closeCafe(active); else focusTerminal(); };
+
 /** Where the job strip sends the person: the list of every job, or the lane that waits. */
 type JobAttention = Pick<ReturnType<typeof useAttentionNavigation>, "show" | "activate">;
 function AgentPane({ attention, lane, hidden, shell, setShell, closeConversation }: { attention: JobAttention; lane?: string; hidden: boolean; shell: boolean; setShell: (value: boolean | ((current: boolean) => boolean)) => void; closeConversation: () => void }) {
   // A terminal is sized to its pane, so a strip arriving above it would refit the agent mid-turn.
   const chat = useStore((s) => !!lane && s.lanes[lane]?.interface !== "terminal");
+  const offered = useCafeButton(), cafe = useStore((s) => !!lane && cafeOpen(s, lane)) && offered;
   return <section className="agent-pane" data-attention-lane={lane} style={hidden ? { display: "none" } : undefined}>
     {lane && <LaneHeader key={`header:${lane}`} lane={lane} shell={shell} toggleShell={() => setShell((s) => !s)} />}
     {lane && <LaneError lane={lane} />}
-    {lane && chat && <JobStrip key={`job:${lane}`} lane={lane} showAttention={attention.show} activate={attention.activate} />}
-    <div className="agents"><Agents /></div>
+    {lane && chat && <JobStrip key={`job:${lane}`} lane={lane} slim={cafe} showAttention={attention.show} activate={attention.activate} />}
+    <div className="agents-stage">
+      {/* Covered, not unmounted or resized: a terminal under the café keeps its size and its agent. */}
+      <div className="agents" inert={cafe && !chat}><Agents /></div>
+      {cafe && <Suspense fallback={null}><Cafe lane={lane!} showAttention={attention.show} activate={attention.activate} /></Suspense>}
+    </div>
     <div className="ide-chat-tools"><button className="link" onClick={closeConversation}>Close conversation</button></div>
     {lane && <LaneComposer key={`composer:${lane}`} lane={lane} />}
   </section>;
@@ -465,6 +480,7 @@ function useCommands({ lane, showAttention, showTab, togglePanel, toggleSidebar,
     }
     out.push({ id: "rename", title: "Rename lane…", keys: "F2", run: () => useStore.setState({ renaming: lane! }) });
     out.push({ id: "close", title: "Close lane", keys: label({ key: "w" }), run: () => setAsking("close") });
+    out.push(...cafeCommand(lane!));
     out.push({ id: "focus", title: "Focus composer", keys: label({ key: "l" }), run: focusTerminal });
     out.push({ id: "shell", title: "Toggle the shell", keys: label({ key: "j" }), run: () => setShell((x) => !x) });
     for (const q of quickCommands(l.project)) out.push({ id: `quick-${q.name}`, title: `Run: ${q.name}`, detail: q.command, run: () => runQuickCommand(lane!, q, () => setShell(() => true)) });

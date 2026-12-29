@@ -1,9 +1,8 @@
 // Jobs as Attention lists them: what works now, what ended, and how the lane on screen got here.
-import { useEffect, useMemo, useRef, useState } from "react";
-import { useShallow } from "zustand/react/shallow";
+import { useEffect, useRef, useState } from "react";
 import { useStore } from "../store";
 import { attentionEnding, turnEnding } from "../attention";
-import { currentStage, DONE_SHOWN, jobFacts, jobOf, SHOWN_MS, type Job, type JobRow, type Stage } from "../jobs";
+import { currentStage, DONE_SHOWN, SHOWN_MS, useJob, type Job, type JobRow } from "../jobs";
 import { AgentMark } from "./AgentMark";
 import { lastWords, When } from "./AttentionRow";
 import { stageName, StageTime } from "./JobStrip";
@@ -33,11 +32,9 @@ function Actions({ row, open }: { row: JobRow; open: (lane: string) => void }) {
   </div>;
 }
 
-const withWhom = (stage: Stage) => stage.kind === "helper" && stage.viking ? `${stageName(stage)}, with the ${stage.viking}` : stageName(stage);
-
 /** A turn that has ended can still have a helper at work, and says that rather than its last stage. */
 export function WorkingRow({ row, open }: { row: JobRow; open: (lane: string) => void }) {
-  const line = row.job.state === "working" ? withWhom(currentStage(row.job)) : "A helper is still working";
+  const line = row.job.state === "working" ? stageName(currentStage(row.job)) : "A helper is still working";
   return <li className={`attention-row${row.unseen ? " unread" : ""}`} data-attention-row={row.lane}>
     <div className="attention-identity"><Head row={row} /><p className="job-line">{line}</p><Bars job={row.job} /></div>
     <Actions row={row} open={open} />
@@ -71,14 +68,13 @@ export function DoneRows({ rows, open }: { rows: JobRow[]; open: (lane: string) 
 
 /** Time is given only where something reported it; an agent's own share of a turn is never known. */
 export function JobTimeline({ lane }: { lane?: string }) {
-  const facts = useStore(useShallow((s) => { const l = lane ? s.lanes[lane] : undefined; return l && jobFacts(l, !!s.projects[l.project]?.error); }));
-  const job = useMemo(() => facts && jobOf(facts), [facts]);
+  const job = useJob(lane);
   if (!job) return null;
   return <section className="attention-group" aria-label="How this job went">
     <h3 className="attention-group-title">How this job went</h3>
     <p className="job-line" title={job.ask ?? undefined}>{promptLine(job.ask)}</p>
     <table className="job-timeline"><tbody>{job.stages.map((stage) => <tr key={stage.id} className={`is-${stage.state}`}>
-      <th scope="row">{stageName(stage)}{stage.viking && <small>{stage.viking}</small>}</th>
+      <th scope="row">{stageName(stage)}</th>
       <td><span className="job-bar" aria-hidden="true" /></td>
       <td>{stage.label}{stage.kind === "helper" && <> · {stage.since || (stage.ms ?? 0) >= SHOWN_MS ? <StageTime stage={stage} /> : stage.ms === undefined ? "No time reported" : "under 1s"}</>}</td>
     </tr>)}</tbody></table>

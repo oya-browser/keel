@@ -465,6 +465,8 @@ button.link {
   color: var(--dim);
   white-space: nowrap;
 }
+/* What the café covers. Here and not in Cafe.css, which loads only once the café is opened. */
+.agents-stage { flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column; }
 .agents {
   flex: 1;
   min-height: 0;

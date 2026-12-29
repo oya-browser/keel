@@ -1,0 +1,51 @@
+/* The café's layer over a conversation. The picture is always daylight, so what sits on it keeps
+   its own dark plates in both themes. */
+.cafe { position: absolute; inset: 0; z-index: 3; display: flex; flex-direction: column; background: var(--bg); }
+/* Above a chat: its own band, with the conversation under it. */
+.cafe.is-shared { position: relative; inset: auto; z-index: auto; flex: none; order: -1; }
+.cafe:focus { outline: none; }
+.cafe-scene { flex: 1; min-height: 0; position: relative; overflow: hidden; display: grid; place-items: center; touch-action: none; }
+.cafe-scene > canvas { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; transition: opacity .3s; cursor: grab; }
+.cafe-scene > canvas:active { cursor: grabbing; }
+.cafe-scene.is-ready > canvas { opacity: 1; }
+/* A framed window of its own, so nothing in it seems to stand on the conversation. */
+.cafe.is-shared { margin: 8px 12px 10px; border-radius: 14px; overflow: hidden; box-shadow: var(--shadow-sm); }
+.cafe.is-shared .cafe-scene::after { content: ""; position: absolute; inset: 0; pointer-events: none; border-radius: inherit; box-shadow: inset 0 0 0 1px var(--cafe-track); }
+/* Words scrolling up fade out before the frame instead of being cut by it. */
+.agents-stage:has(> .cafe.is-shared) .chat-grid-main > .chat-transcript { mask-image: linear-gradient(transparent, black 22px); }
+.cafe-names { z-index: 1; position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+.cafe-name, .cafe-said { position: absolute; top: 0; left: 0; visibility: hidden; margin: 0; background: var(--cafe-plate); color: var(--cafe-text); border-radius: 8px; }
+.cafe-name { display: inline-flex; align-items: baseline; gap: 6px; padding: 3px 9px; font-size: 12px; line-height: 1.4; white-space: nowrap; pointer-events: auto; cursor: pointer; border: 0; height: auto; border-radius: 99px; }
+/* The strip above already says who has finished, so here they are named only when somebody looks. */
+.cafe-name:not(.is-working, .is-waiting, .is-failed) { opacity: 0; }
+.cafe-scene:hover .cafe-name { opacity: 1; }
+.is-crowded .is-working small { position: absolute; left: 50%; bottom: calc(100% + 3px); transform: translateX(-50%); padding: 3px 9px; border-radius: 99px; background: var(--cafe-plate); display: none; }
+.is-crowded .is-working:hover small { display: block; }
+.cafe-name::after { content: ""; position: absolute; inset: -8px 0; }
+/* Placed afresh each frame: gliding there would drag names behind their people and over each other. */
+.cafe .cafe-name { transition: none; }
+.cafe-name:hover { background: var(--ink); }
+.cafe-name strong { display: inline-flex; align-items: center; justify-content: center; gap: 4px; font-weight: 500; }
+.cafe-name small { color: var(--cafe-muted); font-size: 11px; }
+.cafe-name.is-working strong, .cafe-name.is-steady strong { color: var(--cafe-working); }
+.cafe-name.is-waiting strong { color: var(--cafe-waiting); }
+.cafe-name.is-failed strong { color: var(--cafe-failed); }
+.cafe-said { box-sizing: border-box; width: max-content; max-width: 260px; padding: 8px 10px; font-size: 13px; line-height: 1.4; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; animation: cafe-said .18s ease-out; }
+.cafe-said strong { font-weight: 600; color: var(--cafe-working); }
+@keyframes cafe-said { from { opacity: 0; } }
+.cafe-over { position: relative; margin: 0; padding: 8px 12px; border-radius: 8px; background: var(--cafe-plate); color: var(--cafe-text); }
+.cafe-over.is-low { position: absolute; bottom: 12px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; max-width: calc(100% - 24px); }
+.cafe-back, .cafe-more { position: absolute; background: var(--surface); box-shadow: var(--shadow-sm); }
+.cafe-back { top: 12px; left: 12px; }
+.cafe-more { left: 12px; bottom: 12px; }
+.cafe-score { position: absolute; z-index: 1; top: 10px; left: 12px; display: flex; align-items: center; gap: 8px; padding: 4px 10px; border-radius: 99px; background: var(--cafe-plate); color: var(--cafe-text); font-size: 12px; }
+.cafe-back ~ .cafe-score, .cafe:not(.is-shared) .cafe-score { left: auto; right: 12px; }
+.cafe-score .num { color: var(--cafe-muted); font-size: 11px; }
+.cafe-bar { width: 72px; height: 5px; border-radius: 9px; overflow: hidden; background: var(--cafe-track); }
+.cafe-bar i { display: block; height: 100%; background: var(--cafe-working); transform-origin: left; transition: transform .7s cubic-bezier(.2, 1.2, .4, 1); }
+.cafe-streak { color: var(--cafe-waiting); }
+.cafe-wins { position: absolute; top: calc(100% + 6px); left: 0; display: grid; gap: 4px; justify-items: start; }
+.cafe-wins b { padding: 3px 10px; border-radius: 99px; background: var(--cafe-working); color: var(--cafe-ink); font-weight: 600; white-space: nowrap; animation: cafe-win .45s cubic-bezier(.2, 1.6, .4, 1); }
+@keyframes cafe-win { from { opacity: 0; transform: translateY(14px) scale(.7); } }
+.cafe .empty-state { position: relative; }
+@media (prefers-reduced-motion: reduce) { .cafe-scene > canvas { transition: none; } .cafe-said, .cafe-wins b { animation: none; } .cafe-bar i { transition: none; } }

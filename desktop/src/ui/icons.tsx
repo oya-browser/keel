@@ -4,6 +4,7 @@
 import type { SVGProps } from "react";
 
 const paths = {
+  cup: ["M17 8h1a4 4 0 1 1 0 8h-1", "M3 8h14v9a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4Z", "M6 2v2", "M10 2v2", "M14 2v2"],
   chat: ["M21 11.5a8 8 0 0 1-8 8H6l-4 3V11.5a9.5 9.5 0 0 1 19 0Z", "M7 10h10", "M7 14h6"],
   "chevron-right": ["M9 18l6-6-6-6"],
   "chevron-down": ["M6 9l6 6 6-6"],

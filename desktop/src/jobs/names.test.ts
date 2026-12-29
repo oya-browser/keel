@@ -1,12 +1,12 @@
-// A crew name is only ever given to a member it belongs to.
+// A role is only ever given to a member it belongs to.
 import { expect, it } from "vitest";
 import { memberName } from "./names";
 
-it("names the plain role first and the crew name beside it", () => {
-  expect(memberName("reviewer")).toEqual({ role: "Review", viking: "Skald" });
+it("names the part a team member plays", () => {
+  expect(memberName("reviewer")).toBe("Review");
 });
 it("keeps a project's own helper name, even one that is also an object's property", () => {
-  expect(memberName("migrations")).toEqual({ role: "migrations" });
-  expect(memberName("constructor")).toEqual({ role: "constructor" });
-  expect(memberName(null)).toEqual({ role: "Helper" });
+  expect(memberName("migrations")).toBe("migrations");
+  expect(memberName("constructor")).toBe("constructor");
+  expect(memberName(null)).toBe("Helper");
 });

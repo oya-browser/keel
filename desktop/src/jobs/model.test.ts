@@ -20,13 +20,13 @@ const call = { id: "toolu_1", tool: "Task", subject: "", writes: [], state: "ok"
 
 it("a lane with no turn has no job, and a new one shows only the agent that has it", () => {
   expect(jobFacts(lane(undefined), false)).toBeUndefined();
-  expect(job(lane(turn()))).toMatchObject({ state: "working", ask: "Fix checkout", stages: [{ kind: "main", role: "Claude", viking: "Smith", state: "working" }] });
+  expect(job(lane(turn()))).toMatchObject({ state: "working", ask: "Fix checkout", stages: [{ kind: "main", role: "Claude", state: "working" }] });
 });
 it("Claude's helpers are placed by the call that started them, with or without a time", () => {
   const l = lane(turn({ calls: { toolu_1: call } }), [child("claude:toolu_1", { started: null, finished: null }), child("claude:toolu_older")]);
   expect(helpersOf(l, l.conv.turns[0]).map((c) => c.id)).toEqual(["claude:toolu_1"]);
   const [, helper] = job(l).stages;
-  expect(helper).toMatchObject({ role: "Review", viking: "Skald", state: "done" });
+  expect(helper).toMatchObject({ role: "Review", state: "done" });
   expect(helper.ms).toBeUndefined(); expect(helper.since).toBeUndefined();
 });
 it.each<Agent>(["codex", "antigravity", "opencode"])("%s helpers are placed by when they started, to the second, and left out without a time", (agent) => {

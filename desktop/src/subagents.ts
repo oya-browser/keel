@@ -8,3 +8,4 @@ export { useCompactChildren, useChildReading } from "./subagents/view";
 export { flipFrom, gridColumns, liveInvocations, holdSlots, useFlip, useHeldSlots, useLiveInvocations, useVisibleChildren } from "./subagents/grid";
 export type { Shown } from "./subagents/grid";
 export { usePaneMotion, useReducedMotion } from "./subagents/motion";
+export { readOutputs } from "./subagents/grid-output";

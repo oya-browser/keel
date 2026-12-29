@@ -7,15 +7,17 @@ import { childActive, childrenOf, type ChildStatus, type Invocation } from "../s
 import { turnEnding } from "../attention";
 import { waiting } from "../activity";
 import { HELPER_HISTORY } from "./constants";
-import { MAIN_VIKING, memberName } from "./names";
+import { memberName } from "./names";
 import { spent } from "./spent";
 
 /** `steady` is an agent whose helper is working for it; `none` is a step that had nothing to do. */
 export type StageState = "working" | "steady" | "waiting" | "done" | "failed" | "stopped" | "unknown" | "reconnecting" | "none";
 /** One bar: who or what had the job, how it stands, and where its evidence is. */
 export interface Stage {
-  id: string; kind: "main" | "helper" | "checks" | "saved" | "pr"; role: string; viking?: string; runs: number;
+  id: string; kind: "main" | "helper" | "checks" | "saved" | "pr"; role: string; runs: number;
   state: StageState; label: string; ms?: number; since?: number; invocation?: string; url?: string; detail?: string;
+  /** What a live helper says it is doing, in its agent's own words. */
+  activity?: string;
 }
 /** `cut` says older helpers of this turn may be missing; absent figures were not reported. */
 export interface Job {
@@ -70,7 +72,7 @@ function helperStage(key: string, runs: Invocation[], connected: boolean): Stage
   const shown = runs.find((run) => run.status === "working") ?? runs.find(childActive) ?? runs.at(-1)!;
   const lost = !connected && childActive(shown);
   const [state, label]: [StageState, string] = lost ? ["reconnecting", "Reconnecting"] : HELPER[shown.status];
-  return { id: `helper:${key}`, kind: "helper", ...memberName(shown.member), runs: runs.length, state, label, ...(lost ? {} : spent(runs)), invocation: shown.id };
+  return { id: `helper:${key}`, kind: "helper", role: memberName(shown.member), runs: runs.length, state, label, ...(lost ? {} : spent(runs)), invocation: shown.id, activity: childActive(shown) && !lost ? shown.activity ?? undefined : undefined };
 }
 
 function helperStages(facts: JobFacts): Stage[] {
@@ -111,7 +113,7 @@ function figures({ usage, agent }: JobFacts): Pick<Job, "tokens" | "cost"> {
   };
 }
 
-/** The job as anyone draws it. Pure, so the strip, Attention and the hall cannot disagree. */
+/** The job as anyone draws it. Pure, so the strip, Attention and the café cannot disagree. */
 export function jobOf(facts: JobFacts): Job {
   const helpers = helperStages(facts), helping = helpers.some((stage) => stage.state === "working");
   const [state, label] = mainState(facts, helping);
@@ -120,7 +122,7 @@ export function jobOf(facts: JobFacts): Job {
   const settled = helpers.reduce((sum, stage) => sum + stage.runs, 0) >= HELPER_HISTORY;
   return {
     turn: facts.turn, ask: facts.prompt, state: busy ? "working" : state, cut: facts.truncated && settled,
-    stages: [{ id: "main", kind: "main", role: AGENT_NAME[facts.agent] ?? "Agent", viking: MAIN_VIKING, runs: 1, state, label }, ...helpers, ...checks, ...savedStages(facts)],
+    stages: [{ id: "main", kind: "main", role: AGENT_NAME[facts.agent] ?? "Agent", runs: 1, state, label }, ...helpers, ...checks, ...savedStages(facts)],
     startedAt: facts.startedAt, ms: facts.ms, ...figures(facts),
   };
 }

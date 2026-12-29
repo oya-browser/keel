@@ -61,7 +61,7 @@
 
 /* Decisions get one scroller in short windows; the composer cannot shrink their controls away. */
 @media (max-height: 650px) {
-  .agent-pane:has(> .chat-dock [data-attention-request]) > .agents { flex: 0 1 0; overflow: hidden; }
+  .agent-pane:has(> .chat-dock [data-attention-request]) > .agents-stage { flex: 0 1 0; overflow: hidden; }
   .agent-pane > .chat-dock:has([data-attention-request]) { flex: 1 1 auto; min-height: 0; max-height: none; overflow-y: auto; }
   .agent-pane > .chat-dock:has([data-attention-request]) > * { flex-shrink: 0; }
   .agent-pane > .chat-dock:has([data-attention-request]) :is(.strip, .runtime-approval, .plan-approval, .approval-context, .plan-approval-body) { flex: none; max-height: none; overflow: visible; }

@@ -299,6 +299,10 @@ interface State {
   active?: string;
   /// Settings over the lane, for the active lane's project. Not saved: a relaunch opens on work.
   settings: boolean;
+  /** The café above a chat's conversation: on until it is hidden, and that choice is kept. */
+  cafe: boolean;
+  /** The café over a terminal, which it covers: asked for each time. */
+  cafeOver: boolean;
   /// The new-project page over the window.
   /** The New project form, and which tab it opens on; `false` when it is closed. */
   creating: false | "template" | "clone";
@@ -1490,6 +1494,8 @@ export const useStore = create<State>()((set, getState, api) => {
       getState().load(lid);
     },
     settings: false,
+    cafe: globalThis.localStorage?.getItem("keel.cafe.hidden") !== "1",
+    cafeOver: false,
     creating: false,
     asking: null,
     renaming: null,
