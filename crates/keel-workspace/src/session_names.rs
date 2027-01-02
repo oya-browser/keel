@@ -59,8 +59,7 @@ impl SessionNames {
         }
     }
 
-    /// Rename existing native metadata; Codex writes must go through its App Server API, and
-    /// OpenCode's database is never written by Keel.
+    /// Rename existing native metadata; Codex writes must go through its App Server API.
     pub fn rename(
         &self,
         provider: &str,
@@ -68,6 +67,9 @@ impl SessionNames {
         id: &str,
         name: &str,
     ) -> Result<(), String> {
+        if provider == "opencode" {
+            return opencode::rename(&self.opencode, cwd, id, name);
+        }
         files::valid_id(id)?;
         match provider {
             "claude" => claude::rename(&self.claude, cwd, id, name),

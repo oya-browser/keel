@@ -129,9 +129,13 @@ enum Launch {
     },
 }
 
-/// A session id goes on a command line: a UUID's characters and nothing else, so it can never be
-/// read as a flag.
-pub(crate) fn plausible_session(id: &str) -> bool {
+/// A session id goes on a command line: a UUID's characters and nothing else for Claude, Codex
+/// and Antigravity; OpenCode's native `ses_<alnum>` shape for its own, so it can never be read
+/// as a flag.
+pub(crate) fn plausible_session(agent: &str, id: &str) -> bool {
+    if agent == "opencode" {
+        return keel_workspace::opencode::is_session_id(id);
+    }
     // At least one hex digit, and not starting with a dash: `-` alone, or `--x`, is a flag.
     id.len() >= 8
         && id.len() <= 64
@@ -148,7 +152,7 @@ pub async fn ws(
     // no-blocking: a WebSocket upgrade; the PTY runs in its own task and threads.
     let size = starting_size(q.cols, q.rows);
     let launch = match (q.agent, q.session) {
-        (Some(agent), Some(session)) if plausible_session(&session) => Launch::Agent {
+        (Some(agent), Some(session)) if plausible_session(&agent, &session) => Launch::Agent {
             agent,
             repo: state.repo(),
             port: state.port(),
@@ -1788,11 +1792,24 @@ mod tests {
     /// A session id goes on a command line, so nothing that reads as a flag gets there.
     #[test]
     fn a_session_id_cannot_be_a_flag() {
-        assert!(plausible_session("6aa9ed86-7016-449f-958b-b65909ed4c3b"));
-        assert!(!plausible_session("-"));
-        assert!(!plausible_session("--------"));
-        assert!(!plausible_session("--resume"));
-        assert!(!plausible_session("../../etc"));
+        assert!(plausible_session(
+            "claude",
+            "6aa9ed86-7016-449f-958b-b65909ed4c3b"
+        ));
+        assert!(!plausible_session("claude", "-"));
+        assert!(!plausible_session("claude", "--------"));
+        assert!(!plausible_session("claude", "--resume"));
+        assert!(!plausible_session("claude", "../../etc"));
+        assert!(plausible_session(
+            "opencode",
+            "ses_d2ab1f236ffe653qD8y3KZ8nS5"
+        ));
+        assert!(!plausible_session("opencode", "ses_a_b"));
+        assert!(!plausible_session(
+            "opencode",
+            "6aa9ed86-7016-449f-958b-b65909ed4c3b"
+        ));
+        assert!(!plausible_session("opencode", "ses_a1' --"));
     }
 
     #[test]

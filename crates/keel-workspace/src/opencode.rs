@@ -27,8 +27,8 @@ pub(crate) const MAX_PARTS: u64 = 1_500;
 const MAX_PART_BYTES: i64 = 256 * 1024;
 /// What one read returns at most, whatever the parts are.
 const MAX_READ_BYTES: usize = 8 * 1024 * 1024;
-/// How long a read waits on OpenCode's own write lock before giving the follower nothing new.
-const BUSY: std::time::Duration = std::time::Duration::from_millis(500);
+/// How long a read or rename waits on OpenCode's own write lock before giving up.
+pub(crate) const BUSY: std::time::Duration = std::time::Duration::from_millis(500);
 /// Where a part id's time-ordered prefix starts and how long it is: `prt_` then twelve hex.
 const ID_PREFIX: usize = 4;
 const ID_HEX: usize = 12;
@@ -49,11 +49,16 @@ pub fn db_path() -> Option<Utf8PathBuf> {
     Some(data.join("opencode/opencode.db"))
 }
 
+/// The longest session id any provider naming record accepts; shared with the daemon's registry.
+pub const MAX_SESSION_ID_CHARS: usize = 128;
+
 /// Whether `id` has the shape of an OpenCode session id. Checked before it reaches a query or a
 /// command line.
 pub fn is_session_id(id: &str) -> bool {
-    id.strip_prefix("ses_")
-        .is_some_and(|rest| !rest.is_empty() && rest.chars().all(|c| c.is_ascii_alphanumeric()))
+    id.len() <= MAX_SESSION_ID_CHARS
+        && id
+            .strip_prefix("ses_")
+            .is_some_and(|rest| !rest.is_empty() && rest.chars().all(|c| c.is_ascii_alphanumeric()))
 }
 
 /// Read-only, and never a writer: no pragma, no `immutable` (OpenCode has it open and a reader

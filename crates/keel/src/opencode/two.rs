@@ -17,10 +17,24 @@ fn ask_everything() -> Value {
     json!({ "action": "*", "resource": "*******", "effect": "ask" })
 }
 
-/// OpenCode's own agents that work. An agent's rules come after the general ones, so each needs
-/// the rule again. shortcut: an agent the person made, with an allow of its own, is refused
-/// nothing if the plugin did not load; `gated` stops the turn after its first call.
-const AGENTS: &[&str] = &["build", "plan", "general", "explore"];
+/// OpenCode's own agents and Keel's team subagents. An agent's rules come after the general
+/// ones, so each needs the rule again. shortcut: an agent the person made, with an allow of its
+/// own, is refused nothing if the plugin did not load; `gated` stops the turn after its first
+/// call.
+const AGENTS: &[&str] = &[
+    "build",
+    "plan",
+    "general",
+    "explore",
+    "pm",
+    "designer",
+    "principal",
+    "qa",
+    "oya-browser",
+    "reviewer",
+    "security",
+    "reliability",
+];
 
 pub(super) const PACKAGE: &str =
     r#"{ "name": "keel-gate", "version": "1.0.0", "type": "module", "main": "index.js" }"#;

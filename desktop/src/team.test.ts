@@ -3,7 +3,7 @@ import { absent, agentsIn, forAgents, offered, updatedSentence, type TeamPlan } 
 
 const plan = (over: Partial<TeamPlan> = {}): TeamPlan => ({
   add: [], replace: [], kept: [], not_restored: [], present: true,
-  agents: { claude: true, antigravity: true, codex: false }, ...over,
+  agents: { claude: true, antigravity: true, codex: false, opencode: false }, ...over,
 });
 
 describe("team", () => {
@@ -15,9 +15,9 @@ describe("team", () => {
 
   it("names the agents it is for and the ones that are not on this machine", () => {
     expect(forAgents(plan())).toBe("Claude Code and Antigravity");
-    expect(absent(plan())).toBe("Codex isn't on this machine.");
-    expect(forAgents(undefined)).toBe("Claude Code, Antigravity and Codex");
-    expect(agentsIn([".claude/agents/pm.md", ".codex/agents/pm.toml"])).toBe("Claude Code and Codex");
+    expect(absent(plan())).toBe("Codex and OpenCode aren't on this machine.");
+    expect(forAgents(undefined)).toBe("Claude Code, Antigravity, Codex and OpenCode");
+    expect(agentsIn([".claude/agents/pm.md", ".codex/agents/pm.toml", ".opencode/agents/pm.md"])).toBe("Claude Code, Codex and OpenCode");
   });
 
   it("says what an update did, and what it left alone", () => {

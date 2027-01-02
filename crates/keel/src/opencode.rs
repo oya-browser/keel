@@ -493,6 +493,18 @@ fn gate(run: &Run, major: Major) -> Result<Vec<(&'static str, String)>, String> 
     if run.terminal {
         env.push(("KEEL_OC_TERMINAL", "1".into()));
     }
+    if major == Major::Two && run.terminal {
+        // Keel owns the lane and tab navigation, so OpenCode's own sidebar and session tab strip
+        // would draw the same thing twice. Inline CLI settings merge over the person's cli.json.
+        env.push((
+            "OPENCODE_CLI_CONFIG_CONTENT",
+            json!({
+                "session": { "sidebar": "hide" },
+                "tabs": { "mode": "off" },
+            })
+            .to_string(),
+        ));
+    }
     if major == Major::One {
         // With any plugin, OpenCode 1 waits for an npm install that never ends (a full core, no
         // reply; 1.18.30 and 1.19.6). Offline it fails at once and the turn goes on. The plugin
@@ -907,6 +919,32 @@ mod tests {
         assert_eq!(config["permissions"][1]["effect"], "deny");
         let offline = |env: &[(&str, String)]| env.iter().any(|(k, _)| *k == "npm_config_offline");
         assert!(!offline(&env) && offline(&gate(&run, Major::One).unwrap()));
+        // Keel is the only navigation: OpenCode 2 terminals hide their own sidebar and tab strip.
+        let cli = |env: &[(&str, String)]| {
+            env.iter()
+                .find(|(k, _)| *k == "OPENCODE_CLI_CONFIG_CONTENT")
+                .map(|(_, v)| serde_json::from_str::<Value>(v).unwrap())
+        };
+        assert_eq!(cli(&env), None, "a chat run draws no TUI chrome");
+        let terminal = Run {
+            port: 7777,
+            lane: Some("lane-1"),
+            cwd: "/work",
+            mode: "acceptEdits",
+            terminal: true,
+            trusted: true,
+        };
+        let two = gate(&terminal, Major::Two).unwrap();
+        assert_eq!(
+            cli(&two),
+            Some(json!({ "session": { "sidebar": "hide" }, "tabs": { "mode": "off" } }))
+        );
+        assert!(two.iter().any(|(k, _)| *k == "OPENCODE_CONFIG_CONTENT"));
+        assert_eq!(cli(&gate(&terminal, Major::One).unwrap()), None);
+        assert_eq!(
+            config["agents"]["pm"]["permissions"],
+            config["agents"]["build"]["permissions"]
+        );
         assert!(PLUGIN.contains("delete env.npm_config_offline"));
         let folder = Utf8PathBuf::from(config["plugins"][0].as_str().unwrap());
         assert!(folder.join("package.json").is_file() && folder.join("index.js").is_file());

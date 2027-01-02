@@ -159,5 +159,92 @@ fn an_opencode_session_is_named_by_its_row_and_only_in_its_checkout() {
             .is_err()
     );
     assert!(homes.read("opencode", &cwd, "ses_a1' --").is_err());
-    assert!(homes.rename("opencode", &cwd, "ses_a1", "x").is_err());
+    homes
+        .rename("opencode", &cwd, "ses_a1", "Renamed 日本")
+        .unwrap();
+    let renamed = homes.read("opencode", &cwd, "ses_a1").unwrap().unwrap();
+    assert_eq!(renamed.title.as_deref(), Some("Renamed 日本"));
+    assert!(renamed.explicit);
+    assert!(
+        homes
+            .rename("opencode", Utf8Path::new("/elsewhere"), "ses_a1", "No")
+            .is_err()
+    );
+    assert!(homes.rename("opencode", &cwd, "ses_a1' --", "No").is_err());
+}
+
+/// OpenCode 2's `session_v2` is the active table; renaming updates only its title while another
+/// connection holds the database in WAL mode.
+#[test]
+fn an_opencode_2_session_title_is_written_through_a_live_wal() {
+    let (_tmp, homes, cwd) = fixture();
+    let c = Connection::open(&homes.opencode).unwrap();
+    c.execute_batch(
+        "PRAGMA journal_mode=WAL;
+         CREATE TABLE session_v2(id TEXT PRIMARY KEY,directory TEXT,title TEXT,agent TEXT,time_updated INTEGER);
+         CREATE TABLE session_message(id TEXT PRIMARY KEY,session_id TEXT,type TEXT,seq INTEGER,data TEXT);
+         CREATE TABLE session_part(message_id TEXT,session_id TEXT,ordinal INTEGER,data TEXT);
+         INSERT INTO session_message VALUES('m1','ses_a1','user',1,'{\"text\":\"hi\"}');
+         INSERT INTO session_message VALUES('m2','ses_a1','assistant',2,'{\"text\":\"ok\"}');",
+    )
+    .unwrap();
+    c.execute(
+        "INSERT INTO session_v2 VALUES('ses_a1',?1,'Old','build',100)",
+        [cwd.as_str()],
+    )
+    .unwrap();
+    let fresh = homes.read("opencode", &cwd, "ses_a1").unwrap().unwrap();
+    assert_eq!(fresh.messages, 2);
+    homes
+        .rename("opencode", &cwd, "ses_a1", "New title")
+        .unwrap();
+    drop(c);
+    let again = Connection::open(&homes.opencode).unwrap();
+    let (title, agent, updated): (String, String, i64) = again
+        .query_row(
+            "SELECT title, agent, time_updated FROM session_v2 WHERE id = 'ses_a1'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        (title.as_str(), agent.as_str(), updated),
+        ("New title", "build", 100)
+    );
+    let messages: i64 = again
+        .query_row("SELECT count(*) FROM session_message", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(messages, 2);
+}
+
+/// A missing database is not created, and a linked database or sidecar is refused untouched.
+#[cfg(unix)]
+#[test]
+fn an_opencode_rename_does_not_create_or_follow_links() {
+    let (tmp, homes, cwd) = fixture();
+    assert!(homes.rename("opencode", &cwd, "ses_a1", "No").is_err());
+    assert!(!homes.opencode.exists());
+
+    let target = tmp.path().join("outside.db");
+    let target_conn = Connection::open(&target).unwrap();
+    target_conn
+        .execute_batch(
+            "CREATE TABLE session(id TEXT PRIMARY KEY,directory TEXT,title TEXT,time_updated INTEGER);
+             CREATE TABLE message(id TEXT PRIMARY KEY,session_id TEXT,data TEXT);",
+        )
+        .unwrap();
+    target_conn
+        .execute(
+            "INSERT INTO session VALUES('ses_a1',?1,'Old',100)",
+            [cwd.as_str()],
+        )
+        .unwrap();
+    std::os::unix::fs::symlink(&target, &homes.opencode).unwrap();
+    assert!(homes.rename("opencode", &cwd, "ses_a1", "Blocked").is_err());
+    let title: String = target_conn
+        .query_row("SELECT title FROM session WHERE id='ses_a1'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(title, "Old");
 }

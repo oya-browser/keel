@@ -26,6 +26,7 @@ All notable changes to Keel are recorded here. Format follows Keep a Changelog.
 - Fixed the Start window showing "Not installed" for an agent it had just installed.
 - Added a default workspace in Settings.
 - Fixed OpenCode hanging at its first message, and put its commands and edits behind the same approvals as the other agents.
+- OpenCode now gets the full agent team in `.opencode/agents/`, can rename its sessions, and keeps them in History with their titles. Its terminal runs hide the duplicate sidebar and tab strip.
 - Fixed new Cloudflare projects failing to load in the preview.
 - Added cloning by GitHub HTTPS URL so public repositories open without signing in. Added Git setup help, GitHub CLI sign-in and retries that keep the chosen repository and folder.
 - Kept the warning about an unavailable or inaccessible model visible in Chat and Turns while excluding it from desktop error reports.

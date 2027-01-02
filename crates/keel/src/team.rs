@@ -17,8 +17,9 @@ use sha2::{Digest, Sha256};
 
 use crate::serve::AppState;
 
-/// The coding agents to install for: whichever of Antigravity and Codex are on this machine, and
-/// Claude Code always — Keel's lanes, its scanner and its readiness all read `.claude/`.
+/// The coding agents to install for: whichever of Antigravity, Codex and OpenCode are on this
+/// machine, and Claude Code always — Keel's lanes, its scanner and its readiness all read
+/// `.claude/`.
 pub fn installed() -> Vec<Agent> {
     let mut out = vec![Agent::Claude];
     if crate::permissions::usable_on_path("agy") {
@@ -26,6 +27,9 @@ pub fn installed() -> Vec<Agent> {
     }
     if crate::permissions::usable_on_path("codex") {
         out.push(Agent::Codex);
+    }
+    if crate::permissions::usable_on_path("opencode") {
+        out.push(Agent::OpenCode);
     }
     out
 }
@@ -134,6 +138,7 @@ pub struct Agents {
     pub claude: bool,
     pub antigravity: bool,
     pub codex: bool,
+    pub opencode: bool,
 }
 
 /// The team files for `agents`, and the frontend skill when the project already has it — the
@@ -153,6 +158,7 @@ pub(crate) fn deleted_in_history(root: &Utf8Path) -> std::collections::HashSet<S
         ".claude",
         ".agents",
         ".codex",
+        ".opencode",
     ];
     crate::git::run(root, &args)
         .map(|text| {
@@ -168,7 +174,7 @@ pub(crate) fn deleted_in_history(root: &Utf8Path) -> std::collections::HashSet<S
 /// commit: three git calls, not one per file. A deletion the person committed is as much their
 /// decision as one still staged, and offering the file back as "added" would undo it.
 fn tracked(root: &Utf8Path) -> std::collections::HashSet<String> {
-    let dirs = [".claude", ".agents", ".codex"];
+    let dirs = [".claude", ".agents", ".codex", ".opencode"];
     let mut out = std::collections::HashSet::new();
     let ls: Vec<&str> = ["ls-files", "--"].into_iter().chain(dirs).collect();
     let tree: Vec<&str> = ["ls-tree", "-r", "--name-only", "HEAD", "--"]
@@ -201,6 +207,7 @@ pub fn plan(root: &Utf8Path, agents: &[Agent]) -> Plan {
             claude: agents.contains(&Agent::Claude),
             antigravity: agents.contains(&Agent::Antigravity),
             codex: agents.contains(&Agent::Codex),
+            opencode: agents.contains(&Agent::OpenCode),
         },
         ..Plan::default()
     };
@@ -497,7 +504,12 @@ fn replace_one(root: &Utf8Path, rel: &str, body: Option<&String>) -> Result<bool
 mod tests {
     use super::*;
 
-    const ALL: &[Agent] = &[Agent::Claude, Agent::Antigravity, Agent::Codex];
+    const ALL: &[Agent] = &[
+        Agent::Claude,
+        Agent::Antigravity,
+        Agent::Codex,
+        Agent::OpenCode,
+    ];
 
     /// Every file Keel writes today is in the shipped list, so the next Keel recognises it. A
     /// template or a renderer changed without this list is every adopter's file read as theirs.
@@ -579,7 +591,23 @@ mod tests {
         let all = plan(&root, ALL);
         assert!(all.add.contains(&".agents/agents/pm.md".into()));
         assert!(all.add.contains(&".codex/agents/pm.toml".into()));
+        assert!(all.add.contains(&".opencode/agents/pm.md".into()));
+        assert!(all.agents.opencode);
         assert!(all.add.contains(&"AGENTS.md".into()));
+    }
+
+    /// A committed deletion of an OpenCode team member is the person's decision, not an add.
+    #[test]
+    fn a_committed_opencode_member_deletion_stays_deleted() {
+        let (_d, root) = committed_repo();
+        crate::review::adopt_for(&root, ALL).unwrap();
+        commit_all(&root);
+        std::fs::remove_file(root.join(".opencode/agents/pm.md")).unwrap();
+        commit_all(&root);
+        let p = plan(&root, ALL);
+        assert!(p.not_restored.contains(&".opencode/agents/pm.md".into()));
+        assert!(!p.add.contains(&".opencode/agents/pm.md".into()));
+        assert!(p.kept.is_empty() && p.add.is_empty(), "{p:?}");
     }
 
     /// A section still in an old Keel's words is replaced in place; the person's lines around it

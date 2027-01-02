@@ -13,6 +13,7 @@ const KEPT = "Edited since Oya Factory wrote it, so Oya Factory leaves it alone.
 const DELETED = "You deleted it, so Oya Factory doesn't put it back.";
 const DIRTY = "Updated, not committed: it had changes that weren't committed yet.";
 const YOURS = "Oya Factory's section is in it, but it had your uncommitted changes, so Oya Factory didn't commit it.";
+const ADDED_FOR = "For Antigravity (.agents/), Codex (.codex/agents/) and OpenCode (.opencode/agents/).";
 
 /** One group of paths, open when it is short enough to read at a glance. */
 function Group({ title, paths, reason, sub, dirty = [] }: { title: string; paths: string[]; reason?: string; sub?: string; dirty?: string[] }) {
@@ -49,7 +50,7 @@ export function TeamUpdate({ ep, project, plan, reread }: { ep: Endpoint; projec
     }, (e) => ({ tone: "error", text: e instanceof Error ? e.message : String(e) }));
   }
   const banner = run && <Banner tone={run.state.tone}>{run.state.text}</Banner>;
-  const added = !!plan?.add.some((p) => p.startsWith(".agents/") || p.startsWith(".codex/"));
+  const added = !!plan?.add.some((p) => p.startsWith(".agents/") || p.startsWith(".codex/") || p.startsWith(".opencode/"));
   // A team the project already has is kept current on its own, trusted or not; only adding one
   // waits on trust. Either way this card then says what is happening, not what to click.
   if ((trusted || plan?.ours) && recordShown(record)) {
@@ -60,7 +61,7 @@ export function TeamUpdate({ ep, project, plan, reread }: { ep: Endpoint; projec
       <p className="small muted">Oya Factory's team changed since this project added it. Files you haven't edited are replaced and new ones added, on their own, as a commit named "Update the agent team". Files you changed stay as they are. {absent(plan)}</p>
       {auto}{banner}
       <Group title="Replaced" paths={plan.replace} />
-      <Group title="Added" paths={plan.add} sub={added ? "For Antigravity (.agents/) and Codex (.codex/agents/)." : undefined} />
+      <Group title="Added" paths={plan.add} sub={added ? ADDED_FOR : undefined} />
       <Group title="Kept, you changed it" paths={plan.kept} reason={KEPT} />
       <Group title="Not restored" paths={plan.not_restored} reason={DELETED} />
     </div>;
@@ -73,7 +74,7 @@ export function TeamUpdate({ ep, project, plan, reread }: { ep: Endpoint; projec
     <details className="delivery-section"><summary>What changes</summary>
       <p className="small muted">Oya Factory's agent team changed since this project added it. Files you haven't edited are replaced and new ones added, as one commit, "Update the agent team"; files you changed stay as they are. {absent(plan)}</p>
       <Group title="Replaced" paths={plan.replace} />
-      <Group title="Added" paths={plan.add} sub={added ? "For Antigravity (.agents/) and Codex (.codex/agents/)." : undefined} />
+      <Group title="Added" paths={plan.add} sub={added ? ADDED_FOR : undefined} />
       <Group title="Kept, you changed it" paths={plan.kept} reason={KEPT} />
       <Group title="Not restored" paths={plan.not_restored} reason={DELETED} />
     </details>

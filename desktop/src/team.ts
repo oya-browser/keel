@@ -9,7 +9,7 @@ export interface TeamPlan {
   present: boolean;
   /** Keel provably wrote the team that is there, so it is kept current without trust. */
   ours?: boolean;
-  agents: { claude: boolean; antigravity: boolean; codex: boolean };
+  agents: { claude: boolean; antigravity: boolean; codex: boolean; opencode: boolean };
 }
 
 export interface TeamUpdated {
@@ -32,14 +32,14 @@ export const pending = (p?: TeamPlan) => (p ? p.add.length + p.replace.length : 
 /** An update is offered only to a project that has the team; one without it is adoption. */
 export const offered = (p?: TeamPlan) => !!p?.present && pending(p) > 0;
 
-const NAMES = [["claude", "Claude Code"], ["antigravity", "Antigravity"], ["codex", "Codex"]] as const;
+const NAMES = [["claude", "Claude Code"], ["antigravity", "Antigravity"], ["codex", "Codex"], ["opencode", "OpenCode"]] as const;
 
 /** "Claude Code, Antigravity and Codex", from whichever of them a list says. */
 export function joined(names: string[]): string {
   return names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
 }
 
-/** Which agents the team is for, from the plan; all three when it has not been read. */
+/** Which agents the team is for, from the plan; all four when it has not been read. */
 export function forAgents(p?: TeamPlan): string {
   return joined(NAMES.filter(([k]) => !p || p.agents[k]).map(([, n]) => n));
 }
@@ -53,7 +53,7 @@ export function absent(p?: TeamPlan): string {
 
 /** The other coding agents on this machine, by name: what a user-scope MCP server is copied to. */
 export function others(p?: TeamPlan): string {
-  return joined(NAMES.filter(([k]) => k !== "claude" && !!p?.agents[k]).map(([, n]) => n));
+  return joined(NAMES.filter(([k]) => k !== "claude" && k !== "opencode" && !!p?.agents[k]).map(([, n]) => n));
 }
 
 /** Which agents a list of written paths installed the team for. */
@@ -63,6 +63,7 @@ export function agentsIn(paths: string[]): string {
     ...(has(".claude/agents/") ? ["Claude Code"] : []),
     ...(has(".agents/agents/") ? ["Antigravity"] : []),
     ...(has(".codex/agents/") ? ["Codex"] : []),
+    ...(has(".opencode/agents/") ? ["OpenCode"] : []),
   ]);
 }
 

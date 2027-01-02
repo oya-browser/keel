@@ -59,7 +59,10 @@ pub struct Request {
 pub(super) fn supported(lane: &Lane) -> bool {
     lane.interface == "terminal"
         && matches!(lane.agent.as_str(), "claude" | "codex")
-        && lane.session.as_deref().is_some_and(term::plausible_session)
+        && lane
+            .session
+            .as_deref()
+            .is_some_and(|session| term::plausible_session(&lane.agent, session))
         && !lane.elsewhere
         && (!lane.isolated || lane.wt.is_some())
 }

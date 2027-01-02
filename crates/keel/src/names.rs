@@ -10,8 +10,9 @@ mod repository;
 mod tests;
 use repository::{Identity, Repository};
 
+use keel_workspace::opencode::{MAX_SESSION_ID_CHARS, is_session_id};
+
 const MAX_NAME_CHARS: usize = 80;
-const MAX_SESSION_ID_CHARS: usize = 128;
 
 /// A provider session in a checkout chosen through the project's normal worktree guard.
 #[derive(Deserialize)]
@@ -82,15 +83,20 @@ pub async fn rename(
 fn bad(error: String) -> (StatusCode, String) {
     (StatusCode::BAD_REQUEST, error)
 }
+/// Each provider's id shape is checked before it can become a key: OpenCode's native ids carry
+/// an underscore the other three never use, so its own validator owns that rule.
+fn valid_session_id(provider: &str, id: &str) -> bool {
+    if id.is_empty() || id.len() > MAX_SESSION_ID_CHARS {
+        return false;
+    }
+    if provider == "opencode" {
+        return is_session_id(id);
+    }
+    id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
 fn identity(state: &crate::serve::AppState, body: &RegisterBody) -> Result<Identity, String> {
     keel_workspace::Follows::from_query(Some(&body.provider)).map_err(str::to_owned)?;
-    if body.id.len() > MAX_SESSION_ID_CHARS
-        || body.id.is_empty()
-        || !body
-            .id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-')
-    {
+    if !valid_session_id(&body.provider, &body.id) {
         return Err("That is not a session id".into());
     }
     Ok(Identity {

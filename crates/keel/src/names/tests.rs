@@ -2,6 +2,7 @@
 use super::repository::{Identity, Repository};
 use camino::{Utf8Path, Utf8PathBuf};
 use keel_workspace::SessionNames;
+use rusqlite::Connection;
 
 fn fixture() -> (tempfile::TempDir, Repository, Identity) {
     let tmp = tempfile::tempdir().unwrap();
@@ -226,6 +227,80 @@ fn pending_names_have_revisions_before_native_session_creation() {
     assert_eq!(first.title_source, Some("pending"));
     assert_eq!(second.title_source, Some("pending"));
     assert!(second.title_revision > first.title_revision);
+}
+
+/// OpenCode's native `ses_<alnum>` ids carry an underscore the other providers never use; each
+/// provider keeps its own shape and unsafe ids stay rejected for all of them.
+#[test]
+fn opencode_session_ids_are_validated_by_their_own_shape() {
+    assert!(super::valid_session_id(
+        "opencode",
+        "ses_d2ab1f236ffe653qD8y3KZ8nS5"
+    ));
+    for bad in [
+        "ses_",
+        "ses_a_b",
+        "ses-a1",
+        "abc-1",
+        "ses_a1' --",
+        "ses_a1/../x",
+        &format!("ses_{}", "a".repeat(125)),
+    ] {
+        assert!(!super::valid_session_id("opencode", bad), "{bad}");
+    }
+    assert!(super::valid_session_id("claude", "abc-1"));
+    assert!(super::valid_session_id(
+        "codex",
+        "6aa9ed86-7016-449f-958b-b65909ed4c3b"
+    ));
+    for bad in ["ses_a1", "abc_1", "../x", "<script>"] {
+        assert!(!super::valid_session_id("claude", bad), "{bad}");
+    }
+}
+
+/// Registering, renaming and reopening an OpenCode session goes through the same durable
+/// repository as every other provider and lists it in History from the database title.
+#[test]
+fn opencode_sessions_register_rename_and_survive_history_restart() {
+    let (_tmp, store, i) = fixture();
+    std::fs::create_dir_all(store.native.opencode.parent().unwrap()).ok();
+    let c = Connection::open(&store.native.opencode).unwrap();
+    c.execute_batch(
+        "CREATE TABLE session_v2(id TEXT PRIMARY KEY,directory TEXT,title TEXT,time_updated INTEGER);
+         CREATE TABLE session_message(id TEXT PRIMARY KEY,session_id TEXT,type TEXT,seq INTEGER,data TEXT);",
+    )
+    .unwrap();
+    c.execute(
+        "INSERT INTO session_v2 VALUES('ses_d2ab1f236ffe653qD8y3KZ8nS5',?1,'Greeting',1000)",
+        [i.cwd.as_str()],
+    )
+    .unwrap();
+    let id = "ses_d2ab1f236ffe653qD8y3KZ8nS5";
+    let session = Identity {
+        provider: "opencode".into(),
+        id: id.into(),
+        repo: i.repo.clone(),
+        cwd: i.cwd.clone(),
+        wt: None,
+    };
+    let registered = store.register(session.clone()).unwrap();
+    assert_eq!(registered.provider, "opencode");
+    assert_eq!(registered.title.as_deref(), Some("Greeting"));
+    let renamed = store
+        .rename(session.clone(), "My OpenCode lane", false)
+        .unwrap();
+    assert_eq!(renamed.title.as_deref(), Some("My OpenCode lane"));
+    assert_eq!(renamed.title_source, Some("explicit"));
+    let reopened = Repository {
+        dir: store.dir.clone(),
+        native: store.native.clone(),
+    };
+    let history = reopened
+        .list(Utf8Path::new(&session.repo), Vec::new())
+        .unwrap();
+    assert!(history.iter().any(|s| {
+        s.provider == "opencode" && s.id == id && s.title.as_deref() == Some("My OpenCode lane")
+    }));
 }
 
 /// A modern Claude runtime uses sdk-ts, as do many unrelated background scripts.

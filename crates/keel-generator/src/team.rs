@@ -136,6 +136,7 @@ pub enum Agent {
     Claude,
     Antigravity,
     Codex,
+    OpenCode,
 }
 
 /// Every team file for `agents`, as `(repository path, body)`. Claude Code's are the source; the
@@ -168,6 +169,9 @@ pub fn files_for(agents: &[Agent], frontend: bool) -> Vec<(String, String)> {
         }
         if agents.contains(&Agent::Codex) {
             out.push((format!(".codex/agents/{stem}.toml"), codex_agent(body)));
+        }
+        if agents.contains(&Agent::OpenCode) {
+            out.push((format!(".opencode/agents/{stem}.md"), opencode_agent(body)));
         }
     }
     claude.extend(out);
@@ -243,6 +247,20 @@ pub fn codex_agent(body: &str) -> String {
     )
 }
 
+/// OpenCode's form: YAML frontmatter with its own `mode: subagent` (the default is primary), and
+/// the Claude prompt unchanged as the body. OpenCode inherits the session's model and discovers
+/// skills from `.claude/skills/` and `.agents/skills/`, so Claude's `model`, `color`, `tools` and
+/// `skills` fields would be noise or invalid here.
+pub fn opencode_agent(body: &str) -> String {
+    let (front, prompt) = split_agent(body);
+    let name = field(&front, "name").unwrap_or_default();
+    let description = field(&front, "description").unwrap_or_default();
+    format!(
+        "---\nname: {name}\ndescription: {description}\nmode: subagent\n---\n\n{}\n",
+        prompt.trim()
+    )
+}
+
 /// A YAML double-quoted scalar's text. The team's descriptions escape nothing but `"`.
 fn unquote(v: &str) -> String {
     v.strip_prefix('"')
@@ -279,6 +297,7 @@ pub fn id(path: &str) -> Option<String> {
         (".claude/agents/", "claude"),
         (".agents/agents/", "agy"),
         (".codex/agents/", "codex"),
+        (".opencode/agents/", "opencode"),
     ]
     .iter()
     .find_map(|(prefix, tag)| {
@@ -380,7 +399,7 @@ pub const LIFECYCLE: &str = r#"## How a request becomes a change
 
 Every request that changes the product runs this pipeline, in this order, and the person sees one
 report at the end of it — not a stream of half-decisions along the way. The stages are the team's
-subagents (`.claude/agents/`, `.agents/agents/`, `.codex/agents/` — one per coding agent). They run **one after another**, never in parallel, because each one reads
+subagents (`.claude/agents/`, `.agents/agents/`, `.codex/agents/`, `.opencode/agents/` — one per coding agent). They run **one after another**, never in parallel, because each one reads
 what the last one returned; and what a stage returned is handed to the next **verbatim**, because
 a subagent starts with an empty context and a paraphrase is where a scope quietly grows.
 
@@ -389,6 +408,12 @@ a subagent starts with an empty context and a paraphrase is where a scope quietl
 followed by the brief: the person's ask in their own words and what the previous stage returned,
 verbatim. Wait for it to finish before starting the next stage. Do not do a stage's work yourself
 instead of spawning it.
+
+**In OpenCode**, delegate a stage with the `task` tool: its `subagent_type` is the stage's name
+(`pm`, `designer`, …), the custom OpenCode agent in `.opencode/agents/<stage>.md`, never the
+built-in `general`; its prompt is that agent's brief — the person's ask in their own words and
+what the previous stage returned, verbatim. Wait for it to finish before starting the next stage.
+Do not do a stage's work yourself instead of delegating it.
 
 **Keep the team fast.** Give each stage the original ask, the relevant changed paths and the
 previous stage's result verbatim, rather than the entire conversation. Reuse the same member
@@ -806,14 +831,66 @@ mod tests {
         }
     }
 
+    /// OpenCode loads custom subagents from `.opencode/agents/<name>.md`; every member must be a
+    /// subagent with the same description and prompt as the Claude source, and no Claude-only keys.
+    #[test]
+    fn the_opencode_rendering_is_a_valid_subagent_for_every_member() {
+        for (path, body) in agents() {
+            let md = opencode_agent(body);
+            let stem = path
+                .trim_start_matches(".claude/agents/")
+                .trim_end_matches(".md");
+            assert!(
+                md.starts_with(&format!("---\nname: {stem}\ndescription: \"")),
+                "{path}"
+            );
+            assert!(md.contains("\nmode: subagent\n---\n\n"), "{path}");
+            let front = md.split("\n---\n").next().unwrap();
+            assert!(
+                !front.contains("model:") && !front.contains("tools:") && !front.contains("color:"),
+                "{path}: Claude-only key leaked into OpenCode frontmatter"
+            );
+            assert!(!front.contains("skills:"), "{path}");
+            let (_, prompt) = split_agent(body);
+            assert!(md.ends_with(&format!("{}\n", prompt.trim())), "{path}");
+        }
+        let files = files_for(&[Agent::Claude, Agent::OpenCode], false);
+        for member in [
+            "pm",
+            "designer",
+            "principal",
+            "qa",
+            "oya-browser",
+            "reviewer",
+            "security",
+            "reliability",
+        ] {
+            let path = format!(".opencode/agents/{member}.md");
+            assert!(files.iter().any(|(p, _)| *p == path), "{path}");
+        }
+        assert_eq!(
+            id(".opencode/agents/pm.md").as_deref(),
+            Some("opencode:agents/pm.md")
+        );
+    }
+
     #[test]
     fn each_agent_gets_its_own_folder_and_only_when_installed() {
         let only = files_for(&[Agent::Claude], false);
         assert!(only.iter().all(|(p, _)| p.starts_with(".claude/")));
-        let all = files_for(&[Agent::Claude, Agent::Antigravity, Agent::Codex], false);
+        let all = files_for(
+            &[
+                Agent::Claude,
+                Agent::Antigravity,
+                Agent::Codex,
+                Agent::OpenCode,
+            ],
+            false,
+        );
         for p in [
             ".agents/agents/pm.md",
             ".codex/agents/pm.toml",
+            ".opencode/agents/pm.md",
             ".agents/skills/team-work/SKILL.md",
         ] {
             assert!(all.iter().any(|(q, _)| q == p), "{p}");
@@ -825,6 +902,10 @@ mod tests {
         assert_eq!(
             id(".codex/agents/pm.toml").as_deref(),
             Some("codex:agents/pm.toml")
+        );
+        assert_eq!(
+            id(".opencode/agents/pm.md").as_deref(),
+            Some("opencode:agents/pm.md")
         );
         assert_eq!(id("src/main.rs"), None);
     }
