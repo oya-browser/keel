@@ -8,7 +8,7 @@ The production checklist the reviewers enforce is in `docs/PRODUCTION.md`. It ap
 
 Every request that changes the product runs this pipeline, in this order, and the person sees one
 report at the end of it — not a stream of half-decisions along the way. The stages are the team's
-subagents (`.claude/agents/`, `.agents/agents/`, `.codex/agents/` — one per coding agent). They run **one after another**, never in parallel, because each one reads
+subagents (`.claude/agents/`, `.agents/agents/`, `.codex/agents/`, `.opencode/agents/` — one per coding agent). They run **one after another**, never in parallel, because each one reads
 what the last one returned; and what a stage returned is handed to the next **verbatim**, because
 a subagent starts with an empty context and a paraphrase is where a scope quietly grows.
 
@@ -17,6 +17,12 @@ a subagent starts with an empty context and a paraphrase is where a scope quietl
 followed by the brief: the person's ask in their own words and what the previous stage returned,
 verbatim. Wait for it to finish before starting the next stage. Do not do a stage's work yourself
 instead of spawning it.
+
+**In OpenCode**, delegate a stage with the `task` tool: its `subagent_type` is the stage's name
+(`pm`, `designer`, …), the custom OpenCode agent in `.opencode/agents/<stage>.md`, never the
+built-in `general`; its prompt is that agent's brief — the person's ask in their own words and
+what the previous stage returned, verbatim. Wait for it to finish before starting the next stage.
+Do not do a stage's work yourself instead of delegating it.
 
 **Keep the team fast.** Give each stage the original ask, the relevant changed paths and the
 previous stage's result verbatim, rather than the entire conversation. Reuse the same member
