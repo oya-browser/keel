@@ -64,6 +64,8 @@ mod review;
 mod runtime;
 mod serve;
 mod setup;
+#[cfg(not(windows))]
+mod shell_env;
 mod signals;
 mod skills;
 mod snapshot;
@@ -338,7 +340,7 @@ fn main() -> Result<()> {
         .nth(1)
         .is_none_or(|a| a != "approve" && a != "antigravity-hook" && a != "opencode-hook")
     {
-        path::adopt_shell_path();
+        path::adopt_shell_env();
     }
 
     // macOS hands a bundled process a `-psn_0_…` serial number on some launches. It is not an

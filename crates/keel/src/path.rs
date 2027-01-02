@@ -10,7 +10,7 @@
 //! PATH" reads as a bug in Keel, which is fair, because it is one.
 //!
 //! Every GUI developer tool has this problem and they all solve it the same way: ask the login
-//! shell what its `PATH` is, once, at startup.
+//! shell what its environment and `PATH` are, once, at startup.
 
 #[cfg(not(windows))]
 use std::collections::BTreeSet;
@@ -48,55 +48,6 @@ fn well_known() -> Vec<String> {
     // Keep locations that do not exist yet: first-run setup may create ~/.local/bin after
     // startup, and the freshly installed CLI must be usable without restarting the app.
     .collect()
-}
-
-/// Ask the user's login shell what `PATH` it has.
-///
-/// `-l` reads the profile files, `-i` reads the interactive ones — and people put `PATH` in both,
-/// so neither alone is enough. Bounded, because an interactive shell runs somebody's whole
-/// `.zshrc`, which can be slow and can block on anything from a version manager to a prompt that
-/// asks a network for something.
-#[cfg(not(windows))]
-fn shell_path() -> Option<String> {
-    let shell = std::env::var("SHELL").ok()?;
-    if shell.is_empty() {
-        return None;
-    }
-
-    let mut child = std::process::Command::new(&shell)
-        .args(["-lic", "printf %s \"$PATH\""])
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .stdin(std::process::Stdio::null())
-        .spawn()
-        .ok()?;
-
-    // Poll rather than block: `wait_timeout` is a dependency and this is the only place that would
-    // need it.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if std::time::Instant::now() < deadline => {
-                std::thread::sleep(std::time::Duration::from_millis(50));
-            }
-            _ => {
-                let _ = child.kill();
-                return None;
-            }
-        }
-    }
-
-    let out = child.wait_with_output().ok()?;
-    let path = String::from_utf8_lossy(&out.stdout);
-    // A profile that prints a banner leaves it on stdout ahead of the answer. The PATH is the last
-    // line with a separator in it.
-    path.lines()
-        .rev()
-        .find(|l| l.contains('/') && l.contains(':'))
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .map(str::to_string)
 }
 
 /// New scratch daemons still inherit the desktop's pre-installation PATH. Include both
@@ -151,12 +102,24 @@ pub fn adopt_shell_path() {
     }
 }
 
+/// Adopt the Windows `PATH` at startup; Windows has no login shell environment to read.
+#[cfg(windows)]
+pub fn adopt_shell_env() {
+    adopt_shell_path();
+}
+
 /// Merge the shell's `PATH`, the well-known locations, and whatever we already had.
 ///
 /// Order is preserved and duplicates dropped, so a tool the user shadowed deliberately stays
 /// shadowed — appending our guesses after their `PATH` rather than in front of it.
 #[cfg(not(windows))]
-pub fn adopt_shell_path() {
+fn merge_path(
+    first: &[std::path::PathBuf],
+    shell: Option<&str>,
+    inherited: Option<&str>,
+    known: &[String],
+    last: &[std::path::PathBuf],
+) -> Option<String> {
     let mut seen = BTreeSet::new();
     let mut parts: Vec<String> = Vec::new();
 
@@ -166,35 +129,67 @@ pub fn adopt_shell_path() {
         }
     };
 
-    // Ours go first only where the person's own copy does not run; see `install::owned`.
-    let (first, last) = crate::install::owned::bin_dirs();
-    for dir in &first {
+    for dir in first {
         push(&dir.to_string_lossy());
     }
-    if let Some(from_shell) = shell_path() {
+    if let Some(from_shell) = shell {
         for dir in from_shell.split(':') {
             push(dir);
         }
     }
-    for dir in std::env::var("PATH").unwrap_or_default().split(':') {
+    if let Some(inherited) = inherited {
+        for dir in inherited.split(':') {
+            push(dir);
+        }
+    }
+    for dir in known {
         push(dir);
     }
-    for dir in well_known() {
-        push(&dir);
-    }
-    for dir in &last {
+    for dir in last {
         push(&dir.to_string_lossy());
     }
 
-    if !parts.is_empty() {
-        // Safety: called once, at the top of main, before any thread is spawned.
-        unsafe { std::env::set_var("PATH", parts.join(":")) };
+    (!parts.is_empty()).then(|| parts.join(":"))
+}
+
+/// Adopt the user's shell environment and `PATH` at startup.
+///
+/// Safe to call more than once; the launch environment keeps precedence over shell-only values and
+/// the `PATH` merge is a fixed point.
+#[cfg(not(windows))]
+pub fn adopt_shell_env() {
+    let from_shell = crate::shell_env::read();
+    if let Some(entries) = &from_shell {
+        crate::shell_env::import(entries);
+    }
+
+    // Ours go first only where the person's own copy does not run; see `install::owned`.
+    let (first, last) = crate::install::owned::bin_dirs();
+    let shell = from_shell.as_deref().and_then(crate::shell_env::shell_path);
+    let inherited = std::env::var("PATH").ok();
+    let known = well_known();
+    if let Some(path) = merge_path(
+        &first,
+        shell.as_deref(),
+        inherited.as_deref(),
+        &known,
+        &last,
+    ) {
+        // set_var: called once at the top of main, before any thread is spawned.
+        unsafe { std::env::set_var("PATH", path) };
     }
     #[cfg(target_os = "macos")]
     if let Some(dir) = crate::install::owned::developer_dir() {
-        // Safety: as above.
+        // set_var: as above.
         unsafe { std::env::set_var("DEVELOPER_DIR", dir) };
     }
+}
+
+/// Backwards-compatible name for [`adopt_shell_env`], kept for existing callers.
+#[cfg(not(windows))]
+#[allow(dead_code)]
+pub fn adopt_shell_path() {
+    adopt_shell_env();
 }
 
 /// The shell that runs a command line the agent or the project wrote: `sh` on Unix, Git Bash on
@@ -318,5 +313,45 @@ mod tests {
         let once = std::env::var("PATH").unwrap_or_default();
         adopt_shell_path();
         assert_eq!(once, std::env::var("PATH").unwrap_or_default());
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn merge_path_orders_owned_shell_inherited_wellknown_ownedlast() {
+        let first = vec![std::path::PathBuf::from("/owned/first")];
+        let last = vec![std::path::PathBuf::from("/owned/last")];
+        let known = vec!["/known".to_string()];
+        let path = merge_path(
+            &first,
+            Some("/shell:/dup"),
+            Some("/dup:/inherited"),
+            &known,
+            &last,
+        )
+        .unwrap();
+        assert_eq!(
+            path,
+            "/owned/first:/shell:/dup:/inherited:/known:/owned/last"
+        );
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn merge_path_deduplicates_drops_empty_and_is_idempotent() {
+        let first = vec![std::path::PathBuf::from("/owned/first")];
+        let last = vec![std::path::PathBuf::from("/owned/last")];
+        let known = vec!["/known".to_string()];
+        let once = merge_path(
+            &first,
+            Some(":/shell::/owned/first"),
+            Some("/shell:/inherited"),
+            &known,
+            &last,
+        )
+        .unwrap();
+        assert_eq!(once, "/owned/first:/shell:/inherited:/known:/owned/last");
+        let twice = merge_path(&first, Some(&once), Some(&once), &known, &last).unwrap();
+        assert_eq!(twice, once);
+        assert_eq!(merge_path(&[], Some("::"), None, &[], &[]), None);
     }
 }

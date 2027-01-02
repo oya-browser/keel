@@ -5,6 +5,7 @@ All notable changes to Keel are recorded here. Format follows Keep a Changelog.
 ## [Unreleased]
 
 ### Changed
+- New agent sessions and terminals now inherit the variables your shell profile exports, such as an API key in `~/.zshrc`, instead of only its `PATH`.
 - New project has a clearer layout. Templates are cards with icons, the two ways in read as tabs, and the repository list is grouped by owner with search and filters for owner, language and visibility.
 - A project name typed with spaces or capitals is turned into a valid one as you type, instead of being refused.
 - Signing in to GitHub opens the code page in your browser by itself, and the code is shown again with newer versions of the GitHub CLI.
