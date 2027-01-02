@@ -611,6 +611,68 @@ pub async fn install(
 /// Where Keel installs plugins: this machine's settings for this project, never committed.
 const LOCAL: &str = ".claude/settings.local.json";
 
+/// Say one line on both the HTTP stream and the optional setup tap.
+async fn say(
+    tx: &tokio::sync::mpsc::Sender<Result<Event, Infallible>>,
+    tap: Option<&tokio::sync::mpsc::Sender<String>>,
+    text: String,
+) {
+    if let Some(tap) = tap {
+        let _ = tap.send(text.clone()).await;
+    }
+    let _ = tx.send(Ok(Event::default().event("line").data(text))).await;
+}
+
+/// Claude Code's own CLI installs plugins, so a machine without it gets it first instead of a
+/// command that could not start. Returns whether `claude` can be run afterwards.
+async fn ensure_claude(
+    tx: &tokio::sync::mpsc::Sender<Result<Event, Infallible>>,
+    tap: Option<&tokio::sync::mpsc::Sender<String>>,
+) -> bool {
+    let Some(installer) = crate::serve::blocking(|| crate::install::missing("claude"), None).await
+    else {
+        return true;
+    };
+    say(
+        tx,
+        tap,
+        format!(
+            "Installing {} first — plugins are Claude Code's…",
+            installer.who
+        ),
+    )
+    .await;
+    let (lines_tx, lines_tap) = (tx.clone(), tap.cloned());
+    let result = crate::serve::blocking(
+        move || {
+            crate::install::run(
+                "claude",
+                |line| {
+                    if let Some(tap) = &lines_tap {
+                        let _ = tap.blocking_send(line.to_string());
+                    }
+                    let _ = lines_tx.blocking_send(Ok(Event::default().event("line").data(line)));
+                },
+                || false,
+            )
+        },
+        Err("the Claude Code install was cancelled".into()),
+    )
+    .await;
+    match result {
+        Ok(()) => true,
+        Err(why) => {
+            say(
+                tx,
+                tap,
+                format!("Couldn't install {}: {why}.", installer.who),
+            )
+            .await;
+            false
+        }
+    }
+}
+
 /// One plugin, to its end: its marketplace added first when Keel knows one, then the install,
 /// both at project scope. Lines go to `tx`; the exit code comes back. The automatic setup and
 /// the `/api/plugins/install` handler share it, so a plugin installs the same way whoever asked.
@@ -621,6 +683,9 @@ pub(crate) async fn install_one(
     tx: &tokio::sync::mpsc::Sender<Result<Event, Infallible>>,
     tap: Option<&tokio::sync::mpsc::Sender<String>>,
 ) -> i32 {
+    if !ensure_claude(tx, tap).await {
+        return 1;
+    }
     let add_source = SUGGESTED
         .iter()
         .find(|s| s.name == name)

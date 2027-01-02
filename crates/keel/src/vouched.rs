@@ -196,6 +196,19 @@ pub fn settle(root: &Utf8Path, rel: &str, commit: Option<&str>) -> String {
     }
 }
 
+/// After the CLI ran: on success record and say what happened; on failure keep the CLI's own
+/// last line as the error unless it left a partial file worth recording.
+fn settle_after(code: i32, root: &Utf8Path, rel: &str, commit: Option<&str>) -> String {
+    if code == 0 {
+        settle(root, rel, commit)
+    } else {
+        if std::fs::symlink_metadata(root.join(rel)).is_ok() {
+            let _ = vouch(root, rel);
+        }
+        String::new()
+    }
+}
+
 fn holds_in(store: &Utf8Path, root: &Utf8Path, rel: &str, bytes: &[u8]) -> bool {
     shaped(rel, bytes).is_ok()
         && owner(root).is_some_and(|o| read(store).contains(&digest(&o, rel, bytes)))
@@ -312,11 +325,14 @@ pub async fn run(
     }
     let code = crate::plugins::pipe(&mut claude(), tx, tap).await;
     let (at, message) = (root.clone(), commit.map(str::to_string));
-    let line = tokio::task::spawn_blocking(move || settle(&at, rel, message.as_deref()))
-        .await
-        .unwrap_or_else(|_| format!("Could not record {rel}."));
+    let line =
+        tokio::task::spawn_blocking(move || settle_after(code, &at, rel, message.as_deref()))
+            .await
+            .unwrap_or_else(|_| format!("Could not record {rel}."));
     drop(held);
-    say(line).await;
+    if !line.is_empty() {
+        say(line).await;
+    }
     code
 }
 
@@ -447,6 +463,20 @@ mod tests {
         assert_eq!(lines.count(), 1);
         let ignored = ["check-ignore", "-q", ".claude/settings.local.json"];
         assert!(crate::git::read(&root, &ignored).is_some());
+    }
+
+    /// A failed `claude` must leave its own error as the last line, not "nothing to record".
+    #[test]
+    fn a_failed_command_does_not_overwrite_its_error_with_a_missing_file() {
+        let (_d, root, _) = setup(&[]);
+        assert_eq!(
+            settle_after(1, &root, ".claude/settings.local.json", None),
+            ""
+        );
+        assert_eq!(
+            settle_after(0, &root, ".claude/settings.local.json", None),
+            ".claude/settings.local.json is gone — nothing to record."
+        );
     }
 
     /// Plugins written locally are recorded like the project's, and nothing else in that file is.

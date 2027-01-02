@@ -130,17 +130,18 @@ enum Launch {
 }
 
 /// A session id goes on a command line: a UUID's characters and nothing else for Claude, Codex
-/// and Antigravity; OpenCode's native `ses_<alnum>` shape for its own, so it can never be read
-/// as a flag.
+/// and Antigravity; for OpenCode either its native `ses_<alnum>` shape or the UUID Keel assigns a
+/// new lane before the CLI confirms the real id, so it can never be read as a flag.
 pub(crate) fn plausible_session(agent: &str, id: &str) -> bool {
-    if agent == "opencode" {
-        return keel_workspace::opencode::is_session_id(id);
-    }
     // At least one hex digit, and not starting with a dash: `-` alone, or `--x`, is a flag.
-    id.len() >= 8
+    let preassigned = id.len() >= 8
         && id.len() <= 64
         && !id.starts_with('-')
-        && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
+        && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-');
+    if agent == "opencode" {
+        return preassigned || keel_workspace::opencode::is_session_id(id);
+    }
+    preassigned
 }
 
 pub async fn ws(
@@ -1804,11 +1805,12 @@ mod tests {
             "opencode",
             "ses_d2ab1f236ffe653qD8y3KZ8nS5"
         ));
-        assert!(!plausible_session("opencode", "ses_a_b"));
-        assert!(!plausible_session(
+        // A new OpenCode lane carries Keel's preassigned UUID until the CLI confirms its own id.
+        assert!(plausible_session(
             "opencode",
             "6aa9ed86-7016-449f-958b-b65909ed4c3b"
         ));
+        assert!(!plausible_session("opencode", "ses_a_b"));
         assert!(!plausible_session("opencode", "ses_a1' --"));
     }
 
